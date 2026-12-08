@@ -23,6 +23,23 @@ pub fn copy_on_select(store: &Store) -> bool {
     store.setting(COPY_ON_SELECT_KEY).ok().flatten().as_deref() == Some("1")
 }
 
+/// The setting behind "Check for updates automatically" (on when unset).
+pub const UPDATE_CHECK_KEY: &str = "updates.auto_check";
+/// The setting behind "Download and install updates automatically" (off
+/// when unset).
+pub const UPDATE_INSTALL_KEY: &str = "updates.auto_install";
+
+/// Whether Hexa looks for a new version at startup and every few hours.
+pub fn auto_check_updates(store: &Store) -> bool {
+    store.setting(UPDATE_CHECK_KEY).ok().flatten().as_deref() != Some("0")
+}
+
+/// Whether a new version found by the automatic check is downloaded and
+/// installed without asking first.
+pub fn auto_install_updates(store: &Store) -> bool {
+    store.setting(UPDATE_INSTALL_KEY).ok().flatten().as_deref() == Some("1")
+}
+
 pub fn appearance(store: &Store) -> Appearance {
     store
         .setting(THEME_KEY)

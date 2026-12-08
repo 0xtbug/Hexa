@@ -333,6 +333,42 @@ impl Render for SettingsView {
                 v_flex()
                     .gap_2()
                     .max_w(rems(40.))
+                    .child(heading(hexa_i18n::t("Updates", "Pembaruan")))
+                    .child(
+                        Switch::new("auto-check-updates")
+                            .checked(crate::auto_check_updates(&self.store))
+                            .label(hexa_i18n::t("Check for updates automatically", "Cek pembaruan otomatis"))
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                let _ = this.store.set_setting(crate::UPDATE_CHECK_KEY, Some(if *on { "1" } else { "0" }));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Switch::new("auto-install-updates")
+                            .checked(crate::auto_install_updates(&self.store))
+                            .label(hexa_i18n::t(
+                                "Download and install updates automatically",
+                                "Unduh dan pasang pembaruan otomatis",
+                            ))
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                let _ = this.store.set_setting(crate::UPDATE_INSTALL_KEY, Some(if *on { "1" } else { "0" }));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hexa_i18n::t(
+                                "Hexa checks GitHub at startup and every 6 hours. An installed update takes effect after a restart.",
+                                "Hexa mengecek GitHub saat dibuka dan setiap 6 jam. Pembaruan yang sudah dipasang berlaku setelah Hexa dibuka ulang.",
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .max_w(rems(40.))
                     .child(heading(hexa_i18n::t("Backup", "Backup")))
                     .child(
                         div()

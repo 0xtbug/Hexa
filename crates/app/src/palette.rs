@@ -300,7 +300,7 @@ impl Render for Palette {
                     .rounded(theme.radius_lg)
                     .cursor_pointer()
                     .text_sm()
-                    .when(on, |this| this.bg(theme.secondary_hover).text_color(theme.primary))
+                    .when(on, |this| this.bg(theme.secondary_hover).text_color(theme.foreground))
                     .when(!on, |this| this.hover(|s| s.bg(theme.secondary)))
                     .on_click(cx.listener(move |this, _, window, cx| this.confirm(Some(ix), window, cx)))
                     .child(leading(&item.leading, cx))
@@ -429,6 +429,15 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
             run(|ws, window, cx| ws.open_shortcut_settings(window, cx)),
         )
         .keywords(["keybinding", "tombol", "pengaturan"]),
+    );
+    items.push(
+        Item::new(
+            hexa_i18n::t("Commands", "Perintah"),
+            hexa_i18n::t("Check for updates", "Cek pembaruan"),
+            Leading::Icon(IconName::RefreshCw),
+            run(|_, _, cx| crate::updater::check_now(cx)),
+        )
+        .keywords(["update", "upgrade", "version", "pembaruan", "versi"]),
     );
     (items, tabs)
 }

@@ -96,9 +96,6 @@ mod keychain {
 
     use crate::crypto::{VaultKey, random_key};
 
-    const SERVICE: &str = "Hexa";
-    const ACCOUNT: &str = "vault-device-key";
-
     #[cfg(target_os = "macos")]
     const STORE: &str = "the macOS Keychain";
     #[cfg(not(target_os = "macos"))]
@@ -107,10 +104,8 @@ mod keychain {
     /// The key that seals the vault key. With `create`, a missing one is
     /// made and saved; without it, a missing one is an error.
     pub(super) fn wrapping_key(create: bool) -> Result<VaultKey> {
-        let entry = keyring::Entry::new(SERVICE, ACCOUNT)
-            .map_err(|e| anyhow!("Hexa needs {STORE} to keep the vault key: {e}"))?;
-        match entry.get_secret() {
-            Ok(bytes) => {
+        match store::load()? {
+            Some(bytes) => {
                 let bytes = zeroize::Zeroizing::new(bytes);
                 let key: [u8; 32] = bytes
                     .as_slice()
@@ -118,17 +113,64 @@ mod keychain {
                     .map_err(|_| anyhow!("the vault key in {STORE} is damaged"))?;
                 Ok(VaultKey::new(key))
             }
-            Err(keyring::Error::NoEntry) if create => {
+            None if create => {
                 let key = random_key();
-                entry
-                    .set_secret(&key[..])
-                    .map_err(|e| anyhow!("could not save the vault key in {STORE}: {e}"))?;
+                store::save(&key[..])?;
                 Ok(key)
             }
-            Err(keyring::Error::NoEntry) => {
+            None => {
                 bail!("{STORE} no longer has Hexa's vault key, so the vault cannot be opened on this device")
             }
-            Err(e) => bail!("could not read the vault key from {STORE}: {e}"),
+        }
+    }
+
+    /// The system keychain entry that holds the wrapping key.
+    #[cfg(not(test))]
+    mod store {
+        use anyhow::{Result, anyhow};
+
+        use super::STORE;
+
+        const SERVICE: &str = "Hexa";
+        const ACCOUNT: &str = "vault-device-key";
+
+        fn entry() -> Result<keyring::Entry> {
+            keyring::Entry::new(SERVICE, ACCOUNT)
+                .map_err(|e| anyhow!("Hexa needs {STORE} to keep the vault key: {e}"))
+        }
+
+        pub(super) fn load() -> Result<Option<Vec<u8>>> {
+            match entry()?.get_secret() {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(anyhow!("could not read the vault key from {STORE}: {e}")),
+            }
+        }
+
+        pub(super) fn save(secret: &[u8]) -> Result<()> {
+            entry()?
+                .set_secret(secret)
+                .map_err(|e| anyhow!("could not save the vault key in {STORE}: {e}"))
+        }
+    }
+
+    /// Tests keep the wrapping key in memory: CI machines often have no
+    /// keychain, and tests must not write to the user's real one.
+    #[cfg(test)]
+    mod store {
+        use std::sync::Mutex;
+
+        use anyhow::Result;
+
+        static KEY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+        pub(super) fn load() -> Result<Option<Vec<u8>>> {
+            Ok(KEY.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        }
+
+        pub(super) fn save(secret: &[u8]) -> Result<()> {
+            *KEY.lock().unwrap_or_else(|e| e.into_inner()) = Some(secret.to_vec());
+            Ok(())
         }
     }
 }

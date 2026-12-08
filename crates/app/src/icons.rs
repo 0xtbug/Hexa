@@ -26,6 +26,7 @@ gpui_kit::assets::icon_assets!(
         Keyboard,
         Command,
         RotateCcw,
+        WifiOff,
         Braces,
         Forward,
         Vault,
@@ -67,7 +68,8 @@ gpui_kit::assets::icon_assets!(
         FolderOpen,
         Scale,
         Info,
-        Cpu
+        Cpu,
+        CircleArrowUp
     ]
 );
 
