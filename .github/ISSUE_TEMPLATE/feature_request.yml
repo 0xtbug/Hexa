@@ -1,0 +1,57 @@
+name: Feature request
+description: Suggest something new for Hexa, or a better way to do something.
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Please check the [existing issues](https://github.com/0xtbug/Hexa/issues) to see if someone asked already. If so, add a 👍 there instead.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the situation, not the solution yet.
+      placeholder: I manage 40 servers and have to type the same jump host for each one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: What would you like to happen?
+      placeholder: Let a group set a jump host that every host in it uses.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today instead?
+      description: Workarounds, or other apps that handle this well.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Hosts
+        - Terminal
+        - SFTP
+        - Port forwarding
+        - Snippets
+        - Vault / Keychain
+        - Settings and themes
+        - Something new
+    validations:
+      required: true
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to work on it?
+      options:
+        - "No, just suggesting it"
+        - "Yes, I'd like to open a pull request"
+        - "Maybe, with some guidance"

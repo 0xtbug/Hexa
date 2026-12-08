@@ -1,0 +1,1171 @@
+//! Hexa persistence: one SQLite file holding hosts, groups, vault records
+//! and known hosts. Secrets never reach this crate in plain text; the vault
+//! hands it sealed bytes.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use rusqlite::{Connection, OptionalExtension as _, params};
+
+mod defaults;
+mod model;
+mod seal;
+pub use model::*;
+pub use seal::LOCKED;
+
+/// The text columns sealed with the vault key: everything that names or
+/// locates a server.
+const SEALED_COLUMNS: &[(&str, &[&str])] = &[
+    ("hosts", &["label", "address", "username", "tags", "env", "proxy"]),
+    ("groups", &["name", "default_username"]),
+    ("identities", &["name", "username"]),
+    ("known_hosts", &["host"]),
+    ("forward_rules", &["bind_address", "target_host", "label"]),
+    ("history", &["label", "target", "error"]),
+];
+
+/// Schema versions, applied in order. Each entry moves `user_version` up by one.
+const MIGRATIONS: &[&str] = &[r#"
+    CREATE TABLE groups (
+        id INTEGER PRIMARY KEY,
+        parent_id INTEGER REFERENCES groups(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        default_username TEXT,
+        default_identity_id INTEGER REFERENCES identities(id) ON DELETE SET NULL
+    );
+    CREATE TABLE identities (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        username TEXT,
+        public_key TEXT,
+        sealed BLOB NOT NULL
+    );
+    CREATE TABLE hosts (
+        id INTEGER PRIMARY KEY,
+        label TEXT NOT NULL,
+        address TEXT NOT NULL,
+        port INTEGER NOT NULL DEFAULT 22,
+        username TEXT,
+        identity_id INTEGER REFERENCES identities(id) ON DELETE SET NULL,
+        jump_host_id INTEGER REFERENCES hosts(id) ON DELETE SET NULL,
+        group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL,
+        tags TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE known_hosts (
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        key_type TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        first_seen INTEGER NOT NULL,
+        PRIMARY KEY (host, port)
+    );
+    CREATE TABLE vault_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        salt BLOB NOT NULL,
+        check_value BLOB NOT NULL
+    );
+"#, r#"
+    CREATE TABLE forward_rules (
+        id INTEGER PRIMARY KEY,
+        host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        bind_address TEXT NOT NULL,
+        bind_port INTEGER NOT NULL,
+        target_host TEXT NOT NULL DEFAULT '',
+        target_port INTEGER NOT NULL DEFAULT 0,
+        autostart INTEGER NOT NULL DEFAULT 0,
+        label TEXT NOT NULL DEFAULT ''
+    );
+"#, r#"
+    CREATE TABLE snippets (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+"#, r#"
+    CREATE TABLE history (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        host_id INTEGER,
+        label TEXT NOT NULL,
+        target TEXT NOT NULL DEFAULT '',
+        error TEXT
+    );
+"#, r#"
+    ALTER TABLE hosts ADD COLUMN startup_snippet_id INTEGER REFERENCES snippets(id) ON DELETE SET NULL;
+    ALTER TABLE hosts ADD COLUMN env TEXT NOT NULL DEFAULT '';
+    ALTER TABLE hosts ADD COLUMN backspace TEXT NOT NULL DEFAULT '';
+    ALTER TABLE hosts ADD COLUMN scheme TEXT NOT NULL DEFAULT '';
+"#, r#"
+    ALTER TABLE snippets ADD COLUMN package TEXT NOT NULL DEFAULT '';
+"#, r#"
+    ALTER TABLE hosts ADD COLUMN protocol TEXT NOT NULL DEFAULT '';
+    ALTER TABLE hosts ADD COLUMN agent_forwarding INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE hosts ADD COLUMN proxy TEXT NOT NULL DEFAULT '';
+"#, r#"
+    ALTER TABLE hosts ADD COLUMN charset TEXT NOT NULL DEFAULT '';
+"#, r#"
+    ALTER TABLE hosts ADD COLUMN os TEXT NOT NULL DEFAULT '';
+"#];
+
+pub struct Store {
+    conn: Connection,
+    /// The vault key, once the vault is open; until then sealed columns
+    /// read as [`LOCKED`] and new values are written plain.
+    key: std::cell::RefCell<Option<seal::FieldKey>>,
+}
+
+/// Brings a database up to the newest schema.
+fn migrate(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    for (ix, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+        conn.execute_batch(&format!(
+            "BEGIN; {sql}; PRAGMA user_version = {}; COMMIT;",
+            ix + 1
+        ))
+        .with_context(|| format!("applying migration {}", ix + 1))?;
+    }
+    Ok(())
+}
+
+/// A file in the temp folder for one backup step.
+fn scratch_path(what: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!("hexa-{what}-{}-{nanos}.db", std::process::id()))
+}
+
+impl Store {
+    /// The database in the user's data directory (`%APPDATA%/Hexa` on Windows).
+    pub fn open_default() -> Result<Self> {
+        let path = default_path()?;
+        adopt_legacy_data(&path);
+        let store = Self::open(&path)?;
+        store.seed_default_snippets()?;
+        // Shortcuts saved before the rename name the old action namespace.
+        store.conn.execute(
+            "UPDATE OR REPLACE settings SET key = 'keys.hexa::' || substr(key, 14)
+             WHERE substr(key, 1, 13) = 'keys.lintas::'",
+            [],
+        )?;
+        Ok(store)
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "foreign_keys", true)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        migrate(&conn)?;
+        Ok(Self { conn, key: std::cell::RefCell::new(None) })
+    }
+
+    /// Gives the store the vault key and seals what is still plain.
+    pub fn set_field_key(&self, key: [u8; 32]) -> Result<()> {
+        *self.key.borrow_mut() = Some(zeroize::Zeroizing::new(key));
+        self.seal_plain_rows()
+    }
+
+    /// Seals every plain value left in [`SEALED_COLUMNS`]: rows from
+    /// before sealing, or written while the vault was closed.
+    fn seal_plain_rows(&self) -> Result<()> {
+        let key = self.key.borrow();
+        let Some(key) = key.as_ref() else {
+            return Ok(());
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        for (table, columns) in SEALED_COLUMNS {
+            for column in *columns {
+                let plain: Vec<(i64, String)> = {
+                    let mut stmt = tx.prepare(&format!(
+                        "SELECT rowid, {column} FROM {table}
+                         WHERE {column} IS NOT NULL AND {column} != '' AND substr({column}, 1, 5) != 'enc1:'"
+                    ))?;
+                    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                for (rowid, text) in plain {
+                    tx.execute(
+                        &format!("UPDATE {table} SET {column} = ?1 WHERE rowid = ?2"),
+                        params![seal::seal(key, &text), rowid],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A column value for writing: sealed when the vault key is known.
+    fn seal(&self, text: &str) -> String {
+        match self.key.borrow().as_ref() {
+            Some(key) => seal::seal(key, text),
+            None => text.to_string(),
+        }
+    }
+
+    fn seal_opt(&self, text: &Option<String>) -> Option<String> {
+        text.as_deref().map(|t| self.seal(t))
+    }
+
+    /// A column value as read: opened when sealed.
+    fn unseal(&self, text: String) -> String {
+        seal::open(self.key.borrow().as_ref(), text)
+    }
+
+    fn unseal_opt(&self, text: Option<String>) -> Option<String> {
+        text.map(|t| self.unseal(t))
+    }
+
+    /// The whole database as one file's bytes, for a backup.
+    pub fn snapshot(&self) -> Result<Vec<u8>> {
+        let path = scratch_path("snapshot");
+        let _ = std::fs::remove_file(&path);
+        self.conn
+            .execute("VACUUM INTO ?1", [path.to_string_lossy()])
+            .context("copying the database")?;
+        let bytes = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        Ok(bytes?)
+    }
+
+    /// Replaces everything with a database from [`Self::snapshot`].
+    pub fn restore_from(&self, bytes: &[u8]) -> Result<()> {
+        let path = scratch_path("restore");
+        std::fs::write(&path, bytes)?;
+        let result = (|| -> Result<()> {
+            let target = self
+                .conn
+                .path()
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .context("this database lives in memory")?;
+            let backup = Connection::open(&path).context("reading the backup")?;
+            let version: i64 = backup.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if version < 1 || version as usize > MIGRATIONS.len() {
+                anyhow::bail!("this backup is not from a Hexa version this one can read");
+            }
+            // Copied page by page over the live file; this connection sees
+            // the new contents on its next query.
+            backup
+                .backup(rusqlite::MAIN_DB, &target, None::<fn(rusqlite::backup::Progress)>)
+                .context("restoring the database")?;
+            drop(backup);
+            migrate(&self.conn)
+        })();
+        let _ = std::fs::remove_file(&path);
+        result
+    }
+
+    // Groups
+
+    pub fn groups(&self) -> Result<Vec<Group>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, parent_id, name, default_username, default_identity_id
+             FROM groups",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Group {
+                id: r.get(0)?,
+                parent_id: r.get(1)?,
+                name: self.unseal(r.get(2)?),
+                default_username: self.unseal_opt(r.get(3)?),
+                default_identity_id: r.get(4)?,
+            })
+        })?;
+        let mut groups: Vec<Group> = rows.collect::<rusqlite::Result<_>>()?;
+        groups.sort_by_key(|g| g.name.to_lowercase());
+        Ok(groups)
+    }
+
+    /// Inserts when `group.id` is 0 and writes the new id back.
+    pub fn save_group(&self, group: &mut Group) -> Result<()> {
+        if group.id == 0 {
+            self.conn.execute(
+                "INSERT INTO groups (parent_id, name, default_username, default_identity_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    group.parent_id,
+                    self.seal(&group.name),
+                    self.seal_opt(&group.default_username),
+                    group.default_identity_id
+                ],
+            )?;
+            group.id = self.conn.last_insert_rowid();
+        } else {
+            self.conn.execute(
+                "UPDATE groups SET parent_id = ?1, name = ?2, default_username = ?3,
+                 default_identity_id = ?4 WHERE id = ?5",
+                params![
+                    group.parent_id,
+                    self.seal(&group.name),
+                    self.seal_opt(&group.default_username),
+                    group.default_identity_id,
+                    group.id
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Hosts and subgroups of a deleted group move to the top level.
+    pub fn delete_group(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM groups WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // Hosts
+
+    pub fn hosts(&self) -> Result<Vec<Host>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, label, address, port, username, identity_id, jump_host_id, group_id,
+                    tags, color, startup_snippet_id, env, backspace, scheme,
+                    protocol, agent_forwarding, proxy, charset, os
+             FROM hosts",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let tags = self.unseal(r.get(8)?);
+            Ok(Host {
+                id: r.get(0)?,
+                label: self.unseal(r.get(1)?),
+                address: self.unseal(r.get(2)?),
+                port: r.get(3)?,
+                username: self.unseal_opt(r.get(4)?),
+                identity_id: r.get(5)?,
+                jump_host_id: r.get(6)?,
+                group_id: r.get(7)?,
+                tags: split_tags(&tags),
+                color: r.get(9)?,
+                startup_snippet_id: r.get(10)?,
+                env: split_env(&self.unseal(r.get(11)?)),
+                backspace: r.get(12)?,
+                scheme: r.get(13)?,
+                protocol: r.get(14)?,
+                agent_forwarding: r.get(15)?,
+                proxy: self.unseal(r.get(16)?),
+                charset: r.get(17)?,
+                os: r.get(18)?,
+            })
+        })?;
+        let mut hosts: Vec<Host> = rows.collect::<rusqlite::Result<_>>()?;
+        hosts.sort_by_key(|h| h.label.to_lowercase());
+        Ok(hosts)
+    }
+
+    /// Remembers the operating system found on a host.
+    pub fn set_host_os(&self, id: i64, os: &str) -> Result<()> {
+        self.conn.execute("UPDATE hosts SET os = ?1 WHERE id = ?2", params![os, id])?;
+        Ok(())
+    }
+
+    pub fn host(&self, id: i64) -> Result<Option<Host>> {
+        Ok(self.hosts()?.into_iter().find(|h| h.id == id))
+    }
+
+    /// Inserts when `host.id` is 0 and writes the new id back.
+    pub fn save_host(&self, host: &mut Host) -> Result<()> {
+        let tags = self.seal(&host.tags.join(","));
+        let env = self.seal(&join_env(&host.env));
+        let (label, address, username, proxy) = (
+            self.seal(&host.label),
+            self.seal(&host.address),
+            self.seal_opt(&host.username),
+            self.seal(&host.proxy),
+        );
+        if host.id == 0 {
+            self.conn.execute(
+                "INSERT INTO hosts (label, address, port, username, identity_id, jump_host_id,
+                                    group_id, tags, color, startup_snippet_id, env, backspace,
+                                    scheme, protocol, agent_forwarding, proxy, charset)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                params![
+                    label,
+                    address,
+                    host.port,
+                    username,
+                    host.identity_id,
+                    host.jump_host_id,
+                    host.group_id,
+                    tags,
+                    host.color,
+                    host.startup_snippet_id,
+                    env,
+                    host.backspace,
+                    host.scheme,
+                    host.protocol,
+                    host.agent_forwarding,
+                    proxy,
+                    host.charset
+                ],
+            )?;
+            host.id = self.conn.last_insert_rowid();
+        } else {
+            self.conn.execute(
+                "UPDATE hosts SET label = ?1, address = ?2, port = ?3, username = ?4,
+                 identity_id = ?5, jump_host_id = ?6, group_id = ?7, tags = ?8, color = ?9,
+                 startup_snippet_id = ?10, env = ?11, backspace = ?12, scheme = ?13,
+                 protocol = ?14, agent_forwarding = ?15, proxy = ?16, charset = ?17
+                 WHERE id = ?18",
+                params![
+                    label,
+                    address,
+                    host.port,
+                    username,
+                    host.identity_id,
+                    host.jump_host_id,
+                    host.group_id,
+                    tags,
+                    host.color,
+                    host.startup_snippet_id,
+                    env,
+                    host.backspace,
+                    host.scheme,
+                    host.protocol,
+                    host.agent_forwarding,
+                    proxy,
+                    host.charset,
+                    host.id
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_host(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM hosts WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// The username and identity a host connects with: its own, else the
+    /// nearest group's default, walking up the group tree.
+    pub fn effective_login(&self, host: &Host) -> Result<(Option<String>, Option<i64>)> {
+        let groups = self.groups()?;
+        let mut username = host.username.clone();
+        let mut identity = host.identity_id;
+        let mut next = host.group_id;
+        let mut hops = 0;
+        while let Some(group_id) = next {
+            let Some(group) = groups.iter().find(|g| g.id == group_id) else {
+                break;
+            };
+            if username.is_none() {
+                username = group.default_username.clone();
+            }
+            if identity.is_none() {
+                identity = group.default_identity_id;
+            }
+            next = group.parent_id;
+            hops += 1;
+            if hops > groups.len() {
+                break; // a cycle; stop rather than spin
+            }
+        }
+        Ok((username, identity))
+    }
+
+    // Identities (sealed by the vault)
+
+    pub fn identities(&self) -> Result<Vec<IdentityRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, kind, username, public_key, sealed
+             FROM identities",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let kind: String = r.get(2)?;
+            Ok(IdentityRecord {
+                id: r.get(0)?,
+                name: self.unseal(r.get(1)?),
+                kind: IdentityKind::parse(&kind),
+                username: self.unseal_opt(r.get(3)?),
+                public_key: r.get(4)?,
+                sealed: r.get(5)?,
+            })
+        })?;
+        let mut identities: Vec<IdentityRecord> = rows.collect::<rusqlite::Result<_>>()?;
+        identities.sort_by_key(|i| i.name.to_lowercase());
+        Ok(identities)
+    }
+
+    pub fn save_identity(&self, identity: &mut IdentityRecord) -> Result<()> {
+        if identity.id == 0 {
+            self.conn.execute(
+                "INSERT INTO identities (name, kind, username, public_key, sealed)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    self.seal(&identity.name),
+                    identity.kind.as_str(),
+                    self.seal_opt(&identity.username),
+                    identity.public_key,
+                    identity.sealed
+                ],
+            )?;
+            identity.id = self.conn.last_insert_rowid();
+        } else {
+            self.conn.execute(
+                "UPDATE identities SET name = ?1, kind = ?2, username = ?3, public_key = ?4,
+                 sealed = ?5 WHERE id = ?6",
+                params![
+                    self.seal(&identity.name),
+                    identity.kind.as_str(),
+                    self.seal_opt(&identity.username),
+                    identity.public_key,
+                    identity.sealed,
+                    identity.id
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_identity(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM identities WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // Vault meta
+
+    pub fn vault_meta(&self) -> Result<Option<VaultMeta>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT salt, check_value FROM vault_meta WHERE id = 1",
+                [],
+                |r| {
+                    Ok(VaultMeta {
+                        salt: r.get(0)?,
+                        check: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn set_vault_meta(&self, meta: &VaultMeta) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO vault_meta (id, salt, check_value) VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET salt = excluded.salt,
+                                           check_value = excluded.check_value",
+            params![meta.salt, meta.check],
+        )?;
+        Ok(())
+    }
+
+    // Known hosts
+
+    pub fn known_host(&self, host: &str, port: u16) -> Result<Option<KnownHost>> {
+        Ok(self.known_rows()?.into_iter().map(|(_, k)| k).find(|k| k.host == host && k.port == port))
+    }
+
+    pub fn known_hosts(&self) -> Result<Vec<KnownHost>> {
+        let mut known: Vec<KnownHost> = self.known_rows()?.into_iter().map(|(_, k)| k).collect();
+        known.sort_by(|a, b| a.host.cmp(&b.host).then(a.port.cmp(&b.port)));
+        Ok(known)
+    }
+
+    /// Every known host with its row id, the host opened.
+    fn known_rows(&self) -> Result<Vec<(i64, KnownHost)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT rowid, host, port, key_type, fingerprint, first_seen FROM known_hosts")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                KnownHost {
+                    host: self.unseal(r.get(1)?),
+                    port: r.get(2)?,
+                    key_type: r.get(3)?,
+                    fingerprint: r.get(4)?,
+                    first_seen: r.get(5)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records or replaces the key a host presented.
+    pub fn save_known_host(&self, known: &KnownHost) -> Result<()> {
+        self.delete_known_host(&known.host, known.port)?;
+        self.conn.execute(
+            "INSERT INTO known_hosts (host, port, key_type, fingerprint, first_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                self.seal(&known.host),
+                known.port,
+                known.key_type,
+                known.fingerprint,
+                known.first_seen
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_known_host(&self, host: &str, port: u16) -> Result<()> {
+        for (rowid, known) in self.known_rows()? {
+            if known.host == host && known.port == port {
+                self.conn.execute("DELETE FROM known_hosts WHERE rowid = ?1", params![rowid])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    // Port forwarding rules
+
+    pub fn forward_rules(&self) -> Result<Vec<ForwardRule>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, host_id, kind, bind_address, bind_port, target_host, target_port,
+                    autostart, label
+             FROM forward_rules ORDER BY host_id, bind_port",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ForwardRule {
+                id: r.get(0)?,
+                host_id: r.get(1)?,
+                kind: ForwardKind::parse(&r.get::<_, String>(2)?),
+                bind_address: self.unseal(r.get(3)?),
+                bind_port: r.get(4)?,
+                target_host: self.unseal(r.get(5)?),
+                target_port: r.get(6)?,
+                autostart: r.get(7)?,
+                label: self.unseal(r.get(8)?),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn forward_rule(&self, id: i64) -> Result<Option<ForwardRule>> {
+        Ok(self.forward_rules()?.into_iter().find(|r| r.id == id))
+    }
+
+    /// Inserts when `rule.id` is 0 and writes the new id back.
+    pub fn save_forward_rule(&self, rule: &mut ForwardRule) -> Result<()> {
+        if rule.id == 0 {
+            self.conn.execute(
+                "INSERT INTO forward_rules (host_id, kind, bind_address, bind_port, target_host,
+                                            target_port, autostart, label)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    rule.host_id,
+                    rule.kind.as_str(),
+                    self.seal(&rule.bind_address),
+                    rule.bind_port,
+                    self.seal(&rule.target_host),
+                    rule.target_port,
+                    rule.autostart,
+                    self.seal(&rule.label)
+                ],
+            )?;
+            rule.id = self.conn.last_insert_rowid();
+        } else {
+            self.conn.execute(
+                "UPDATE forward_rules SET host_id = ?1, kind = ?2, bind_address = ?3,
+                 bind_port = ?4, target_host = ?5, target_port = ?6, autostart = ?7, label = ?8
+                 WHERE id = ?9",
+                params![
+                    rule.host_id,
+                    rule.kind.as_str(),
+                    self.seal(&rule.bind_address),
+                    rule.bind_port,
+                    self.seal(&rule.target_host),
+                    rule.target_port,
+                    rule.autostart,
+                    self.seal(&rule.label),
+                    rule.id
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_forward_rule(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM forward_rules WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+impl Store {
+    // Snippets
+
+    pub fn snippets(&self) -> Result<Vec<Snippet>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, body, tags, package FROM snippets ORDER BY name COLLATE NOCASE")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Snippet {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                body: r.get(2)?,
+                tags: split_tags(&r.get::<_, String>(3)?),
+                package: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn snippet(&self, id: i64) -> Result<Option<Snippet>> {
+        Ok(self.snippets()?.into_iter().find(|s| s.id == id))
+    }
+
+    /// Inserts when `snippet.id` is 0 and writes the new id back.
+    pub fn save_snippet(&self, snippet: &mut Snippet) -> Result<()> {
+        let tags = snippet.tags.join(",");
+        if snippet.id == 0 {
+            self.conn.execute(
+                "INSERT INTO snippets (name, body, tags, package) VALUES (?1, ?2, ?3, ?4)",
+                params![snippet.name, snippet.body, tags, snippet.package],
+            )?;
+            snippet.id = self.conn.last_insert_rowid();
+        } else {
+            self.conn.execute(
+                "UPDATE snippets SET name = ?1, body = ?2, tags = ?3, package = ?4 WHERE id = ?5",
+                params![snippet.name, snippet.body, tags, snippet.package, snippet.id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Adds the starter snippets the first time; never again after that.
+    pub fn seed_default_snippets(&self) -> Result<()> {
+        const KEY: &str = "snippets.defaults";
+        if self.setting(KEY)?.is_some() {
+            return Ok(());
+        }
+        for (package, name, body) in defaults::DEFAULT_SNIPPETS {
+            let mut snippet = Snippet {
+                name: name.to_string(),
+                body: body.to_string(),
+                package: package.to_string(),
+                ..Default::default()
+            };
+            self.save_snippet(&mut snippet)?;
+        }
+        self.set_setting(KEY, Some("1"))
+    }
+
+    pub fn delete_snippet(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM snippets WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // Settings: small key/value pairs owned by the app (theme, keybindings).
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// `None` removes the key.
+    pub fn set_setting(&self, key: &str, value: Option<&str>) -> Result<()> {
+        match value {
+            Some(value) => self.conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM settings WHERE key = ?1", params![key])?,
+        };
+        Ok(())
+    }
+
+    /// Keys starting with `prefix`, with their values.
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
+        let rows = stmt.query_map(params![prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+impl Store {
+    // History: one row per session or connection attempt, newest kept.
+
+    /// How many history rows are kept.
+    const HISTORY_LIMIT: i64 = 500;
+
+    pub fn add_history(&self, entry: &HistoryEntry) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO history (at, kind, host_id, label, target, error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                entry.at,
+                entry.kind,
+                entry.host_id,
+                self.seal(&entry.label),
+                self.seal(&entry.target),
+                self.seal_opt(&entry.error)
+            ],
+        )?;
+        self.conn.execute(
+            "DELETE FROM history WHERE id NOT IN
+             (SELECT id FROM history ORDER BY id DESC LIMIT ?1)",
+            params![Self::HISTORY_LIMIT],
+        )?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn history(&self) -> Result<Vec<HistoryEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, at, kind, host_id, label, target, error FROM history ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(HistoryEntry {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                kind: r.get(2)?,
+                host_id: r.get(3)?,
+                label: self.unseal(r.get(4)?),
+                target: self.unseal(r.get(5)?),
+                error: self.unseal_opt(r.get(6)?),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn clear_history(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM history", [])?;
+        Ok(())
+    }
+}
+
+/// `NAME=value` per line.
+fn split_env(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.to_string()))
+        .filter(|(k, _)| !k.is_empty())
+        .collect()
+}
+
+fn join_env(env: &[(String, String)]) -> String {
+    env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n")
+}
+
+fn split_tags(tags: &str) -> Vec<String> {
+    tags.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// `HEXA_DATA_DIR` overrides the folder, for trying things without
+/// touching the real data.
+fn default_path() -> Result<PathBuf> {
+    Ok(data_dir()?.join("hexa.db"))
+}
+
+/// The folder Hexa keeps its data in: `HEXA_DATA_DIR` when set, otherwise
+/// `Hexa` in the user's data directory.
+pub fn data_dir() -> Result<PathBuf> {
+    match std::env::var_os("HEXA_DATA_DIR") {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(dirs::data_dir()
+            .context("no data directory for this user")?
+            .join("Hexa")),
+    }
+}
+
+/// The app was called Lintas before: on the first start as Hexa, copy its
+/// database over so nothing is lost. The old folder is left as it was.
+fn adopt_legacy_data(path: &Path) {
+    if std::env::var_os("HEXA_DATA_DIR").is_some() || path.exists() {
+        return;
+    }
+    let Some(old_dir) = dirs::data_dir().map(|d| d.join("Lintas")) else {
+        return;
+    };
+    if !old_dir.join("lintas.db").exists() {
+        return;
+    }
+    let Some(new_dir) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(new_dir).is_err() {
+        return;
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let from = old_dir.join(format!("lintas.db{suffix}"));
+        if from.exists() {
+            let _ = std::fs::copy(&from, new_dir.join(format!("hexa.db{suffix}")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_details_are_sealed_once_the_key_is_given() {
+        let store = Store::open_in_memory().unwrap();
+        let mut host = Host { label: "Oracle 24GB".into(), address: "10.1.2.3".into(), username: Some("root".into()), ..Host::default() };
+        store.save_host(&mut host).unwrap();
+        let known = KnownHost { host: "10.1.2.3".into(), port: 22, key_type: "ed25519".into(), fingerprint: "SHA256:x".into(), first_seen: 1 };
+        store.save_known_host(&known).unwrap();
+
+        store.set_field_key([5; 32]).unwrap();
+        let raw: (String, String, String) = store
+            .conn
+            .query_row("SELECT label, address, username FROM hosts", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        for column in [&raw.0, &raw.1, &raw.2] {
+            assert!(column.starts_with("enc1:"), "{column}");
+        }
+        let raw_known: String = store.conn.query_row("SELECT host FROM known_hosts", [], |r| r.get(0)).unwrap();
+        assert!(!raw_known.contains("10.1.2.3"));
+
+        let read = store.host(host.id).unwrap().unwrap();
+        assert_eq!((read.label.as_str(), read.address.as_str(), read.username.as_deref()), ("Oracle 24GB", "10.1.2.3", Some("root")));
+        assert_eq!(store.known_host("10.1.2.3", 22).unwrap().unwrap().fingerprint, "SHA256:x");
+        store.save_known_host(&KnownHost { fingerprint: "SHA256:y".into(), ..known }).unwrap();
+        assert_eq!(store.known_hosts().unwrap().len(), 1);
+        store.delete_known_host("10.1.2.3", 22).unwrap();
+        assert!(store.known_hosts().unwrap().is_empty());
+
+        // Without the key the values stay hidden.
+        *store.key.borrow_mut() = None;
+        assert_eq!(store.host(host.id).unwrap().unwrap().address, LOCKED);
+    }
+
+    #[test]
+    fn a_snapshot_restores_over_the_live_file() {
+        let path = scratch_path("test");
+        let store = Store::open(&path).unwrap();
+        store.set_setting("x", Some("1")).unwrap();
+        let snapshot = store.snapshot().unwrap();
+        store.set_setting("x", Some("2")).unwrap();
+        store.restore_from(&snapshot).unwrap();
+        assert_eq!(store.setting("x").unwrap().as_deref(), Some("1"));
+        assert!(store.restore_from(b"not a database").is_err());
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    fn host(label: &str) -> Host {
+        Host {
+            label: label.into(),
+            address: "10.0.0.1".into(),
+            port: 22,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn history_is_newest_first_and_clears() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .add_history(&HistoryEntry::now("ssh", Some(3), "prod", "root@prod", None))
+            .unwrap();
+        store
+            .add_history(&HistoryEntry::now("ssh", Some(0), "x", "a@x", Some("refused".into())))
+            .unwrap();
+        let rows = store.history().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "x");
+        assert_eq!(rows[0].host_id, None);
+        assert_eq!(rows[0].error.as_deref(), Some("refused"));
+        assert_eq!(rows[1].host_id, Some(3));
+        store.clear_history().unwrap();
+        assert!(store.history().unwrap().is_empty());
+    }
+
+    #[test]
+    fn host_round_trip_and_update() {
+        let store = Store::open_in_memory().unwrap();
+        let mut h = host("prod-api");
+        h.tags = vec!["prod".into(), "api".into()];
+        store.save_host(&mut h).unwrap();
+        assert_ne!(h.id, 0);
+
+        h.port = 2222;
+        store.save_host(&mut h).unwrap();
+        let hosts = store.hosts().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].port, 2222);
+        assert_eq!(hosts[0].tags, vec!["prod", "api"]);
+
+        store.delete_host(h.id).unwrap();
+        assert!(store.hosts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn host_inherits_login_from_nearest_group() {
+        let store = Store::open_in_memory().unwrap();
+        let mut parent = Group {
+            name: "prod".into(),
+            default_username: Some("deploy".into()),
+            ..Default::default()
+        };
+        store.save_group(&mut parent).unwrap();
+        let mut child = Group {
+            name: "api".into(),
+            parent_id: Some(parent.id),
+            ..Default::default()
+        };
+        store.save_group(&mut child).unwrap();
+
+        let mut h = host("api-1");
+        h.group_id = Some(child.id);
+        assert_eq!(
+            store.effective_login(&h).unwrap(),
+            (Some("deploy".into()), None)
+        );
+
+        h.username = Some("root".into());
+        assert_eq!(
+            store.effective_login(&h).unwrap().0.as_deref(),
+            Some("root")
+        );
+    }
+
+    #[test]
+    fn deleting_a_group_keeps_its_hosts() {
+        let store = Store::open_in_memory().unwrap();
+        let mut g = Group {
+            name: "staging".into(),
+            ..Default::default()
+        };
+        store.save_group(&mut g).unwrap();
+        let mut h = host("stg-1");
+        h.group_id = Some(g.id);
+        store.save_host(&mut h).unwrap();
+
+        store.delete_group(g.id).unwrap();
+        let hosts = store.hosts().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].group_id, None);
+    }
+
+    #[test]
+    fn known_host_is_replaced_not_duplicated() {
+        let store = Store::open_in_memory().unwrap();
+        let mut k = KnownHost {
+            host: "10.0.1.12".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: "SHA256:aaa".into(),
+            first_seen: 1,
+        };
+        store.save_known_host(&k).unwrap();
+        k.fingerprint = "SHA256:bbb".into();
+        store.save_known_host(&k).unwrap();
+        let all = store.known_hosts().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].fingerprint, "SHA256:bbb");
+    }
+
+    #[test]
+    fn forward_rules_round_trip_and_follow_their_host() {
+        let store = Store::open_in_memory().unwrap();
+        let mut h = host("db");
+        store.save_host(&mut h).unwrap();
+        let mut rule = ForwardRule {
+            host_id: h.id,
+            kind: ForwardKind::Local,
+            bind_address: "127.0.0.1".into(),
+            bind_port: 5433,
+            target_host: "localhost".into(),
+            target_port: 5432,
+            autostart: true,
+            ..Default::default()
+        };
+        store.save_forward_rule(&mut rule).unwrap();
+        assert_ne!(rule.id, 0);
+        rule.kind = ForwardKind::Dynamic;
+        rule.bind_port = 1080;
+        store.save_forward_rule(&mut rule).unwrap();
+        assert_eq!(store.forward_rules().unwrap(), vec![rule.clone()]);
+
+        store.delete_host(h.id).unwrap();
+        assert!(store.forward_rules().unwrap().is_empty(), "rules go with the host");
+    }
+
+    #[test]
+    fn snippets_and_settings_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let mut snippet = Snippet {
+            name: "Disk".into(),
+            body: "df -h {{path}}".into(),
+            tags: vec!["ops".into()],
+            ..Default::default()
+        };
+        store.save_snippet(&mut snippet).unwrap();
+        snippet.body = "du -sh {{path}}".into();
+        store.save_snippet(&mut snippet).unwrap();
+        assert_eq!(store.snippets().unwrap(), vec![snippet.clone()]);
+        store.delete_snippet(snippet.id).unwrap();
+        assert!(store.snippets().unwrap().is_empty());
+
+        // Starter snippets arrive once, in packages, and stay deleted.
+        store.seed_default_snippets().unwrap();
+        let seeded = store.snippets().unwrap();
+        assert!(seeded.len() > 10);
+        assert!(seeded.iter().all(|s| !s.package.is_empty()));
+        for s in &seeded {
+            store.delete_snippet(s.id).unwrap();
+        }
+        store.seed_default_snippets().unwrap();
+        assert!(store.snippets().unwrap().is_empty());
+
+        store.set_setting("keys.hexa::OpenSftp", Some("ctrl-alt-s")).unwrap();
+        store.set_setting("keys.hexa::OpenSftp", Some("ctrl-shift-f")).unwrap();
+        store.set_setting("theme", Some("light")).unwrap();
+        assert_eq!(
+            store.settings_with_prefix("keys.").unwrap(),
+            vec![("keys.hexa::OpenSftp".to_string(), "ctrl-shift-f".to_string())]
+        );
+        store.set_setting("theme", None).unwrap();
+        assert_eq!(store.setting("theme").unwrap(), None);
+    }
+
+    #[test]
+    fn migrations_are_idempotent_on_reopen() {
+        let dir = std::env::temp_dir().join(format!("hexa-store-{}", std::process::id()));
+        let path = dir.join("t.db");
+        {
+            let store = Store::open(&path).unwrap();
+            store.save_host(&mut host("a")).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.hosts().unwrap().len(), 1);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -1,0 +1,50 @@
+name: CI
+
+# Checks a pull request into main before it is merged. Pushes to dev don't
+# run anything; merging into main runs the Release workflow.
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 4
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev \
+            libfontconfig1-dev libfreetype-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --exclude hexa-story -- -D warnings
+      - name: Test
+        run: cargo test --workspace --exclude hexa-story
+
+  # One required status for branch protection, whatever the matrix holds.
+  ci:
+    needs: check
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.check.result }}" = success

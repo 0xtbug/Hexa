@@ -1,0 +1,9 @@
+[package]
+name = "hexa-i18n"
+description = "The Hexa interface language: English or Indonesian, switchable while running."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

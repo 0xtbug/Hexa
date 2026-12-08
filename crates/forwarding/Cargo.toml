@@ -1,0 +1,21 @@
+[package]
+name = "hexa-forwarding"
+description = "Hexa port forwarding: local, remote and dynamic (SOCKS5) rules."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hexa-i18n.workspace = true
+anyhow.workspace = true
+gpui-kit.workspace = true
+hexa-theme.workspace = true
+hexa-session.workspace = true
+hexa-store.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+hexa-session = { path = "../session", features = ["test-server"] }
+futures.workspace = true
+zeroize.workspace = true

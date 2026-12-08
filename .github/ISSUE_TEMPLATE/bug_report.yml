@@ -1,0 +1,112 @@
+name: Bug report
+description: Something in Hexa doesn't work as it should.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please search the [existing issues](https://github.com/0xtbug/Hexa/issues) first.
+
+        **Never paste passwords, private keys, or real host addresses.** Replace them with placeholders.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect to see instead?
+      placeholder: When I drag a file into the remote pane, the transfer stops at 0%.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a host with SFTP.
+        2. Drag a file from the local pane to the remote pane.
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Hosts
+        - Terminal (SSH, Telnet, serial, local)
+        - SFTP
+        - Port forwarding
+        - Snippets
+        - Vault / Keychain
+        - Settings and themes
+        - Install, update, or startup
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Hexa version
+      description: Shown in ☰ → About Hexa.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: os-details
+    attributes:
+      label: OS version and architecture
+      placeholder: Windows 11 x64 / macOS 15 Apple Silicon / Ubuntu 24.04 arm64
+    validations:
+      required: true
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: How did you install Hexa?
+      options:
+        - Installer (setup.exe, .dmg, .deb)
+        - Portable (portable.exe, .zip, .tar.gz)
+        - AppImage
+        - Built from source
+    validations:
+      required: true
+
+  - type: input
+    id: server
+    attributes:
+      label: Server (if it's about a connection)
+      description: The remote OS and SSH server, for example "Ubuntu 24.04, OpenSSH 9.6".
+      placeholder: Ubuntu 24.04, OpenSSH 9.6
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Error messages, the Logs page, or a screenshot. Remove anything private first.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and didn't find this one.
+          required: true
+        - label: I removed passwords, keys, and private host details from this report.
+          required: true

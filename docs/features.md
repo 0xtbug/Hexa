@@ -1,0 +1,100 @@
+# Features
+
+## Hosts
+
+- Nested groups; username and identity can be inherited from the group.
+- Tags, colors, jump hosts, proxies, environment variables, startup snippet, charset.
+- The OS logo is detected on first connect and shown in the list, tabs, and SFTP.
+- Import from `~/.ssh/config`, PuTTY sessions, and CSV (`label`, `address`, `port`, `username`, `group`, `tags`).
+
+## Terminal
+
+- SSH, Telnet, serial, and local terminals (PowerShell on Windows, your `$SHELL` elsewhere).
+- On macOS and Linux, serial uses the port's current speed; set it with `stty` first.
+- A connect page with progress, host key prompts, and a login form when the server refuses.
+- Tabs can be split right or down, moved between tabs, and typed into together (broadcast).
+- Terminal themes; the window follows the active theme's colors. See [Themes](#themes).
+- Workspace templates: save a layout of several sessions and reopen it from the New Tab page.
+
+## SFTP
+
+- Two panes, local and remote, with drag and drop between panes or from the file manager.
+- A transfer queue with progress, pause, resume, and cancel.
+- Rename, delete, new folder, chmod, open file.
+
+## Port forwarding
+
+Local, Remote, and Dynamic (SOCKS5). Rules are saved per host and can start automatically when the host connects.
+
+## Snippets
+
+Saved commands with `{{name}}` variables. Values are asked for when the snippet runs, and one snippet can be sent to several sessions at once.
+
+## Themes
+
+### Light or dark
+
+**Settings → Appearance** picks **System** (follows the OS), **Dark**, or **Light**. The ☰ menu's **Switch light/dark theme** flips it.
+
+### Terminal colors
+
+1. Open a session.
+2. Click the panel button at the top right of the window, then the palette tab.
+3. Click a theme. It applies to that terminal only.
+4. Click **Make default** to use it for new sessions too.
+
+The same panel sets the terminal font and text size.
+
+### Add your own theme
+
+1. In the palette tab, click **Add theme**. It opens the `themes` folder inside Hexa's [data folder](getting-started.md#data).
+2. Save a `.json` file there, for example `my-theme.json`:
+
+   ```json
+   {
+     "schemes": [
+       {
+         "name": "My Theme",
+         "background": "#1e1e2e",
+         "foreground": "#cdd6f4",
+         "cursor": "#f5e0dc",
+         "ansi": [
+           "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+           "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8"
+         ]
+       }
+     ]
+   }
+   ```
+
+3. Restart Hexa. The theme shows up in the list.
+
+Rules:
+
+- Colors are `#rrggbb`.
+- `ansi` holds 16 colors: black, red, green, yellow, blue, magenta, cyan, white, then the same 8 in bright.
+- `cursor` is optional; without it the cursor uses the text color.
+- One file can hold several themes in `schemes`.
+- A theme with the same name as a built-in one replaces it.
+- Invalid files are skipped, with a message in the console.
+
+The built-in themes are in [`themes/terminal.json`](../themes/terminal.json), a good starting point to copy from.
+
+### App colors
+
+The colors of the window, buttons, and panels come from [`themes/hexa.json`](../themes/hexa.json), which is built into the app. To change them, edit that file and rebuild.
+
+## Shortcuts
+
+Defaults; all of them can be changed in Settings. On macOS, `Cmd` takes the place of `Ctrl`.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+K` | Command palette (hosts, tabs, snippets, commands) |
+| `Ctrl+J` (in the palette) | Jump to an open tab |
+| `Ctrl+T` | New Tab |
+| `Ctrl+1` … `Ctrl+9` | Go to tab N |
+| `Ctrl+Shift+T` | Local terminal |
+| `Ctrl+Shift+S` | SFTP on the same connection |
+| `Ctrl+Shift+B` | Collapse or expand the sidebar |
+| `Ctrl+,` | Settings |

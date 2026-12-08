@@ -1,0 +1,24 @@
+[package]
+name = "hexa-sftp"
+description = "Hexa SFTP: two-pane file browser and the transfer queue."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hexa-i18n.workspace = true
+hexa-theme.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+jiff = "1"
+gpui-kit.workspace = true
+hexa-session.workspace = true
+russh-sftp.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+hexa-session = { path = "../session", features = ["test-server"] }
+futures.workspace = true
+russh.workspace = true
+zeroize.workspace = true
