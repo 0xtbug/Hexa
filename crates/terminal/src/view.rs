@@ -19,6 +19,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::input;
+
+actions!(terminal, [SendTab, SendBackTab]);
+
+/// Binds Tab and Shift+Tab inside the terminal. GPUI Kit's Root binds them to
+/// focus navigation, and bindings run before key-down listeners, so without
+/// these the shell (tmux, completion, agent CLIs) never sees Tab.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", SendTab, Some("Terminal")),
+        KeyBinding::new("shift-tab", SendBackTab, Some("Terminal")),
+    ]);
+}
 use crate::palette::Palette;
 use crate::scheme::{Scheme, TerminalStyle};
 
@@ -303,6 +315,15 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// A new session took over (a reconnect): take input again. What the
+    /// old one printed stays above.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        if self.exited {
+            self.exited = false;
+            cx.notify();
+        }
+    }
+
     /// The grid size in cells, once the view has been laid out.
     pub fn size(&self) -> (u16, u16) {
         (self.grid.columns as u16, self.grid.lines as u16)
@@ -363,6 +384,15 @@ impl TerminalView {
             Backend::Local(notifier) => notifier.notify(bytes),
             Backend::Remote { io, .. } => io.write(bytes),
         }
+    }
+
+    fn send_key(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let mut term = self.term.lock();
+        term.scroll_display(Scroll::Bottom);
+        term.selection = None;
+        drop(term);
+        self.typed(bytes.to_vec(), cx);
+        cx.notify();
     }
 
     /// Writes what the user typed and tells listeners about it.
@@ -873,6 +903,8 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(|this, _: &SendTab, _, cx| this.send_key(b"	", cx)))
+            .on_action(cx.listener(|this, _: &SendBackTab, _, cx| this.send_key(b"[Z", cx)))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

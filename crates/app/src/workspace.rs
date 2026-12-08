@@ -300,6 +300,11 @@ impl SessionTab {
         }
     }
 
+    /// An SSH session that ended or dropped and can connect again in place.
+    fn can_reconnect(&self, cx: &App) -> bool {
+        matches!(self, Self::Ssh(panel) if panel.read(cx).can_reconnect())
+    }
+
     /// The OS found on an SSH host, for its logo in the tab.
     fn os(&self, cx: &App) -> Option<String> {
         match self {
@@ -2408,6 +2413,7 @@ impl Workspace {
                         .item(item(hexa_i18n::t("Change shortcuts", "Ubah shortcut"), |ws, w, cx| ws.open_shortcut_settings(w, cx)))
                         .item(item(hexa_i18n::t("Switch light/dark theme", "Ganti tema terang/gelap"), |ws, w, cx| ws.toggle_theme(w, cx)))
                         .separator()
+                        .item(item(hexa_i18n::t("Check for updates", "Cek pembaruan"), |_, _, cx| crate::updater::check_now(cx)))
                         .item(item(hexa_i18n::t("About Hexa", "Tentang Hexa"), |ws, w, cx| ws.open_about(w, cx)))
                 })
         )
@@ -3407,6 +3413,7 @@ impl Workspace {
         let active = id == focused;
         let broadcast = self.group_of(id).is_some_and(|g| g.broadcast);
         let key = id.as_u64();
+        let dropped = tab.can_reconnect(cx);
         let group_name: SharedString = format!("pane-{key}").into();
         // The header shares the terminal's colors, so the pane reads as one piece.
         let (pane_bg, pane_fg) = self
@@ -3420,7 +3427,13 @@ impl Workspace {
             .overflow_hidden()
             .rounded(theme.radius_lg)
             .border_1()
-            .border_color(if active { theme.muted_foreground } else { theme.border })
+            .border_color(if dropped {
+                theme.danger
+            } else if active {
+                theme.muted_foreground
+            } else {
+                theme.border
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -3456,6 +3469,22 @@ impl Workspace {
                     })
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(tab.label(cx)))
                     .child(div().text_color(theme.muted_foreground).truncate().child(tab.subtitle(cx)))
+                    .when(dropped, |this| {
+                        let tab = tab.clone();
+                        this.child(
+                            Button::new(("pane-reconnect", key))
+                                .ghost()
+                                .xsmall()
+                                .text_color(theme.danger)
+                                .icon(IconName::RotateCcw)
+                                .label(hexa_i18n::t("Reconnect", "Sambung ulang"))
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    if let SessionTab::Ssh(panel) = &tab {
+                                        panel.update(cx, |p, cx| p.reconnect(window, cx));
+                                    }
+                                })),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         h_flex()

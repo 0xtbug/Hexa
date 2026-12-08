@@ -14,6 +14,7 @@ mod chrome;
 mod serial;
 mod ssh;
 mod templates;
+mod updater;
 mod workspace;
 
 use std::rc::Rc;
@@ -55,6 +56,7 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
             hexa_theme::init(cx);
+            hexa_terminal::init(cx);
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {
@@ -73,6 +75,8 @@ fn main() {
                     return;
                 }
             };
+
+            updater::init(store.clone(), cx);
 
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Hexa");

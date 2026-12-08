@@ -10,4 +10,4 @@ mod scheme;
 mod view;
 
 pub use scheme::{FONT_SIZES, SCHEMES, Scheme, TerminalStyle, scheme, user_themes_dir};
-pub use view::{RemoteIo, TerminalEvent, TerminalView};
+pub use view::{RemoteIo, TerminalEvent, TerminalView, init};

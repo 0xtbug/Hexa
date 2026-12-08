@@ -3884,6 +3884,7 @@ dependencies = [
  "hexa-terminal",
  "hexa-theme",
  "hexa-vault",
+ "serde_json",
  "winresource",
  "zeroize",
 ]

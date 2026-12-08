@@ -430,6 +430,15 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
         )
         .keywords(["keybinding", "tombol", "pengaturan"]),
     );
+    items.push(
+        Item::new(
+            hexa_i18n::t("Commands", "Perintah"),
+            hexa_i18n::t("Check for updates", "Cek pembaruan"),
+            Leading::Icon(IconName::RefreshCw),
+            run(|_, _, cx| crate::updater::check_now(cx)),
+        )
+        .keywords(["update", "upgrade", "version", "pembaruan", "versi"]),
+    );
     (items, tabs)
 }
 

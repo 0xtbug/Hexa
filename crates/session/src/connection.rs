@@ -323,7 +323,10 @@ async fn open_shared(
     status(hexa_i18n::tf!("Connecting to {target}…", "Menyambung ke {target}…"));
 
     let config = Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(30)),
+        // A dead link shows within about 45 seconds, so the tab can offer
+        // to reconnect instead of hanging.
+        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_max: 3,
         nodelay: true,
         ..Default::default()
     });

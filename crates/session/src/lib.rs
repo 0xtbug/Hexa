@@ -172,6 +172,9 @@ async fn run_shell(
     // shell runs or the UI holds it for SFTP and forwards.
     let _ = events.unbounded_send(SessionEvent::Connected(connection.clone()));
 
+    // A shell that ends on its own reports an exit status first; a channel
+    // that goes quiet without one lost its connection.
+    let mut exited = false;
     loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -187,6 +190,13 @@ async fn run_shell(
                         break;
                     }
                 }
+                Some(ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. }) => exited = true,
+                // The server ended the channel itself: a clean end.
+                Some(ChannelMsg::Eof | ChannelMsg::Close) if exited || !connection.is_closed() => break,
+                // The channel vanished with the connection under it.
+                Some(ChannelMsg::Eof | ChannelMsg::Close) | None if !exited => {
+                    return Err(anyhow::Error::new(ConnectionLost));
+                }
                 Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
                 Some(_) => {}
             },
@@ -195,4 +205,41 @@ async fn run_shell(
     let _ = channel.close().await;
     drop(connection);
     Ok(())
+}
+
+/// The shell's connection dropped (network gone, server rebooted), as
+/// opposed to the shell exiting. Worth connecting again.
+#[derive(Debug)]
+pub struct ConnectionLost;
+
+impl std::fmt::Display for ConnectionLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(hexa_i18n::t("The connection was lost.", "Koneksi terputus."))
+    }
+}
+
+impl std::error::Error for ConnectionLost {}
+
+/// Whether the first hop of `login` (its proxy, the outermost jump host,
+/// or the host itself) accepts a TCP connection within a few seconds. A
+/// cheap check that the network is back before logging in again.
+pub fn reachable(login: &Login) -> futures::channel::oneshot::Receiver<bool> {
+    let mut hop = login;
+    while let Some(via) = &hop.via {
+        hop = via;
+    }
+    let (host, port) = match &hop.proxy {
+        Some(proxy) => (proxy.host.clone(), proxy.port),
+        None => (hop.host.clone(), hop.port),
+    };
+    let (tx, rx) = futures::channel::oneshot::channel();
+    runtime().spawn(async move {
+        let connect = tokio::net::TcpStream::connect((host.as_str(), port));
+        let ok = matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(4), connect).await,
+            Ok(Ok(_))
+        );
+        let _ = tx.send(ok);
+    });
+    rx
 }
