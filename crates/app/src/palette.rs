@@ -300,7 +300,7 @@ impl Render for Palette {
                     .rounded(theme.radius_lg)
                     .cursor_pointer()
                     .text_sm()
-                    .when(on, |this| this.bg(theme.secondary_hover).text_color(theme.primary))
+                    .when(on, |this| this.bg(theme.secondary_hover).text_color(theme.foreground))
                     .when(!on, |this| this.hover(|s| s.bg(theme.secondary)))
                     .on_click(cx.listener(move |this, _, window, cx| this.confirm(Some(ix), window, cx)))
                     .child(leading(&item.leading, cx))

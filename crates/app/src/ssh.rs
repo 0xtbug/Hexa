@@ -210,8 +210,10 @@ pub struct SshPanel {
     subtitle: SharedString,
     terminal: Entity<TerminalView>,
     state: SshState,
-    /// The shell came up at least once: the terminal shows from then on.
+    /// The terminal shows instead of the connection page.
     opened: bool,
+    /// The shell came up at least once, so a drop can reconnect.
+    ever_opened: bool,
     connection: Option<Connection>,
     /// The host's startup snippet, typed in once the shell is up.
     startup: Option<String>,
@@ -438,6 +440,7 @@ impl SshPanel {
                 terminal,
                 state: SshState::Connecting,
                 opened: false,
+                ever_opened: false,
                 fill: Fill::new(),
                 finishing: false,
                 opened_at: None,
@@ -561,15 +564,14 @@ impl SshPanel {
                 let (host, port) = (self.host.clone(), self.port);
                 self.prompt = HostKeyPrompt::check(&self.label, key, reply, &host, port, self.store.clone()).map(Rc::new);
                 self.asked |= self.prompt.is_some();
-                if self.prompt.is_some() && self.opened {
-                    // A reconnect met a new key: ask on the page.
-                    self.opened = false;
+                if self.prompt.is_some() && self.dropped.is_some() {
+                    // A reconnect met a new key: ask, and stop retrying.
                     self.dropped = None;
                 }
                 cx.notify();
             }
             SessionEvent::LoginRejected => {
-                if self.opened {
+                if self.dropped.is_some() {
                     // The saved login stopped working while away: ask for one.
                     self.opened = false;
                     self.dropped = None;
@@ -630,12 +632,20 @@ impl SshPanel {
                     return;
                 }
                 self.state = SshState::Closed;
-                if self.opened && self.reconnects() && (error.is_some() || self.dropped.is_some()) {
+                if self.ever_opened && self.reconnects() && (error.is_some() || self.dropped.is_some()) {
                     let text = error.unwrap_or_else(|| hexa_i18n::t("The connection was lost.", "Koneksi terputus.").into());
-                    self.terminal.update(cx, |t, cx| {
-                        t.status_line(&text, cx);
-                        t.mark_exited(hexa_i18n::t("[disconnected]", "[terputus]"), cx);
-                    });
+                    if self.opened {
+                        // The live terminal dropped: it stays, marked.
+                        self.terminal.update(cx, |t, cx| {
+                            t.status_line(&text, cx);
+                            t.mark_exited(hexa_i18n::t("[disconnected]", "[terputus]"), cx);
+                        });
+                    } else {
+                        // A reconnect failed: the page shows why.
+                        self.logs.push(text.into());
+                        self.prompt = None;
+                        self.page = Page::Failed;
+                    }
                     let attempt = self.dropped.as_ref().map_or(0, |d| d.attempt + 1);
                     self.schedule_reconnect(attempt, window, cx);
                     cx.notify();
@@ -664,7 +674,7 @@ impl SshPanel {
 
     fn shell_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state = SshState::Connected;
-        if self.dropped.take().is_some() || self.opened {
+        if self.dropped.take().is_some() || self.ever_opened {
             self.terminal.update(cx, |t, cx| t.reopen(cx));
             self.terminal.focus_handle(cx).focus(window, cx);
         }
@@ -703,6 +713,7 @@ impl SshPanel {
             return;
         }
         self.opened = true;
+        self.ever_opened = true;
         self.opened_at = Some(Instant::now());
         if let Some(text) = self.startup.take() {
             self.terminal.update(cx, |t, cx| t.run_text(&text, cx));
@@ -835,7 +846,7 @@ impl SshPanel {
 
     /// The session ended or dropped and can be connected again in place.
     pub fn can_reconnect(&self) -> bool {
-        self.opened && self.state == SshState::Closed && self.reconnects()
+        self.ever_opened && self.state == SshState::Closed && self.reconnects()
     }
 
     /// Counts down to the next reconnect.
@@ -895,7 +906,7 @@ impl SshPanel {
 
     /// Logs in again now, in the same terminal.
     pub fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state != SshState::Closed || !self.opened || !self.reconnects() {
+        if self.state != SshState::Closed || !self.ever_opened || !self.reconnects() {
             return;
         }
         match &mut self.dropped {
@@ -907,9 +918,12 @@ impl SshPanel {
                 self.dropped = Some(Dropped { attempt: 0, retry: Retry::Connecting, _task: Task::ready(()) });
             }
         }
-        let text = hexa_i18n::t("Reconnecting…", "Menyambung ulang…");
-        self.terminal.update(cx, |t, cx| t.status_line(text, cx));
+        // The connection page runs again, as for a new session; the
+        // terminal fades back in once the shell is up.
+        self.opened = false;
         self.finishing = false;
+        self.asked = false;
+        self.fill = Fill::new();
         self.restart(None, window, cx);
     }
 
@@ -924,7 +938,8 @@ impl SshPanel {
     /// The notice over a dropped session, as Termius shows it: what is
     /// happening, the countdown, and the way out.
     fn render_dropped(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let dropped = self.dropped.as_ref()?;
+        // While logging in again the connection page says it all.
+        let dropped = self.dropped.as_ref().filter(|d| d.retry != Retry::Connecting)?;
         let theme = cx.theme().clone();
         let (badge, detail): (AnyElement, SharedString) = match dropped.retry {
             Retry::At(at) => {
@@ -947,7 +962,6 @@ impl SshPanel {
                 hexa_i18n::t("Reconnecting…", "Menyambung ulang…").into(),
             ),
         };
-        let waiting = dropped.retry != Retry::Connecting;
         Some(
             div()
                 .absolute()
@@ -994,16 +1008,14 @@ impl SshPanel {
                                         )
                                         .child(div().text_xs().text_color(theme.muted_foreground).child(detail)),
                                 )
-                                .when(waiting, |this| {
-                                    this.child(
-                                        Button::new("dropped-dismiss")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Close)
-                                            .tooltip(hexa_i18n::t("Stop reconnecting", "Berhenti menyambung ulang"))
-                                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_reconnect(cx))),
-                                    )
-                                }),
+                                .child(
+                                    Button::new("dropped-dismiss")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .tooltip(hexa_i18n::t("Stop reconnecting", "Berhenti menyambung ulang"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_reconnect(cx))),
+                                ),
                         )
                         .child(
                             h_flex()
@@ -1014,7 +1026,6 @@ impl SshPanel {
                                         .small()
                                         .icon(IconName::RotateCcw)
                                         .label(hexa_i18n::t("Reconnect", "Sambung ulang"))
-                                        .disabled(!waiting)
                                         .on_click(cx.listener(|this, _, window, cx| this.reconnect(window, cx))),
                                 )
                                 .child(
@@ -1231,7 +1242,13 @@ impl SshPanel {
                                 Button::new("connection-start-over")
                                     .primary()
                                     .label(hexa_i18n::t("Start over", "Mulai lagi"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.restart(None, window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.can_reconnect() {
+                                            this.reconnect(window, cx)
+                                        } else {
+                                            this.restart(None, window, cx)
+                                        }
+                                    })),
                             )
                         }),
                 )
@@ -1529,10 +1546,14 @@ impl EventEmitter<PanelEvent> for SshPanel {}
 
 impl Render for SshPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.shell || (self.paged() && !self.opened) {
-            return self.render_page(cx).into_any_element();
-        }
         let notice = self.render_dropped(cx);
+        if !self.shell || (self.paged() && !self.opened) {
+            let page = self.render_page(cx).into_any_element();
+            return match notice {
+                Some(notice) => div().relative().size_full().child(page).child(notice).into_any_element(),
+                None => page,
+            };
+        }
         // A short fade and rise as the terminal takes over the page.
         let body = match self.opened_at.filter(|at| at.elapsed() < REVEAL * 2) {
             Some(_) => div()
