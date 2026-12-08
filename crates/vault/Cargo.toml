@@ -1,0 +1,33 @@
+[package]
+name = "hexa-vault"
+description = "Hexa vault: encrypted identities (Argon2id + XChaCha20-Poly1305), key generation and the vault views."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hexa-i18n.workspace = true
+gpui-kit.workspace = true
+hexa-theme.workspace = true
+anyhow.workspace = true
+hexa-store.workspace = true
+russh.workspace = true
+zeroize.workspace = true
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
+rand = { version = "0.10", features = ["thread_rng"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+] }
+
+# macOS Keychain, or the Secret Service on Linux and BSD.
+[target.'cfg(not(windows))'.dependencies]
+keyring = "4.2.0"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

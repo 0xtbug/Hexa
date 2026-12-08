@@ -1,0 +1,13 @@
+//! Terminal element for Hexa.
+//!
+//! `alacritty_terminal` owns the VT state machine and the PTY; this crate paints
+//! its grid with GPUI Kit and feeds keyboard input back to the PTY. Colors come
+//! from the active GPUI Kit theme, so the terminal follows `themes/hexa.json`.
+
+mod input;
+mod palette;
+mod scheme;
+mod view;
+
+pub use scheme::{FONT_SIZES, SCHEMES, Scheme, TerminalStyle, scheme, user_themes_dir};
+pub use view::{RemoteIo, TerminalEvent, TerminalView};

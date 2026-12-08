@@ -1,0 +1,5 @@
+# C: is nearly full, so Windows cannot grow its page file. Many parallel
+# rustc processes then fail with "paging file is too small" (os error 1455),
+# which shows up as random "can't find crate" / "invalid metadata" errors.
+[build]
+jobs = 2

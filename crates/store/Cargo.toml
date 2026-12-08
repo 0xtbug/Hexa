@@ -1,0 +1,15 @@
+[package]
+name = "hexa-store"
+description = "Hexa persistence: SQLite schema and migrations for hosts, groups, identities and known hosts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled", "backup"] }
+dirs = "7.0.0"
+zeroize.workspace = true
+chacha20poly1305 = "0.11.0"
+rand = { version = "0.10", features = ["thread_rng"] }

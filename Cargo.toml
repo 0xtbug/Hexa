@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/app",
+    "crates/hosts",
+    "crates/session",
+    "crates/sftp",
+    "crates/snippets",
+    "crates/settings",
+    "crates/i18n",
+    "crates/forwarding",
+    "crates/store",
+    "crates/story",
+    "crates/terminal",
+    "crates/theme",
+    "crates/vault",
+]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["0xtbug"]
+publish = false
+
+[workspace.dependencies]
+gpui-kit = "=0.12.0"
+hexa-terminal = { path = "crates/terminal" }
+hexa-theme = { path = "crates/theme" }
+hexa-i18n = { path = "crates/i18n" }
+hexa-store = { path = "crates/store" }
+hexa-vault = { path = "crates/vault" }
+hexa-hosts = { path = "crates/hosts" }
+hexa-session = { path = "crates/session" }
+hexa-sftp = { path = "crates/sftp" }
+hexa-forwarding = { path = "crates/forwarding" }
+hexa-snippets = { path = "crates/snippets" }
+hexa-settings = { path = "crates/settings" }
+anyhow = "1"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+# `ring` instead of the default aws-lc-rs: no CMake/NASM toolchain on Windows.
+russh = { version = "0.66.1", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }
+russh-sftp = "4.0"
+zeroize = { version = "1.9", features = ["derive"] }
+
+[profile.dev]
+# GPUI renders poorly unoptimized; keep our code debuggable, dependencies fast.
+opt-level = 0
+[profile.dev.package."*"]
+opt-level = 2

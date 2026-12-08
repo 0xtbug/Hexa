@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Hexa
+GenericName=SSH Client
+Comment=SSH, SFTP, and port forwarding client
+Exec=hexa
+Icon=hexa
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=ssh;sftp;terminal;telnet;serial;
+StartupWMClass=hexa
