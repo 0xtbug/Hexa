@@ -7,6 +7,7 @@ mod known_hosts;
 mod layout;
 mod login;
 mod logs;
+mod menus;
 mod palette;
 mod panels;
 mod section;
@@ -57,6 +58,7 @@ fn main() {
             gpui_kit::init(cx);
             hexa_theme::init(cx);
             hexa_terminal::init(cx);
+            menus::init(cx);
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {

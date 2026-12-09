@@ -53,6 +53,12 @@ actions!(
         ShowSettings,
         SaveWorkspace,
         NewTab,
+        #[allow(dead_code)]
+        CloseTab,
+        #[allow(dead_code)]
+        CloseWindow,
+        #[allow(dead_code)]
+        ShowAbout,
         GoToTab1,
         GoToTab2,
         GoToTab3,
