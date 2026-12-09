@@ -4264,7 +4264,7 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use hexa_store::Store;
 
-    use super::{CloseTab, CloseWindow, Workspace, key_commands};
+    use super::{ActiveTab, CloseTab, CloseWindow, Workspace, key_commands};
 
     fn default_of(name: &str) -> &'static str {
         key_commands()
@@ -4394,17 +4394,13 @@ mod tests {
         assert!(!has_dialog, "CloseTab should close the dialog");
         assert_eq!(cx.cx.windows().len(), 1, "window must stay open");
 
-        // --- Palette dialog again: CloseWindow removes the window too. ---
-        view.update_in(cx, crate::palette::open);
-        cx.run_until_parked();
-        render_frame(cx);
-        let has_dialog = cx.update(|window, app| window.has_active_dialog(app));
-        assert!(has_dialog, "setup: palette dialog should reopen");
-        cx.dispatch_action(CloseWindow);
+        // --- Vaults with nothing open: CloseTab removes the window. ---
+        assert_eq!(cx.read(|app| view.read(app).active_tab), ActiveTab::Vaults);
+        cx.dispatch_action(CloseTab);
         cx.run_until_parked();
         assert!(
             cx.cx.windows().is_empty(),
-            "CloseWindow should remove the window even with a dialog open"
+            "CloseTab on Vaults should close the window"
         );
     }
 
@@ -4421,6 +4417,26 @@ mod tests {
         assert!(
             cx.cx.windows().is_empty(),
             "CloseWindow should remove the window"
+        );
+    }
+
+    /// With a dialog open, dispatch targets the dialog subtree, so
+    /// CloseWindow reaches the window only through the global handler.
+    #[gpui_kit::test]
+    fn close_window_action_removes_active_window_with_open_dialog(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = workspace(cx);
+        view.update_in(cx, crate::palette::open);
+        cx.run_until_parked();
+        render_frame(cx);
+        let has_dialog = cx.update(|window, app| window.has_active_dialog(app));
+        assert!(has_dialog, "setup: palette dialog should be open");
+        cx.dispatch_action(CloseWindow);
+        cx.run_until_parked();
+        assert!(
+            cx.cx.windows().is_empty(),
+            "CloseWindow should remove the window even with a dialog open"
         );
     }
 
