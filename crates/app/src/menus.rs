@@ -2,7 +2,9 @@
 //! an action, so the menu doubles as the app's app-level command surface;
 //! [`init`] also binds the global shortcuts and registers the OS actions.
 
-use gpui_kit::App;
+use gpui_kit::{App, component::WindowExt as _};
+
+use crate::workspace::Workspace;
 
 #[cfg(target_os = "macos")]
 use gpui_kit::KeyBinding;
@@ -22,7 +24,34 @@ use crate::workspace::{CloseTab, CloseWindow, NewTab, OpenLocalTerminal, ShowAbo
 gpui_kit::actions!(hexa, [Quit, Hide, HideOthers, Minimize]);
 
 /// Registers the global app actions and the native menu bar on macOS.
+/// The Close Tab/Window handlers are global (bubble phase) so that Cmd+W,
+/// Cmd+Shift+W and the File menu still work while a dialog — a sibling
+/// subtree of `Workspace` mounted on `Root` — owns focus.
 pub(crate) fn init(cx: &mut App) {
+    cx.on_action(|_: &crate::workspace::CloseWindow, cx| {
+        let Some(handle) = cx.active_window() else { return };
+        // Deferred: dispatch already holds the window out of the map, so a
+        // nested `handle.update` would miss it ("window not found").
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
+    });
+    cx.on_action(|_: &crate::workspace::CloseTab, cx| {
+        let Some(handle) = cx.active_window() else { return };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                if window.has_active_dialog(cx) {
+                    window.close_dialog(cx);
+                    return;
+                }
+                let root = gpui_kit::base::Root::read(window, cx);
+                let Ok(ws) = root.view().clone().downcast::<Workspace>() else {
+                    return;
+                };
+                ws.update(cx, |this, cx| this.close_active_tab(window, cx));
+            });
+        });
+    });
     #[cfg(target_os = "macos")]
     {
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -41,14 +70,10 @@ pub(crate) fn init(cx: &mut App) {
         ]);
         sync(cx);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = cx;
-    }
 }
 
-/// Rebuilds the menu bar from the current language. Task 3 calls this from
-/// the workspace when the language changes. No-op off macOS.
+/// Rebuilds the menu bar from the current language or keymap. No-op off
+/// macOS.
 pub(crate) fn sync(cx: &App) {
     #[cfg(target_os = "macos")]
     cx.set_menus(build_macos_menus());

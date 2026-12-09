@@ -1395,7 +1395,7 @@ impl Workspace {
     /// Cmd+W / File ▸ Close Tab: the frontmost dialog first (so a palette
     /// or prompt closes before its tab does), then the active tab, and
     /// only when nothing but a plain page is showing, the window itself.
-    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             window.close_dialog(cx);
             return;
@@ -2218,6 +2218,10 @@ impl Workspace {
             self.open_sftp_for_focused(window, cx);
         } else if any.is::<NewTab>() {
             self.open_new_tab(window, cx);
+        } else if any.is::<CloseTab>() {
+            self.close_active_tab(window, cx);
+        } else if any.is::<CloseWindow>() {
+            window.remove_window();
         } else if any.is::<SaveWorkspace>() {
             if let ActiveTab::Session(id) = self.active_tab {
                 self.save_template(id, window, cx);
@@ -4260,7 +4264,7 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use hexa_store::Store;
 
-    use super::{ActiveTab, CloseTab, CloseWindow, Workspace, key_commands};
+    use super::{CloseTab, CloseWindow, Workspace, key_commands};
 
     fn default_of(name: &str) -> &'static str {
         key_commands()
@@ -4285,15 +4289,20 @@ mod tests {
     /// is the `AnyWindowHandle` tests dispatch actions on. The window's
     /// root view must be `gpui_kit::base::Root`: `gpui_kit::init` only
     /// registers the dialog/sheet plugin factories, and without a Root
-    /// there is no `WindowState` (`has_active_dialog` panics).
+    /// there is no `WindowState` (`has_active_dialog` panics). Registers
+    /// the global menu handlers (`crate::menus::init`) and activates the
+    /// window, so dialog-stage dispatch (`cx.active_window()` in the
+    /// global `CloseTab`/`CloseWindow` handlers) resolves to this window.
     fn workspace(cx: &mut TestAppContext) -> WorkspaceWindow<'_> {
         cx.update(|app| {
             gpui_kit::init(app);
             hexa_theme::init(app);
             hexa_terminal::init(app);
+            crate::menus::init(app);
         });
         let store = Rc::new(Store::open_in_memory().unwrap());
         let (view, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
             let ws = cx.new(|cx| Workspace::new(store, window, cx));
             gpui_kit::base::Root::new(ws.clone(), window, cx)
         });
@@ -4356,21 +4365,26 @@ mod tests {
         assert_eq!(cx.cx.windows().len(), 1, "window must stay open");
 
         // --- Palette dialog: close it, window stays. ---
+        // The palette's search input owns focus inside the dialog subtree,
+        // which is a sibling of the workspace root (mounted on Root):
+        // window-level dispatch never reaches the workspace handlers, so
+        // this goes through the global handler registered in
+        // `crate::menus::init` (bubble phase, `cx.active_window()`).
         view.update_in(cx, crate::palette::open);
         cx.run_until_parked();
         render_frame(cx);
         let has_dialog = cx.update(|window, app| window.has_active_dialog(app));
         assert!(has_dialog, "setup: palette dialog should be open");
-        // The palette's search input owns focus inside the dialog subtree,
-        // which is a sibling of the workspace root: a window-level
-        // `dispatch_action` targets the focused node and never reaches the
-        // workspace. Dispatch on the workspace's focus handle instead —
-        // the same path `run_action` (the palette's command entry) uses.
-        let focus = cx.read(|app| view.read(app).focus_handle.clone());
-        cx.update(|window, app| {
-            focus.dispatch_action(&CloseTab, window, app);
-        });
+        let active = cx.read(|app| app.active_window().is_some());
+        assert!(active, "setup: window should be the platform-active window");
+        // `CloseTab` closes via the global handler: the dialog begins its
+        // exit transition (0.25s of test-clock time) instead of vanishing
+        // instantly, so advance the clock and render a frame to finish it.
+        cx.cx.background_executor.advance_clock(std::time::Duration::from_millis(300));
+        cx.dispatch_action(CloseTab);
+        cx.cx.background_executor.advance_clock(std::time::Duration::from_millis(300));
         cx.run_until_parked();
+        render_frame(cx);
         assert!(
             !cx.read(|app| view.read(app).new_tab)
                 && !cx.read(|app| view.read(app).about),
@@ -4380,13 +4394,17 @@ mod tests {
         assert!(!has_dialog, "CloseTab should close the dialog");
         assert_eq!(cx.cx.windows().len(), 1, "window must stay open");
 
-        // --- Vaults with nothing open: close the window. ---
-        assert_eq!(cx.read(|app| view.read(app).active_tab), ActiveTab::Vaults);
-        cx.dispatch_action(CloseTab);
+        // --- Palette dialog again: CloseWindow removes the window too. ---
+        view.update_in(cx, crate::palette::open);
+        cx.run_until_parked();
+        render_frame(cx);
+        let has_dialog = cx.update(|window, app| window.has_active_dialog(app));
+        assert!(has_dialog, "setup: palette dialog should reopen");
+        cx.dispatch_action(CloseWindow);
         cx.run_until_parked();
         assert!(
             cx.cx.windows().is_empty(),
-            "CloseTab on Vaults should close the window"
+            "CloseWindow should remove the window even with a dialog open"
         );
     }
 
@@ -4403,6 +4421,38 @@ mod tests {
         assert!(
             cx.cx.windows().is_empty(),
             "CloseWindow should remove the window"
+        );
+    }
+
+    /// The palette runs commands through `run_action` (its dialog sits
+    /// outside the workspace's handlers), so Close Tab/Window must work
+    /// there too — `key_commands()` lists them automatically.
+    #[gpui_kit::test]
+    fn run_action_handles_close_tab_and_close_window(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+
+        // CloseTab via run_action closes the NewTab page, window stays.
+        view.update_in(cx, |this, window, cx| this.open_new_tab(window, cx));
+        cx.run_until_parked();
+        render_frame(cx);
+        assert!(
+            cx.read(|app| view.read(app).new_tab),
+            "setup: NewTab page should be open"
+        );
+        view.update_in(cx, |this, window, cx| this.run_action(&CloseTab, window, cx));
+        cx.run_until_parked();
+        assert!(
+            !cx.read(|app| view.read(app).new_tab),
+            "run_action(CloseTab) should close the NewTab page"
+        );
+        assert_eq!(cx.cx.windows().len(), 1, "window must stay open");
+
+        // CloseWindow via run_action removes the window.
+        view.update_in(cx, |this, window, cx| this.run_action(&CloseWindow, window, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.cx.windows().is_empty(),
+            "run_action(CloseWindow) should remove the window"
         );
     }
 }
