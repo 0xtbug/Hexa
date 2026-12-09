@@ -53,11 +53,8 @@ actions!(
         ShowSettings,
         SaveWorkspace,
         NewTab,
-        #[allow(dead_code)]
         CloseTab,
-        #[allow(dead_code)]
         CloseWindow,
-        #[allow(dead_code)]
         ShowAbout,
         GoToTab1,
         GoToTab2,
@@ -106,6 +103,8 @@ pub fn key_commands() -> Vec<KeyCommand> {
     vec![
         KeyCommand::new(OpenPalette, ("Command palette", "Palet perintah"), ("General", "Umum"), primary!("k")),
         KeyCommand::new(NewTab, ("New tab", "Tab baru"), ("Session", "Sesi"), primary!("t")),
+        KeyCommand::new(CloseTab, ("Close tab", "Tutup tab"), ("Tabs", "Tab"), if cfg!(target_os = "macos") { "cmd-w" } else { "" }),
+        KeyCommand::new(CloseWindow, ("Close window", "Tutup jendela"), ("Tabs", "Tab"), if cfg!(target_os = "macos") { "cmd-shift-w" } else { "" }),
         // No default: Ctrl+S is "save" in nano and other terminal programs.
         KeyCommand::new(SaveWorkspace, ("Save tab as workspace template", "Simpan tab sebagai template workspace"), ("Session", "Sesi"), ""),
         KeyCommand::new(OpenLocalTerminal, ("Open local terminal", "Buka terminal lokal"), ("Session", "Sesi"), primary!("shift-t")),
@@ -409,6 +408,9 @@ pub struct Workspace {
     /// The workspace template being renamed on the New Tab page.
     renaming_template: Option<(String, Entity<InputState>, Subscription)>,
     active_tab: ActiveTab,
+    /// Focus target for pages with no focusable content of their own
+    /// (New Tab, About), so the workspace root keeps receiving shortcuts.
+    focus_handle: FocusHandle,
     sftp: Option<Entity<hexa_sftp::SftpPanel>>,
     /// The panel beside a session's terminal, and which of its tabs shows.
     side_panel: bool,
@@ -458,6 +460,7 @@ impl Workspace {
         let forwarder = cx.new(|_| Forwarder::new());
         let commands = Rc::new(key_commands());
         hexa_settings::apply_keymap(&commands, &store, cx);
+        crate::menus::sync(cx);
         hexa_theme::apply(hexa_settings::appearance(&store), Some(window), cx);
         cx.set_global(TerminalStyle {
             scheme: store
@@ -564,6 +567,7 @@ impl Workspace {
             chrome: None,
             renaming: None,
             active_tab: ActiveTab::Vaults,
+            focus_handle: cx.focus_handle(),
             sftp: None,
             side_panel: true,
             side_tab: SideTab::Snippets,
@@ -641,7 +645,11 @@ impl Workspace {
                 let store = self.store.clone();
                 let commands = self.commands.clone();
                 let view = cx.new(|cx| SettingsView::new(store, commands, window, cx));
-                cx.subscribe(&view, |_, _, _: &SettingsEvent, cx| cx.notify()).detach();
+                cx.subscribe(&view, |_, _, _: &SettingsEvent, cx| {
+                    crate::menus::sync(cx);
+                    cx.notify();
+                })
+                .detach();
                 cx.subscribe_in(&view, window, |this, _, request: &BackupRequest, window, cx| {
                     let vault = this.vault.clone();
                     match request {
@@ -1384,6 +1392,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Cmd+W / File ▸ Close Tab: the frontmost dialog first (so a palette
+    /// or prompt closes before its tab does), then the active tab, and
+    /// only when nothing but a plain page is showing, the window itself.
+    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            return;
+        }
+        match self.active_tab {
+            ActiveTab::Session(id) => {
+                let pane = self.group_of(id).map(|g| g.focused).unwrap_or(id);
+                self.close_tab(pane, window, cx);
+            }
+            ActiveTab::NewTab => self.close_new_tab(window, cx),
+            ActiveTab::About => self.close_about(window, cx),
+            ActiveTab::Vaults | ActiveTab::Sftp => window.remove_window(),
+        }
+    }
+
     /// Opens a host from the New Tab page, which it takes the place of.
     fn open_from_new_tab(&mut self, host: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.new_tab = false;
@@ -1417,7 +1444,12 @@ impl Workspace {
                 let focus = panel.focus_handle(cx);
                 window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
-            ActiveTab::NewTab | ActiveTab::About => {}
+            ActiveTab::NewTab | ActiveTab::About => {
+                // No focusable content of their own: focus the workspace
+                // root so its shortcuts (Ctrl+1…, Close Tab) stay live.
+                let focus = self.focus_handle.clone();
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
             ActiveTab::Session(id) => match self.tabs.iter().find(|t| t.id() == id) {
                 Some(tab) => {
                     let focus = tab.focus_handle(cx);
@@ -4015,6 +4047,7 @@ impl Render for Workspace {
         self.sync_chrome(window, cx);
         v_flex()
             .id("hexa-workspace")
+            .track_focus(&self.focus_handle)
             .key_context("Workspace")
             .on_action(
                 cx.listener(|this, _: &OpenLocalTerminal, window, cx| {
@@ -4044,6 +4077,9 @@ impl Render for Workspace {
                 this.open_sftp_for_focused(window, cx)
             }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)))
+            .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.open_about(window, cx)))
             .on_action(cx.listener(|this, _: &GoToTab1, w, cx| this.go_to_tab(0, w, cx)))
             .on_action(cx.listener(|this, _: &GoToTab2, w, cx| this.go_to_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &GoToTab3, w, cx| this.go_to_tab(2, w, cx)))
@@ -4208,4 +4244,165 @@ fn pane_menu(
     }))
     .separator()
     .item(later_item(hexa_i18n::t("Close", "Tutup"), this, move |ws, w, cx| ws.close_tab(pane, w, cx)))
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: the `gpui_kit::*` glob in the parent carries GPUI's
+    // `test` macro, which would shadow the built-in one.
+    use std::rc::Rc;
+
+    use gpui_kit::Action as _;
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use gpui_kit::Entity;
+    use gpui_kit::component::WindowExt as _;
+    use hexa_store::Store;
+
+    use super::{ActiveTab, CloseTab, CloseWindow, Workspace, key_commands};
+
+    fn default_of(name: &str) -> &'static str {
+        key_commands()
+            .iter()
+            .find(|command| command.name() == name)
+            .unwrap_or_else(|| panic!("no key command named {name:?}"))
+            .default
+    }
+
+    #[test]
+    fn macos_close_shortcuts_are_macos_only_by_default() {
+        let expected_close_tab = if cfg!(target_os = "macos") { "cmd-w" } else { "" };
+        let expected_close_window = if cfg!(target_os = "macos") { "cmd-shift-w" } else { "" };
+        assert_eq!(default_of("hexa::CloseTab"), expected_close_tab);
+        assert_eq!(default_of("hexa::CloseWindow"), expected_close_window);
+    }
+
+    type WorkspaceWindow<'a> = (Entity<Workspace>, &'a mut VisualTestContext);
+
+    /// Builds a workspace in a headless window. `add_window_view` returns a
+    /// `VisualTestContext` borrowing the app context; its `window_handle`
+    /// is the `AnyWindowHandle` tests dispatch actions on. The window's
+    /// root view must be `gpui_kit::base::Root`: `gpui_kit::init` only
+    /// registers the dialog/sheet plugin factories, and without a Root
+    /// there is no `WindowState` (`has_active_dialog` panics).
+    fn workspace(cx: &mut TestAppContext) -> WorkspaceWindow<'_> {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            hexa_theme::init(app);
+            hexa_terminal::init(app);
+        });
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(|cx| Workspace::new(store, window, cx));
+            gpui_kit::base::Root::new(ws.clone(), window, cx)
+        });
+        // `view` is the Root entity; the Workspace is its content.
+        let ws = cx.update(|_, app| {
+            let root = view.read(app);
+            root.view().clone().downcast::<Workspace>().expect("workspace under Root")
+        });
+        (ws, cx)
+    }
+
+    fn render_frame(cx: &mut VisualTestContext) {
+        cx.update(|window, app| {
+            window.render_frame(app);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn close_tab_action_closes_dialog_then_active_tab_then_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = workspace(cx);
+
+        // --- NewTab page: close it, window stays. ---
+        view.update_in(cx, |this, window, cx| this.open_new_tab(window, cx));
+        cx.run_until_parked();
+        render_frame(cx);
+        assert!(
+            cx.read(|app| view.read(app).new_tab),
+            "setup: NewTab page should be open"
+        );
+        // cmd-w is bound only on macOS; dispatch the action directly so
+        // the test is meaningful on every platform.
+        cx.update(|window, app| {
+            window.dispatch_action(CloseTab.boxed_clone(), app);
+        });
+        cx.run_until_parked();
+        assert!(
+            !cx.read(|app| view.read(app).new_tab),
+            "CloseTab should close the NewTab page"
+        );
+        assert_eq!(
+            cx.cx.windows().len(),
+            1,
+            "window must stay open"
+        );
+
+        // --- About page: close it, window stays. ---
+        view.update_in(cx, |this, window, cx| this.open_about(window, cx));
+        cx.run_until_parked();
+        render_frame(cx);
+        assert!(cx.read(|app| view.read(app).about), "setup: About should be open");
+        cx.dispatch_action(CloseTab);
+        cx.run_until_parked();
+        assert!(
+            !cx.read(|app| view.read(app).about),
+            "CloseTab should close the About page"
+        );
+        assert_eq!(cx.cx.windows().len(), 1, "window must stay open");
+
+        // --- Palette dialog: close it, window stays. ---
+        view.update_in(cx, crate::palette::open);
+        cx.run_until_parked();
+        render_frame(cx);
+        let has_dialog = cx.update(|window, app| window.has_active_dialog(app));
+        assert!(has_dialog, "setup: palette dialog should be open");
+        // The palette's search input owns focus inside the dialog subtree,
+        // which is a sibling of the workspace root: a window-level
+        // `dispatch_action` targets the focused node and never reaches the
+        // workspace. Dispatch on the workspace's focus handle instead —
+        // the same path `run_action` (the palette's command entry) uses.
+        let focus = cx.read(|app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| {
+            focus.dispatch_action(&CloseTab, window, app);
+        });
+        cx.run_until_parked();
+        assert!(
+            !cx.read(|app| view.read(app).new_tab)
+                && !cx.read(|app| view.read(app).about),
+            "dialog close must not touch tabs"
+        );
+        let has_dialog = cx.update(|window, app| window.has_active_dialog(app));
+        assert!(!has_dialog, "CloseTab should close the dialog");
+        assert_eq!(cx.cx.windows().len(), 1, "window must stay open");
+
+        // --- Vaults with nothing open: close the window. ---
+        assert_eq!(cx.read(|app| view.read(app).active_tab), ActiveTab::Vaults);
+        cx.dispatch_action(CloseTab);
+        cx.run_until_parked();
+        assert!(
+            cx.cx.windows().is_empty(),
+            "CloseTab on Vaults should close the window"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn close_window_action_removes_active_window_even_with_open_new_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = workspace(cx);
+        view.update_in(cx, |this, window, cx| this.open_new_tab(window, cx));
+        cx.run_until_parked();
+        render_frame(cx);
+        cx.dispatch_action(CloseWindow);
+        cx.run_until_parked();
+        assert!(
+            cx.cx.windows().is_empty(),
+            "CloseWindow should remove the window"
+        );
+    }
 }

@@ -49,7 +49,6 @@ pub(crate) fn init(cx: &mut App) {
 
 /// Rebuilds the menu bar from the current language. Task 3 calls this from
 /// the workspace when the language changes. No-op off macOS.
-#[allow(dead_code)]
 pub(crate) fn sync(cx: &App) {
     #[cfg(target_os = "macos")]
     cx.set_menus(build_macos_menus());
