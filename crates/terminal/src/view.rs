@@ -417,9 +417,7 @@ impl TerminalView {
 
         let copy_key = keystroke.key == "c" && (m.platform || (m.control && !m.alt));
         if copy_key && (m.shift || m.platform || self.has_selection()) {
-            self.copy_selection(cx);
-            self.term.lock().selection = None;
-            cx.notify();
+            self.copy_and_clear_selection(cx);
             cx.stop_propagation();
             return;
         }
@@ -925,7 +923,6 @@ impl Render for TerminalView {
                 } else {
                     // Nothing to copy (Edit-menu Copy with no selection): let
                     // the keystroke fall through so Ctrl+C still sends SIGINT.
-                    this.copy_and_clear_selection(cx);
                     cx.propagate();
                 }
             }))
@@ -1100,6 +1097,16 @@ mod tests {
         sent.borrow_mut().clear();
         press(cx, window, "ctrl-shift-v");
         assert_eq!(sent.borrow().as_slice(), b"hello\rworld");
+    }
+
+    #[gpui_kit::test]
+    fn terminal_paste_wraps_when_bracketed_paste_enabled(cx: &mut TestAppContext) {
+        let (terminal, sent, window) = terminal(cx);
+        terminal.update(cx, |view, cx| {
+            view.feed(b"\x1b[?2004h", cx);
+        });
+        press(cx, window, "cmd-v");
+        assert_eq!(sent.borrow().as_slice(), b"\x1b[200~hello\rworld\x1b[201~");
     }
 
     #[gpui_kit::test]
