@@ -417,17 +417,15 @@ impl TerminalView {
 
         let copy_key = keystroke.key == "c" && (m.platform || (m.control && !m.alt));
         if copy_key && (m.shift || m.platform || self.has_selection()) {
-            self.copy_selection(cx);
-            self.term.lock().selection = None;
-            cx.notify();
+            self.copy_and_clear_selection(cx);
             cx.stop_propagation();
             return;
         }
 
-        if m.control && m.shift && keystroke.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.paste_text(&text, cx);
-            }
+        let paste_key = keystroke.key == "v"
+            && ((m.platform && !m.control && !m.alt) || (m.control && m.shift && !m.alt));
+        if paste_key {
+            self.paste_clipboard(cx);
             cx.stop_propagation();
             return;
         }
@@ -468,6 +466,18 @@ impl TerminalView {
         bytes.push(b'\r');
         self.term.lock().scroll_display(Scroll::Bottom);
         self.write(bytes);
+        cx.notify();
+    }
+
+    fn paste_clipboard(&self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste_text(&text, cx);
+        }
+    }
+
+    fn copy_and_clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
+        self.term.lock().selection = None;
         cx.notify();
     }
 
@@ -905,6 +915,21 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &SendTab, _, cx| this.send_key(b"	", cx)))
             .on_action(cx.listener(|this, _: &SendBackTab, _, cx| this.send_key(b"[Z", cx)))
+            .on_action(cx.listener(|this, _: &gpui_kit::base::input::Copy, _, cx| {
+                if this.has_selection() {
+                    // Consumed: Ctrl+C must not fall through to SIGINT.
+                    this.copy_and_clear_selection(cx);
+                    cx.stop_propagation();
+                } else {
+                    // Nothing to copy (Edit-menu Copy with no selection): let
+                    // the keystroke fall through so Ctrl+C still sends SIGINT.
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &gpui_kit::base::input::Paste, _, cx| {
+                this.paste_clipboard(cx);
+                cx.stop_propagation();
+            }))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1015,5 +1040,106 @@ fn default_shell() -> Option<tty::Shell> {
         ))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, AppContext as _, ClipboardItem, TestAppContext, VisualContext as _};
+
+    use super::{RemoteIo, TerminalView};
+
+    struct RecordingIo(Rc<RefCell<Vec<u8>>>);
+
+    impl RemoteIo for RecordingIo {
+        fn write(&self, bytes: Vec<u8>) {
+            self.0.borrow_mut().extend_from_slice(&bytes);
+        }
+        fn resize(&self, _: u16, _: u16) {}
+        fn close(&self) {}
+    }
+
+    fn terminal(cx: &mut TestAppContext) -> (gpui_kit::Entity<TerminalView>, Rc<RefCell<Vec<u8>>>, AnyWindowHandle) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::init(app);
+        });
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let io = RecordingIo(sent.clone());
+        let terminal = cx.update(|app| TerminalView::remote(io, "test", app));
+        let terminal_view = terminal.clone();
+        let (_root, window) = cx.add_window_view(|window, cx| gpui_kit::base::Root::new(terminal_view, window, cx));
+        let handle = window.window_handle();
+        window.update(|win, cx| {
+            let focus = terminal.read(cx).focus_handle.clone();
+            focus.focus(win, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string("hello\nworld".to_string()));
+        });
+        (terminal, sent, handle)
+    }
+
+    fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+        cx.update_window(window, |_, win, cx| {
+            win.press(key, cx);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn terminal_paste_accepts_cmd_v_and_ctrl_shift_v(cx: &mut TestAppContext) {
+        let (_terminal, sent, window) = terminal(cx);
+        press(cx, window, "cmd-v");
+        assert_eq!(sent.borrow().as_slice(), b"hello\rworld");
+        sent.borrow_mut().clear();
+        press(cx, window, "ctrl-shift-v");
+        assert_eq!(sent.borrow().as_slice(), b"hello\rworld");
+    }
+
+    #[gpui_kit::test]
+    fn terminal_paste_wraps_when_bracketed_paste_enabled(cx: &mut TestAppContext) {
+        let (terminal, sent, window) = terminal(cx);
+        terminal.update(cx, |view, cx| {
+            view.feed(b"\x1b[?2004h", cx);
+        });
+        press(cx, window, "cmd-v");
+        assert_eq!(sent.borrow().as_slice(), b"\x1b[200~hello\rworld\x1b[201~");
+    }
+
+    #[gpui_kit::test]
+    fn terminal_handles_input_copy_and_paste_actions(cx: &mut TestAppContext) {
+        let (terminal, sent, window) = terminal(cx);
+        cx.dispatch_action(window, gpui_kit::base::input::Paste);
+        assert_eq!(sent.borrow().as_slice(), b"hello\rworld");
+        sent.borrow_mut().clear();
+
+        terminal.update(cx, |view, cx| {
+            view.feed(b"hello world", cx);
+            use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+            use alacritty_terminal::selection::{Selection, SelectionType};
+            let mut selection = Selection::new(
+                SelectionType::Simple,
+                GridPoint::new(Line(0), Column(0)),
+                Side::Left,
+            );
+            selection.update(GridPoint::new(Line(0), Column(4)), Side::Right);
+            view.term.lock().selection = Some(selection);
+        });
+        cx.dispatch_action(window, gpui_kit::base::input::Copy);
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        assert_eq!(clipboard, "hello");
+    }
+
+    #[gpui_kit::test]
+    fn terminal_cmd_c_without_selection_does_not_send_sigint(cx: &mut TestAppContext) {
+        let (_terminal, sent, window) = terminal(cx);
+        press(cx, window, "ctrl-c");
+        assert_eq!(sent.borrow().as_slice(), &[0x03]);
+        sent.borrow_mut().clear();
+        press(cx, window, "cmd-c");
+        assert!(sent.borrow().is_empty(), "cmd-c without selection sent {:?}", sent.borrow());
     }
 }
