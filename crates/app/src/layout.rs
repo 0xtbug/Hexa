@@ -34,6 +34,8 @@ pub enum Layout {
     Split { row: bool, children: Vec<Layout>, sizes: Vec<f32> },
 }
 
+type PaneSpans = [(f32, f32); 2];
+
 impl Layout {
     /// Every session, left to right and top to bottom.
     pub fn leaves(&self) -> Vec<EntityId> {
@@ -47,6 +49,46 @@ impl Layout {
         match self {
             Layout::Leaf(leaf) => *leaf == id,
             Layout::Split { children, .. } => children.iter().any(|c| c.contains(id)),
+        }
+    }
+
+    /// Finds the pane sharing the most of the requested edge of `current`.
+    pub fn adjacent_pane(&self, current: EntityId, direction: Dir) -> Option<EntityId> {
+        let mut panes = Vec::new();
+        self.collect_pane_spans([(0., 1.); 2], &mut panes);
+        let source = panes.iter().find(|(id, _)| *id == current)?.1;
+        let axis = usize::from(!direction.row());
+        let across = 1 - axis;
+        let before = direction.before();
+        let edge = if before { source[axis].0 } else { source[axis].1 };
+        let tolerance = f32::EPSILON * 4.;
+
+        panes.into_iter()
+            .filter_map(|(id, spans)| {
+                let facing = if before { spans[axis].1 } else { spans[axis].0 };
+                let overlap = source[across].1.min(spans[across].1) - source[across].0.max(spans[across].0);
+                (id != current && (facing - edge).abs() <= tolerance && overlap > tolerance)
+                    .then_some((id, overlap))
+            })
+            .min_by(|(_, first), (_, second)| second.total_cmp(first))
+            .map(|(id, _)| id)
+    }
+
+    fn collect_pane_spans(&self, spans: PaneSpans, panes: &mut Vec<(EntityId, PaneSpans)>) {
+        match self {
+            Self::Leaf(id) => panes.push((*id, spans)),
+            Self::Split { row, children, sizes } => {
+                let axis = usize::from(!*row);
+                let (start, end) = spans[axis];
+                let mut edge = start;
+                for (child, share) in children.iter().zip(sizes) {
+                    let next = edge + (end - start) * share;
+                    let mut child_spans = spans;
+                    child_spans[axis] = (edge, next);
+                    child.collect_pane_spans(child_spans, panes);
+                    edge = next;
+                }
+            }
         }
     }
 

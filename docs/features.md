@@ -86,7 +86,7 @@ The colors of the window, buttons, and panels come from [`themes/hexa.json`](../
 
 ## Shortcuts
 
-Defaults; all of them can be changed in Settings. On macOS, `Cmd` takes the place of `Ctrl`.
+Defaults; shortcuts can be changed in Settings. On macOS, `Cmd` takes the place of `Ctrl` unless noted.
 
 | Shortcut | Action |
 |---|---|
@@ -94,6 +94,7 @@ Defaults; all of them can be changed in Settings. On macOS, `Cmd` takes the plac
 | `Ctrl+J` (in the palette) | Jump to an open tab |
 | `Ctrl+T` | New Tab |
 | `Ctrl+1` … `Ctrl+9` | Go to tab N |
+| `Ctrl+Shift+↑/↓/←/→` (all platforms) | Focus the session in that direction within the current workspace |
 | `Ctrl+Shift+T` | Local terminal |
 | `Ctrl+Shift+S` | SFTP on the same connection |
 | `Ctrl+Shift+B` | Collapse or expand the sidebar |

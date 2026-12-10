@@ -209,6 +209,7 @@ pub struct SshPanel {
     /// "ssh, user", as Termius shows under a session's name.
     subtitle: SharedString,
     terminal: Entity<TerminalView>,
+    page_focus: FocusHandle,
     state: SshState,
     /// The terminal shows instead of the connection page.
     opened: bool,
@@ -438,6 +439,7 @@ impl SshPanel {
                 label: label.into(),
                 subtitle,
                 terminal,
+                page_focus: cx.focus_handle(),
                 state: SshState::Connecting,
                 opened: false,
                 ever_opened: false,
@@ -540,6 +542,10 @@ impl SshPanel {
     /// show the connection page until the shell is up.
     fn paged(&self) -> bool {
         self.kind != "serial"
+    }
+
+    fn shows_connection_page(&self) -> bool {
+        !self.shell || (self.paged() && !self.opened)
     }
 
     fn on_session_event(&mut self, event: SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1267,6 +1273,7 @@ impl SshPanel {
 
         v_flex()
             .id("connection-page")
+            .track_focus(&self.page_focus)
             .size_full()
             .bg(bg)
             .text_color(fg)
@@ -1512,7 +1519,16 @@ impl SshPanel {
 
 impl Focusable for SshPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.terminal.focus_handle(cx)
+        if !self.shows_connection_page() {
+            return self.terminal.focus_handle(cx);
+        }
+        if self.page == Page::Credentials
+            && let Some(form) = &self.credentials
+            && !form.use_key
+        {
+            return form.password.focus_handle(cx);
+        }
+        self.page_focus.clone()
     }
 }
 
@@ -1523,7 +1539,7 @@ impl BasePanel for SshPanel {
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         if active {
-            self.terminal.focus_handle(cx).focus(window, cx);
+            self.focus_handle(cx).focus(window, cx);
         }
     }
 }
@@ -1547,7 +1563,7 @@ impl EventEmitter<PanelEvent> for SshPanel {}
 impl Render for SshPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notice = self.render_dropped(cx);
-        if !self.shell || (self.paged() && !self.opened) {
+        if self.shows_connection_page() {
             let page = self.render_page(cx).into_any_element();
             return match notice {
                 Some(notice) => div().relative().size_full().child(page).child(notice).into_any_element(),

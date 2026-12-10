@@ -56,6 +56,10 @@ actions!(
         CloseTab,
         CloseWindow,
         ShowAbout,
+        FocusSessionLeft,
+        FocusSessionRight,
+        FocusSessionUp,
+        FocusSessionDown,
         GoToTab1,
         GoToTab2,
         GoToTab3,
@@ -105,6 +109,10 @@ pub fn key_commands() -> Vec<KeyCommand> {
         KeyCommand::new(NewTab, ("New tab", "Tab baru"), ("Session", "Sesi"), primary!("t")),
         KeyCommand::new(CloseTab, ("Close tab", "Tutup tab"), ("Tabs", "Tab"), if cfg!(target_os = "macos") { "cmd-w" } else { "" }),
         KeyCommand::new(CloseWindow, ("Close window", "Tutup jendela"), ("Tabs", "Tab"), if cfg!(target_os = "macos") { "cmd-shift-w" } else { "" }),
+        KeyCommand::new(FocusSessionLeft, ("Focus session to the left", "Fokus ke sesi kiri"), ("Session", "Sesi"), "ctrl-shift-left"),
+        KeyCommand::new(FocusSessionRight, ("Focus session to the right", "Fokus ke sesi kanan"), ("Session", "Sesi"), "ctrl-shift-right"),
+        KeyCommand::new(FocusSessionUp, ("Focus session above", "Fokus ke sesi atas"), ("Session", "Sesi"), "ctrl-shift-up"),
+        KeyCommand::new(FocusSessionDown, ("Focus session below", "Fokus ke sesi bawah"), ("Session", "Sesi"), "ctrl-shift-down"),
         // No default: Ctrl+S is "save" in nano and other terminal programs.
         KeyCommand::new(SaveWorkspace, ("Save tab as workspace template", "Simpan tab sebagai template workspace"), ("Session", "Sesi"), ""),
         KeyCommand::new(OpenLocalTerminal, ("Open local terminal", "Buka terminal lokal"), ("Session", "Sesi"), primary!("shift-t")),
@@ -2222,6 +2230,14 @@ impl Workspace {
             self.close_active_tab(window, cx);
         } else if any.is::<CloseWindow>() {
             window.remove_window();
+        } else if any.is::<FocusSessionLeft>() {
+            self.focus_session(Dir::Left, window, cx);
+        } else if any.is::<FocusSessionRight>() {
+            self.focus_session(Dir::Right, window, cx);
+        } else if any.is::<FocusSessionUp>() {
+            self.focus_session(Dir::Up, window, cx);
+        } else if any.is::<FocusSessionDown>() {
+            self.focus_session(Dir::Down, window, cx);
         } else if any.is::<SaveWorkspace>() {
             if let ActiveTab::Session(id) = self.active_tab {
                 self.save_template(id, window, cx);
@@ -2255,6 +2271,19 @@ impl Workspace {
         if let Some(tab) = self.title_tabs().get(n).copied() {
             self.select_tab(tab, window, cx);
             cx.notify();
+        }
+    }
+
+    fn focus_session(&mut self, direction: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if let ActiveTab::Session(current) = self.active_tab
+            && let Some(group) = self.group_of(current)
+            && matches!(group.layout, Layout::Split { .. })
+        {
+            if let Some(next) = group.layout.adjacent_pane(current, direction) {
+                self.select_tab(ActiveTab::Session(next), window, cx);
+            }
+        } else {
+            cx.propagate();
         }
     }
 
@@ -4084,6 +4113,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.open_about(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSessionLeft, w, cx| this.focus_session(Dir::Left, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusSessionRight, w, cx| this.focus_session(Dir::Right, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusSessionUp, w, cx| this.focus_session(Dir::Up, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusSessionDown, w, cx| this.focus_session(Dir::Down, w, cx)))
             .on_action(cx.listener(|this, _: &GoToTab1, w, cx| this.go_to_tab(0, w, cx)))
             .on_action(cx.listener(|this, _: &GoToTab2, w, cx| this.go_to_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &GoToTab3, w, cx| this.go_to_tab(2, w, cx)))
@@ -4319,6 +4352,90 @@ mod tests {
             window.render_frame(app);
         });
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn palette_enter_opens_the_selected_host(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+        let selected_id = view.update_in(cx, |this, _, _| {
+            let mut host = hexa_store::Host {
+                label: "First host".into(),
+                address: "first.invalid".into(),
+                ..Default::default()
+            };
+            this.store.save_host(&mut host).unwrap();
+            host.id = 0;
+            host.label = "Second host".into();
+            host.address = "second.invalid".into();
+            this.store.save_host(&mut host).unwrap();
+            host.id
+        });
+        for (index, input_action_only) in [true, false].into_iter().enumerate() {
+            view.update_in(cx, crate::palette::open);
+            render_frame(cx);
+            cx.update(|window, app| {
+                window.press("down", app);
+                if input_action_only {
+                    window.dispatch_action(
+                        Box::new(gpui_kit::base::input::Enter { secondary: false, shift: false }),
+                        app,
+                    );
+                } else {
+                    window.press("enter", app);
+                }
+            });
+            cx.run_until_parked();
+
+            cx.read(|app| {
+                let workspace = view.read(app);
+                assert_eq!(workspace.tabs.len(), index + 1, "Enter should open one host session");
+                let Some(super::SessionTab::Ssh(panel)) = workspace.tabs.last() else {
+                    panic!("Enter should open an SSH session");
+                };
+                assert_eq!(panel.read(app).host_id(), selected_id);
+            });
+            cx.cx.background_executor.advance_clock(std::time::Duration::from_millis(300));
+            render_frame(cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn session_shortcuts_follow_pane_positions_in_the_current_workspace(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+        let [top_left, top_right, bottom_left, bottom_right] = view.update_in(cx, |this, window, cx| {
+            let host = hexa_store::Host { label: "Test host".into(), ..Default::default() };
+            this.ask_login_tab(host.clone(), None, None, window, cx);
+            let top_left = this.tabs.last().unwrap().id();
+            this.ask_login_tab(host.clone(), None, Some((top_left, super::Dir::Right)), window, cx);
+            let top_right = this.tabs.last().unwrap().id();
+            this.ask_login_tab(host.clone(), None, Some((top_right, super::Dir::Down)), window, cx);
+            let bottom_right = this.tabs.last().unwrap().id();
+            this.ask_login_tab(host.clone(), None, Some((top_left, super::Dir::Down)), window, cx);
+            let bottom_left = this.tabs.last().unwrap().id();
+            this.ask_login_tab(host, None, None, window, cx);
+            this.jump_to(top_left, window, cx);
+            [top_left, top_right, bottom_left, bottom_right]
+        });
+        render_frame(cx);
+        cx.update(|window, app| {
+            assert!(view.read(app).focus_handle.contains_focused(window, app));
+        });
+
+        for (key, expected) in [
+            ("ctrl-shift-right", top_right),
+            ("ctrl-shift-right", top_right),
+            ("ctrl-shift-down", bottom_right),
+            ("ctrl-shift-left", bottom_left),
+            ("ctrl-shift-up", top_left),
+        ] {
+            cx.update(|window, app| window.press(key, app));
+            render_frame(cx);
+            cx.update(|window, app| {
+                let workspace = view.read(app);
+                assert_eq!(workspace.active_tab, ActiveTab::Session(expected), "{key}");
+                assert!(workspace.pane(expected).unwrap().focus_handle(app).contains_focused(window, app));
+            });
+        }
     }
 
     #[gpui_kit::test]

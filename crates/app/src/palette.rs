@@ -100,11 +100,15 @@ impl Palette {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.selected = 0;
-                this.scroll.scroll_to_item(0);
-                cx.notify();
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.selected = 0;
+                    this.scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.confirm(None, window, cx),
+                _ => {}
             }
         });
         Self {
@@ -196,13 +200,12 @@ impl Palette {
         });
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
         match keys.key.as_str() {
             "up" => self.step(-1, cx),
             "down" => self.step(1, cx),
             "tab" if !self.tabs.is_empty() => self.toggle_jump(cx),
-            "enter" => self.confirm(None, window, cx),
             "j" if primary_held(&keys.modifiers) && !self.tabs.is_empty() => self.toggle_jump(cx),
             _ => return,
         }
