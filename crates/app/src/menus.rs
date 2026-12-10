@@ -59,7 +59,9 @@ pub(crate) fn init(cx: &mut App) {
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &Minimize, cx| {
             if let Some(handle) = cx.active_window() {
-                let _ = handle.update(cx, |_, window, _| window.minimize_window());
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, _| window.minimize_window());
+                });
             }
         });
         cx.bind_keys([
