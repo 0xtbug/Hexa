@@ -32,6 +32,7 @@ Hosts, terminals, SFTP, port forwarding, and an encrypted vault in one app, writ
 | **Port forwarding** | Local, Remote, and Dynamic (SOCKS5) rules that can start with the host. |
 | **Snippets** | Saved commands with `{{variables}}`, sent to one session or many. |
 | **Vault** | Passwords and keys sealed with XChaCha20-Poly1305. Host details are encrypted too. |
+| **Plugins** | WebAssembly plugins add palette commands and window decorations, each sandboxed and limited to the permissions you allow. [Make one](docs/plugins.md#authoring-plugins). |
 | **Speed** | Native GPU rendering through GPUI, a `Ctrl+K` / `⌘K` command palette, and shortcuts you can change. |
 
 ## Themes
@@ -139,7 +140,7 @@ Set `HEXA_DATA_DIR` to a scratch folder to try things without touching your own 
 - [Security](docs/security.md): what is encrypted and how.
 - [Architecture](docs/architecture.md): how the crates fit together.
 - [Releases](docs/release.md): branches, CI, and packages.
-- [Plugins](docs/plugins.md): design draft for the plugin API.
+- [Plugins](docs/plugins.md): what plugins can do and how to make one.
 
 ## Contributing
 

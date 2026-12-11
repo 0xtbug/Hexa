@@ -30,11 +30,15 @@ Local, Remote, and Dynamic (SOCKS5). Rules are saved per host and can start auto
 
 Saved commands with `{{name}}` variables. Values are asked for when the snippet runs, and one snippet can be sent to several sessions at once.
 
+## Plugins
+
+The Plugins page lists installed plugins with what each may do, whether it is running, and its CPU time and memory. **Install from file…** takes a `.hexa-plugin` file or a plugin folder and asks you to allow its permissions first. Each plugin can be turned off, restarted after it stopped, or removed, and its log opened. Plugin commands show in the command palette under "Plugins". See [plugins.md](plugins.md) for what plugins can do and how to make one.
+
 ## Themes
 
 ### Light or dark
 
-**Settings → Appearance** picks **System** (follows the OS), **Dark**, or **Light**. The ☰ menu's **Switch light/dark theme** flips it.
+**Settings → Appearance** picks **System** (follows the OS), **Dark**, or **Light**. The ☰ menu's **Switch light/dark theme** flips it. **Animations** turns plugin decorations, such as falling snow, on or off.
 
 ### Terminal colors
 

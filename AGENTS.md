@@ -13,7 +13,7 @@ Before changing code, read the files in `docs/` that cover the area you're touch
 - `docs/features.md`: what each feature does, terminal themes, and default shortcuts.
 - `docs/getting-started.md`: data folders, portable mode, and the test SSH server.
 - `docs/release.md`: branches, CI, and packaging.
-- `docs/plugins.md`: design draft for the WebAssembly plugin API. Read it before any plugin work.
+- `docs/plugins.md`: the WebAssembly plugin API (0.1 implemented), the authoring guide, and the design for later phases. Read it before any plugin work.
 
 When a change alters behavior those docs describe (a feature, shortcut, data location, or security property), update the doc in the same change.
 
@@ -49,6 +49,8 @@ Cargo workspace, one crate per area under `crates/`; crate names are `hexa-<dir>
 - **settings**: settings page and editable keymap (`keymap.rs`): `KeyCommand` entries with GPUI keystroke defaults, user overrides stored in the DB and bound after GPUI Kit's own bindings.
 - **theme**: UI theme from `themes/hexa.json`, OS logos, icons.
 - **i18n**: English + Indonesian. Every user-facing string goes through `t("English", "Indonesia")` or `tf!("…{x}", "…{x}", x)`; add both languages.
+- **plugins**: WebAssembly plugin host on wasmtime. The API is the WIT file `crates/plugins/wit/hexa-plugin.wit` (package `hexa:plugin@0.1.0`); changing it changes what published plugins see, so add to it rather than change existing items within 0.1. Each plugin runs on its own thread (`worker.rs`); the UI drains its effects in `host.rs`. Tests load the `.wasm` fixtures in `crates/plugins/tests/fixtures`; after changing the WIT, the SDK, or a fixture, rebuild them with `scripts/build-plugin-fixtures.ps1` (or `.sh`, needs `rustup target add wasm32-wasip2`) and commit the `.wasm` files.
+- **plugin-sdk**: the Rust SDK for plugin authors, outside the workspace (built only for `wasm32-wasip2`). Examples are in `plugins/examples`, the starter in `plugins/template`; `scripts/pack-plugin.*` builds and zips one into a `.hexa-plugin`.
 - **story**: component gallery, excluded from tests and clippy.
 
 ## Code style

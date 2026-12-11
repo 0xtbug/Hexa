@@ -1,0 +1,13 @@
+# Lowercase letters, digits, dots and dashes. Use a domain you own.
+id = "com.example.my-plugin"
+name = "My Plugin"
+version = "0.1.0"
+# The plugin API this was built for.
+api = "0.1"
+description = "What the plugin does, in one sentence."
+author = "Your name"
+
+# Ask only for what the plugin uses; Hexa shows these to the user before
+# installing. commands and storage are granted to every plugin.
+[permissions]
+commands = true

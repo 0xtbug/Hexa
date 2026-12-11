@@ -1,6 +1,36 @@
-# Plugins (design draft)
+# Plugins
 
-Status: design only. Nothing here is implemented yet, and names in the WIT sketches will change. The size and memory cost is being measured on the `spike/plugin-size` branch.
+Status: plugin API **0.1** is implemented: palette commands, notifications, encrypted storage, and decorations. The rest of this page after [Authoring plugins](#authoring-plugins) is the design for later phases; names in those WIT sketches will change. The exact 0.1 interface is [`crates/plugins/wit/hexa-plugin.wit`](../crates/plugins/wit/hexa-plugin.wit).
+
+## What plugins can do in 0.1
+
+| Interface | Permission | What it does |
+|---|---|---|
+| `host` | none | `log` to the plugin's log file, `notify` in Hexa's window. |
+| `commands` | `commands` (always granted) | Add entries to the `Ctrl+K` / `⌘K` palette, shown as "Plugin name: title". |
+| `storage` | `storage` (always granted) | A key/value store of up to 1 MB per plugin, encrypted with the vault key. While the vault is locked, `get` returns nothing and `set` fails. |
+| `decorations` | `decorations` (asked) | Particles (snow) and pixel-art sprites drawn over the window by Hexa, at most 500 particles and 16 sprites per plugin. |
+
+A plugin exports `init` (register commands, start decorations), `run-command` (one of its commands was picked), and `tick` (about 10 times a second while it has decorations). Plugin commands don't have keyboard shortcuts yet.
+
+Limits: `init` may run 1 s, `run-command` 200 ms, and `tick` 5 ms; memory is capped at 64 MB. A plugin that runs over a limit, runs out of memory, or panics is stopped and shows as stopped on the Plugins page until you press Restart; Hexa keeps running. Plugins get no file system, network, environment, or vault access: only the interfaces above, plus a clock and random numbers.
+
+## Authoring plugins
+
+You need Rust and the WebAssembly target: `rustup target add wasm32-wasip2`. Plugins can be written in any language that builds a WebAssembly component from the WIT file; the Rust SDK makes it short.
+
+1. Copy [`plugins/template`](../plugins/template). In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a domain you own, such as `com.example.weather`), `name`, `version`, `description`, and the permissions it needs. Keep `api = "0.1"`.
+2. Write the plugin in `src/lib.rs`: implement `hexa_plugin_sdk::Plugin` for a type and pass it to `export_plugin!`. Every method has a default, so implement only what you use. The [hello-command](../plugins/examples/hello-command) and [snow-cat](../plugins/examples/snow-cat) examples show commands, storage, and decorations.
+3. Build and pack it: `scripts/pack-plugin.sh <folder>` (PowerShell: `scripts\pack-plugin.ps1 <folder>`). This writes `<id>-<version>.hexa-plugin`, a zip of `plugin.toml`, `plugin.wasm`, and `assets/` if there is one.
+4. In Hexa, open **Plugins → Install from file…** and pick the file (or the plugin folder). Hexa lists the permissions it asks for and installs it once you allow them. Installing a newer version replaces the old one and only asks again for new permissions.
+
+While developing:
+
+- **Logs:** `host::log` lines, panics, and anything the plugin prints go to `plugin-<id>.log` in Hexa's `logs` folder (Plugins → Open log). The file is rotated at 1 MB.
+- **Errors:** an `Err` returned from `run-command` shows as an error notification and the plugin keeps running. A panic stops it.
+- **Storage:** values are bytes; `hexa_plugin_sdk::kv::{get_str, set_str}` store text.
+- **Window size:** `init` has no window size. Place decorations on the first `tick`, as snow-cat does.
+- **Compiled cache:** Hexa compiles a plugin once and keeps the result in `plugins/.cache`; a changed `plugin.wasm` is compiled again.
 
 ## Goals
 
@@ -228,7 +258,7 @@ interface secrets {
 
 ## Rollout
 
-1. **Runtime and commands:** loader, manifest, permissions dialog, compile cache, palette commands, notifications.
+1. **Runtime and commands** (done in 0.1): loader, manifest, permissions dialog, compile cache, palette commands, notifications, storage, decorations.
 2. **Events, terminal, host sources:** the automation and integration use cases.
 3. **UI panels and storage.**
 4. **Appearance and decorations:** backdrop, themes, particles, sprites.
@@ -238,4 +268,4 @@ interface secrets {
 
 - Should plugins be signed, and by whom? Unsigned plugins could need an extra confirmation.
 - Does `terminal.read` need a per-host scope (for example "only hosts tagged `lab`")?
-- How much of WASI should be linked? Without the WASI filesystem and sockets, the size and attack surface are smaller, and the host APIs above cover what plugins need.
+- Decided in 0.1: plugins get no WASI file system, sockets, environment, or arguments; only clocks, random numbers, and stdout/stderr into their log.

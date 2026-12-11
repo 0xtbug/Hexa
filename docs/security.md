@@ -27,6 +27,12 @@ Sealed values are stored as `enc1:` followed by the hex of the nonce and ciphert
 
 If the vault can't be opened, those columns show as 🔒.
 
+## Plugins
+
+Plugins are WebAssembly components run in wasmtime, each in its own sandbox with a 64 MB memory cap and time limits per call. They have no file system, network, environment, or vault access; they can only call the interfaces in `crates/plugins/wit/hexa-plugin.wit`, and Hexa checks each call against the permissions the user approved when installing. Hexa can't verify who made a plugin and says so in the install dialog.
+
+Each plugin's stored data is kept in the `plugin_kv` table and sealed with the vault key like the host details above. While the vault is locked, plugins can't read or write it.
+
 ## Backup
 
 A backup file holds the whole database plus the vault key, sealed with a backup password (Argon2id, then XChaCha20-Poly1305). With that password, a backup can be restored on another computer.

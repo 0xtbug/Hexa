@@ -1,0 +1,21 @@
+[package]
+name = "my-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Built on its own for wasm32-wasip2.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Point this at your copy of Hexa's SDK, or use the git dependency:
+# hexa-plugin-sdk = { git = "https://github.com/0xtbug/hexa", branch = "main" }
+hexa-plugin-sdk = { path = "../../crates/plugin-sdk" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
