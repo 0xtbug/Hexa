@@ -1,10 +1,10 @@
 name: CI
 
-# Checks a pull request into main before it is merged. Pushes to dev don't
-# run anything; merging into main runs the Release workflow.
+# Checks formatting, clippy and tests on pull requests into dev and main.
+# Pushes don't run anything; merging into main runs the Release workflow.
 on:
   pull_request:
-    branches: [main]
+    branches: [dev, main]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -34,8 +34,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --exclude hexa-story -- -D warnings
       - name: Test

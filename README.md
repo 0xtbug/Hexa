@@ -125,6 +125,7 @@ cargo run -p hexa
 |---|---|
 | Release build | `cargo build -p hexa --release` |
 | Tests | `cargo test --workspace --exclude hexa-story` |
+| Format | `cargo fmt --all` |
 | Lint | `cargo clippy --workspace --all-targets --exclude hexa-story -- -D warnings` |
 | Component gallery | `cargo run -p hexa-story` |
 | Test SSH server | see [Getting started](docs/getting-started.md#test-ssh-server) |
@@ -145,7 +146,7 @@ Contributions are welcome: bug reports, fixes, and features alike.
 
 1. **Open an issue first** for anything bigger than a small fix, so we can agree on the approach.
 2. **Fork and branch from `dev`**. `main` only holds released versions.
-3. **Keep the checks green.** Run the tests and clippy (see above) before you push. CI runs them on Windows, macOS, and Linux when `dev` goes into `main`.
+3. **Keep the checks green.** Run `cargo fmt --all`, the tests, and clippy (see above) before you push. CI runs them on Windows, macOS, and Linux for every pull request. Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org) (`feat(terminal): ...`, `fix(app): ...`).
 4. **Open a pull request into `dev`** that says what changed and why. Add screenshots for UI changes.
 
 House rules:

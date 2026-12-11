@@ -8,8 +8,8 @@
 ## Release flow
 
 1. Bump `version` in `Cargo.toml` (the `[workspace.package]` section) on `dev`.
-2. Open a pull request `dev` → `main` on GitHub.
-3. The pull request runs CI (clippy and tests on Windows, macOS, and Linux). Wait for it to pass, then merge by hand.
+2. Open a pull request `dev` → `main` on GitHub, titled `chore(release): v<version>`.
+3. The pull request runs CI (formatting, clippy, and tests on Windows, macOS, and Linux). Wait for it to pass, then merge by hand.
 4. The merge into `main` runs the **Release** workflow. It builds every package below and creates a GitHub release tagged `v<version>`.
 
 The workflow can also be started by hand from the Actions tab (**Release** → **Run workflow**).
@@ -42,5 +42,6 @@ So that releases only happen through a manual merge, set a rule for `main` in Gi
 
 ## Workflows
 
-- `.github/workflows/ci.yml`: clippy and tests on Windows, Linux, and macOS for pull requests into `main`. The `ci` job passes only when all three pass.
+- `.github/workflows/ci.yml`: formatting, clippy, and tests on Windows, Linux, and macOS for pull requests into `dev` and `main`. The `ci` job passes only when all three pass.
+- `.github/workflows/pr-title.yml`: checks that pull request titles follow Conventional Commits (the release PR is titled like `chore(release): v0.4.0`).
 - `.github/workflows/release.yml`: build and release when `main` changes.
