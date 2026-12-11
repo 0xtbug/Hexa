@@ -23,6 +23,15 @@ pub fn copy_on_select(store: &Store) -> bool {
     store.setting(COPY_ON_SELECT_KEY).ok().flatten().as_deref() == Some("1")
 }
 
+/// The setting behind "Animations": plugin decorations such as falling
+/// snow (on when unset).
+pub const ANIMATIONS_KEY: &str = "appearance.animations";
+
+/// Whether plugin decorations may animate.
+pub fn animations(store: &Store) -> bool {
+    store.setting(ANIMATIONS_KEY).ok().flatten().as_deref() != Some("0")
+}
+
 /// The setting behind "Check for updates automatically" (on when unset).
 pub const UPDATE_CHECK_KEY: &str = "updates.auto_check";
 /// The setting behind "Download and install updates automatically" (off

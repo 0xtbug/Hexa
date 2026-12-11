@@ -4093,6 +4093,7 @@ dependencies = [
  "hexa-forwarding",
  "hexa-hosts",
  "hexa-i18n",
+ "hexa-plugins",
  "hexa-session",
  "hexa-settings",
  "hexa-sftp",
@@ -4144,6 +4145,7 @@ name = "hexa-plugins"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "gpui-kit",
  "hexa-i18n",
  "hexa-store",

@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_forwarding::{Forwarder, ForwardingEvent, ForwardingView};
 use hexa_hosts::{HostsEvent, HostsView, ImportSource};
+use hexa_plugins::{DecorLayer, Level, PluginHost, PluginHostEvent};
 use hexa_session::{Auth, ConnectParams, Connection, Login, SessionEvent, WeakConnection};
 use hexa_settings::{BackupRequest, KeyCommand, SettingsEvent, SettingsView};
 use hexa_sftp::{ConnectHost, PickHost, PickerHost, SftpPanel};
@@ -620,7 +621,42 @@ pub struct Workspace {
     live: HashMap<i64, WeakConnection>,
     /// A host waiting for the vault to unlock before it can connect.
     pending_connect: Option<(i64, Purpose)>,
+    /// The plugin host, shared by every window.
+    plugins: Entity<PluginHost>,
+    /// Plugin decorations drawn over this window.
+    decor_layer: Entity<DecorLayer>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The one plugin host for the whole app.
+struct PluginsGlobal(Entity<PluginHost>);
+
+impl Global for PluginsGlobal {}
+
+/// The app's plugin host, started with the first window.
+fn plugin_host(store: &Rc<Store>, cx: &mut App) -> Entity<PluginHost> {
+    if let Some(global) = cx.try_global::<PluginsGlobal>() {
+        return global.0.clone();
+    }
+    // The store already opened in this folder, so it exists.
+    let data_dir = hexa_store::data_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let store = store.clone();
+    let host = cx.new(|cx| {
+        let mut host = PluginHost::new(store.clone(), data_dir, cx);
+        host.set_animations(hexa_settings::animations(&store), cx);
+        host
+    });
+    cx.set_global(PluginsGlobal(host.clone()));
+    host
+}
+
+fn notification(level: Level, text: String) -> Notification {
+    match level {
+        Level::Info => Notification::info(text),
+        Level::Success => Notification::success(text),
+        Level::Warning => Notification::warning(text),
+        Level::Error => Notification::error(text),
+    }
 }
 
 impl Workspace {
@@ -641,6 +677,8 @@ impl Workspace {
         let hosts = cx.new(|cx| HostsView::new(store.clone(), vault.clone(), window, cx));
         let forwarder = cx.new(|_| Forwarder::new());
         let commands = Rc::new(key_commands());
+        let plugins = plugin_host(&store, cx);
+        let decor_layer = cx.new(|cx| DecorLayer::new(plugins.clone(), cx));
         hexa_settings::apply_keymap(&commands, &store, cx);
         crate::menus::sync(cx);
         hexa_theme::apply(hexa_settings::appearance(&store), Some(window), cx);
@@ -691,13 +729,25 @@ impl Workspace {
                 }
             }),
             cx.subscribe_in(&vault, window, |this, vault, _: &VaultEvent, window, cx| {
-                if vault.read(cx).is_unlocked()
-                    && let Some((id, purpose)) = this.pending_connect.take()
-                {
-                    this.connect_host(id, purpose, window, cx);
+                if vault.read(cx).is_unlocked() {
+                    this.plugins.update(cx, |p, _| p.vault_unlocked());
+                    if let Some((id, purpose)) = this.pending_connect.take() {
+                        this.connect_host(id, purpose, window, cx);
+                    }
                 }
                 cx.notify();
             }),
+            // Plugin notifications show in the window the user is looking at.
+            cx.subscribe_in(
+                &plugins,
+                window,
+                |_, _, event: &PluginHostEvent, window, cx| {
+                    let PluginHostEvent::Notify(level, text) = event;
+                    if window.is_window_active() {
+                        window.push_notification(notification(*level, text.clone()), cx);
+                    }
+                },
+            ),
             cx.observe(&forwarder, |_, _, cx| cx.notify()),
             // "Ikuti sistem" follows the OS while the app runs.
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -781,6 +831,8 @@ impl Workspace {
             forwarder,
             live: HashMap::new(),
             pending_connect: None,
+            plugins,
+            decor_layer,
             _subscriptions: subscriptions,
         }
     }
@@ -847,8 +899,11 @@ impl Workspace {
                 let store = self.store.clone();
                 let commands = self.commands.clone();
                 let view = cx.new(|cx| SettingsView::new(store, commands, window, cx));
-                cx.subscribe(&view, |_, _, _: &SettingsEvent, cx| {
+                cx.subscribe(&view, |this, _, _: &SettingsEvent, cx| {
                     crate::menus::sync(cx);
+                    let animations = hexa_settings::animations(&this.store);
+                    this.plugins
+                        .update(cx, |p, cx| p.set_animations(animations, cx));
                     cx.notify();
                 })
                 .detach();
@@ -2616,6 +2671,10 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    pub fn plugins(&self) -> &Entity<PluginHost> {
+        &self.plugins
     }
 
     pub fn store(&self) -> &Rc<Store> {
@@ -4821,6 +4880,8 @@ impl Render for Workspace {
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(window, cx))
             .child(div().flex_1().min_h_0().child(self.render_content(cx)))
+            .relative()
+            .child(self.decor_layer.clone())
     }
 }
 

@@ -4,6 +4,8 @@
 
 mod cache;
 mod decor;
+mod decor_view;
+mod host;
 mod log;
 mod manifest;
 mod permission;
@@ -12,6 +14,8 @@ mod runtime;
 mod worker;
 
 pub use decor::{DecorState, MAX_PARTICLES, MAX_SPRITES, SpriteView};
+pub use decor_view::DecorLayer;
+pub use host::{CommandBook, PluginCommand, PluginHost, PluginHostEvent};
 pub use manifest::{API_VERSION, Manifest};
 pub use permission::{Permission, new_permissions};
 pub use registry::{Installed, Pending, Registry};

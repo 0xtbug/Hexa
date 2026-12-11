@@ -515,6 +515,18 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
             .keywords(["impor", "import"]),
         );
     }
+    for command in workspace.plugins().read(cx).commands() {
+        let (plugin_id, id) = (command.plugin_id.clone(), command.id.clone());
+        items.push(
+            Item::new(
+                hexa_i18n::t("Plugins", "Plugin"),
+                format!("{}: {}", command.plugin_name, command.title),
+                Leading::Icon(IconName::Puzzle),
+                run(move |ws, _, cx| ws.plugins().read(cx).run_command(&plugin_id, &id)),
+            )
+            .keywords(command.keywords.into_iter().map(SharedString::from)),
+        );
+    }
     items.push(
         Item::new(
             hexa_i18n::t("Settings", "Pengaturan"),

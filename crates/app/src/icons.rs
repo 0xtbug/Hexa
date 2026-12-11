@@ -17,6 +17,7 @@ gpui_kit::assets::icon_assets!(
         Trash,
         Pencil,
         Plug,
+        Puzzle,
         Upload,
         Sparkles,
         FolderPlus,

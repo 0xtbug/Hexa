@@ -1,0 +1,412 @@
+//! The plugin host as a GPUI entity: starts enabled plugins, drains their
+//! effects on the UI thread, and offers what the app shows (palette
+//! commands, notifications, decorations, the Plugins page).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use anyhow::Result;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use gpui_kit::*;
+use hexa_store::Store;
+
+use crate::Permission;
+use crate::decor::DecorState;
+use crate::registry::{Installed, Pending, Registry};
+use crate::runtime::{Effect, HostCtx, Level, WorldState};
+use crate::worker::{Request, Stats, Status, Worker};
+
+/// How often the host collects what plugins produced.
+const POLL: Duration = Duration::from_millis(50);
+
+/// A palette entry from a plugin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginCommand {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub id: String,
+    pub title: String,
+    pub keywords: Vec<String>,
+}
+
+/// The commands every running plugin registered.
+#[derive(Default)]
+pub struct CommandBook {
+    commands: Vec<PluginCommand>,
+}
+
+impl CommandBook {
+    /// Records a `Command` effect; other effects are ignored.
+    pub fn apply(&mut self, plugin_id: &str, plugin_name: &str, effect: &Effect) {
+        let Effect::Command(spec) = effect else {
+            return;
+        };
+        self.commands
+            .retain(|c| !(c.plugin_id == plugin_id && c.id == spec.id));
+        self.commands.push(PluginCommand {
+            plugin_id: plugin_id.to_string(),
+            plugin_name: plugin_name.to_string(),
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            keywords: spec.keywords.clone(),
+        });
+        self.commands
+            .sort_by(|a, b| (&a.plugin_name, &a.title).cmp(&(&b.plugin_name, &b.title)));
+    }
+
+    pub fn list(&self) -> Vec<PluginCommand> {
+        self.commands.clone()
+    }
+
+    pub fn remove_plugin(&mut self, plugin_id: &str) {
+        self.commands.retain(|c| c.plugin_id != plugin_id);
+    }
+}
+
+/// What the host tells the window.
+pub enum PluginHostEvent {
+    /// Show a notification.
+    Notify(Level, String),
+}
+
+/// Every installed plugin and the threads of the enabled ones.
+pub struct PluginHost {
+    store: Rc<Store>,
+    registry: Registry,
+    workers: HashMap<String, Worker>,
+    /// The last status seen per plugin, to report a crash once.
+    seen: HashMap<String, Status>,
+    book: CommandBook,
+    decor: DecorState,
+    /// Plugin folders that couldn't be read, with the reason.
+    problems: Vec<(PathBuf, String)>,
+    /// Whether stored values were already handed to the plugins.
+    kv_sent: bool,
+    animations: bool,
+}
+
+impl EventEmitter<PluginHostEvent> for PluginHost {}
+
+impl PluginHost {
+    /// Reads the plugins folder in `data_dir` and starts the enabled ones.
+    pub fn new(store: Rc<Store>, data_dir: PathBuf, cx: &mut Context<Self>) -> Self {
+        let mut host = PluginHost {
+            store,
+            registry: Registry::new(data_dir),
+            workers: HashMap::new(),
+            seen: HashMap::new(),
+            book: CommandBook::default(),
+            decor: DecorState::default(),
+            problems: Vec::new(),
+            kv_sent: false,
+            animations: true,
+        };
+        host.rescan();
+        host.kv_sent = host.store.can_read_sealed();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                if this.update(cx, |host, cx| host.poll(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        host
+    }
+
+    fn rescan(&mut self) {
+        self.problems = self
+            .registry
+            .scan(&self.store)
+            .into_iter()
+            .map(|(dir, err)| (dir, format!("{err:#}")))
+            .collect();
+        let enabled: Vec<String> = self
+            .registry
+            .installed()
+            .iter()
+            .filter(|p| p.record.enabled)
+            .map(|p| p.manifest.id.clone())
+            .collect();
+        for id in enabled {
+            self.start(&id);
+        }
+    }
+
+    /// The plugin's stored values, or `None` while the vault is locked.
+    fn load_kv(&self, id: &str) -> Option<BTreeMap<String, Vec<u8>>> {
+        if !self.store.can_read_sealed() {
+            return None;
+        }
+        let rows = self.store.plugin_kv(id).ok()?;
+        Some(
+            rows.into_iter()
+                .filter_map(|(key, value)| BASE64.decode(value).ok().map(|v| (key, v)))
+                .collect(),
+        )
+    }
+
+    fn start(&mut self, id: &str) {
+        self.stop(id);
+        let Some(plugin) = self.registry.get(id) else {
+            return;
+        };
+        let ctx = HostCtx {
+            plugin_id: id.to_string(),
+            granted: plugin.granted(),
+            kv: self.load_kv(id),
+            log_path: self.registry.log_path(id),
+        };
+        let worker = Worker::spawn(
+            id.to_string(),
+            plugin.manifest.name.clone(),
+            plugin.dir.join("plugin.wasm"),
+            ctx,
+            self.registry.cache_dir(),
+        );
+        self.workers.insert(id.to_string(), worker);
+        self.seen.remove(id);
+    }
+
+    fn stop(&mut self, id: &str) {
+        self.workers.remove(id);
+        self.book.remove_plugin(id);
+        self.decor.remove_plugin(id);
+    }
+
+    fn name_of(&self, id: &str) -> String {
+        self.registry
+            .get(id)
+            .map_or_else(|| id.to_string(), |p| p.manifest.name.clone())
+    }
+
+    /// Applies what the plugins produced since the last poll.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        let ids: Vec<String> = self.workers.keys().cloned().collect();
+        for id in ids {
+            let Some(worker) = self.workers.get(&id) else {
+                continue;
+            };
+            let effects = worker.drain();
+            let status = worker.status();
+            let name = self.name_of(&id);
+            for effect in effects {
+                changed = true;
+                self.book.apply(&id, &name, &effect);
+                match effect {
+                    Effect::Notify(level, text) => cx.emit(PluginHostEvent::Notify(level, text)),
+                    Effect::KvSet(key, value) => {
+                        let encoded = value.map(|v| BASE64.encode(v));
+                        if let Err(err) = self.store.set_plugin_kv(&id, &key, encoded.as_deref()) {
+                            cx.emit(PluginHostEvent::Notify(
+                                Level::Error,
+                                format!("{name}: {err:#}"),
+                            ));
+                        }
+                    }
+                    Effect::Decor(change) => self.decor.apply(&id, change),
+                    Effect::Command(_) => {}
+                }
+            }
+            if self.seen.get(&id) != Some(&status) {
+                changed = true;
+                if let Status::Crashed(reason) = &status {
+                    self.book.remove_plugin(&id);
+                    self.decor.remove_plugin(&id);
+                    cx.emit(PluginHostEvent::Notify(
+                        Level::Error,
+                        hexa_i18n::tf!("{} stopped: {}", "{} berhenti: {}", name, reason),
+                    ));
+                }
+                self.seen.insert(id.clone(), status);
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn commands(&self) -> Vec<PluginCommand> {
+        self.book.list()
+    }
+
+    pub fn run_command(&self, plugin_id: &str, id: &str) {
+        if let Some(worker) = self.workers.get(plugin_id) {
+            worker.send(Request::RunCommand(id.to_string()));
+        }
+    }
+
+    /// The vault opened: hand each plugin its stored values, once.
+    pub fn vault_unlocked(&mut self) {
+        if self.kv_sent || !self.store.can_read_sealed() {
+            return;
+        }
+        self.kv_sent = true;
+        let ids: Vec<String> = self.workers.keys().cloned().collect();
+        for id in ids {
+            let kv = self.load_kv(&id).unwrap_or_default();
+            if let Some(worker) = self.workers.get(&id) {
+                worker.send(Request::KvUnlocked(kv));
+            }
+        }
+    }
+
+    /// Starts a plugin again, after a crash.
+    pub fn restart(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.start(id);
+        cx.notify();
+    }
+
+    pub fn installed(&self) -> &[Installed] {
+        self.registry.installed()
+    }
+
+    /// Folders that couldn't be read as plugins, with the reason.
+    pub fn problems(&self) -> &[(PathBuf, String)] {
+        &self.problems
+    }
+
+    /// `None` for a disabled plugin.
+    pub fn status(&self, id: &str) -> Option<Status> {
+        self.workers.get(id).map(Worker::status)
+    }
+
+    pub fn stats(&self, id: &str) -> Option<Stats> {
+        self.workers.get(id).map(Worker::stats)
+    }
+
+    pub fn prepare_install(&self, source: &Path) -> Result<Pending> {
+        self.registry.prepare_install(source)
+    }
+
+    /// Installs an approved plugin and starts it.
+    pub fn commit_install(
+        &mut self,
+        pending: Pending,
+        approved: BTreeSet<Permission>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let id = pending.manifest.id.clone();
+        self.stop(&id);
+        self.registry
+            .commit_install(pending, approved, &self.store)?;
+        self.start(&id);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.stop(id);
+        self.registry.remove(id, &self.store)?;
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) -> Result<()> {
+        self.registry.set_enabled(id, enabled, &self.store)?;
+        if enabled {
+            self.start(id);
+        } else {
+            self.stop(id);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.registry.plugins_dir()
+    }
+
+    pub fn log_path(&self, id: &str) -> PathBuf {
+        self.registry.log_path(id)
+    }
+
+    /// Turns decorations on or off (the Animations setting).
+    pub fn set_animations(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.animations = on;
+        cx.notify();
+    }
+
+    /// Whether the decoration layer has anything to draw.
+    pub fn decorating(&self) -> bool {
+        self.animations && self.decor.is_active()
+    }
+
+    pub fn decor(&self) -> &DecorState {
+        &self.decor
+    }
+
+    /// Moves decorations on and, given a `tick`, asks the plugins with
+    /// decorations what to do next.
+    pub fn advance_decor(&mut self, dt: Duration, size: (f32, f32), tick: Option<WorldState>) {
+        self.decor.advance(dt, size);
+        let Some(world) = tick else {
+            return;
+        };
+        for id in self.decor.active_plugins() {
+            if let Some(worker) = self.workers.get(&id) {
+                worker.send(Request::Tick(world, self.decor.positions(&id)));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::CommandSpec;
+
+    fn register(id: &str, title: &str) -> Effect {
+        Effect::Command(CommandSpec {
+            id: id.into(),
+            title: title.into(),
+            keywords: vec!["k".into()],
+        })
+    }
+
+    // `gpui_kit::*` brings GPUI's own `test` attribute; use the built-in one.
+    #[core::prelude::v1::test]
+    fn book_collects_registered_commands() {
+        let mut book = CommandBook::default();
+        book.apply("a", "A", &register("a.one", "One"));
+        book.apply("b", "B", &register("b.one", "One"));
+        let list = book.list();
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            list[0],
+            PluginCommand {
+                plugin_id: "a".into(),
+                plugin_name: "A".into(),
+                id: "a.one".into(),
+                title: "One".into(),
+                keywords: vec!["k".into()],
+            }
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn reregistering_same_id_replaces() {
+        let mut book = CommandBook::default();
+        book.apply("a", "A", &register("a.one", "One"));
+        book.apply("a", "A", &register("a.one", "Uno"));
+        let list = book.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Uno");
+    }
+
+    #[core::prelude::v1::test]
+    fn removing_plugin_drops_its_commands() {
+        let mut book = CommandBook::default();
+        book.apply("a", "A", &register("a.one", "One"));
+        book.apply("b", "B", &register("b.one", "One"));
+        book.remove_plugin("a");
+        let list = book.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].plugin_id, "b");
+    }
+}

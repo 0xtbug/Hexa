@@ -308,6 +308,25 @@ impl Render for SettingsView {
                                 crate::set_appearance(&this.store, Appearance::ALL[*ix], window, cx);
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        Switch::new("animations")
+                            .checked(crate::animations(&self.store))
+                            .label(hexa_i18n::t("Animations", "Animasi"))
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                let _ = this.store.set_setting(crate::ANIMATIONS_KEY, Some(if *on { "1" } else { "0" }));
+                                cx.emit(SettingsEvent);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hexa_i18n::t(
+                                "Lets plugins draw effects such as falling snow over the window.",
+                                "Membolehkan plugin menggambar efek seperti salju turun di atas jendela.",
+                            )),
                     ),
             )
             .child(
