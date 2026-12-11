@@ -52,15 +52,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows-x64,   os: windows-latest,   target: x86_64-pc-windows-msvc,    iss: x64 }
+          # arm64 Windows gets only the installer; the portable exe is x64 only.
+          - { name: windows-x64,   os: windows-latest,   target: x86_64-pc-windows-msvc,    iss: x64, portable: true }
           - { name: windows-arm64, os: windows-latest,   target: aarch64-pc-windows-msvc,   iss: arm64 }
-          # 32-bit Windows is best effort: GPUI is not tested there.
-          - { name: windows-x86,   os: windows-latest,   target: i686-pc-windows-msvc,      iss: x86, optional: true }
           - { name: linux-x64,     os: ubuntu-22.04,     target: x86_64-unknown-linux-gnu,  deb: amd64, appimage: x86_64 }
           - { name: linux-arm64,   os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, deb: arm64, appimage: aarch64 }
           - { name: macos-universal, os: macos-latest,   target: aarch64-apple-darwin,      target2: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional == true }}
     timeout-minutes: 120
     env:
       ASSET: hexa-${{ needs.version.outputs.tag }}-${{ matrix.name }}
@@ -92,15 +90,17 @@ jobs:
             cargo build -p hexa --release --locked --target ${{ matrix.target2 }}
           fi
 
-      # Windows: an installer (Inno Setup) and a portable exe that keeps its
-      # data in a `data` folder beside it.
+      # Windows: an installer (Inno Setup) and, on x64, a portable exe that
+      # keeps its data in a `data` folder beside it.
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $exe = "target\${{ matrix.target }}\release\hexa.exe"
           New-Item -ItemType Directory dist -Force | Out-Null
-          Copy-Item $exe "dist\$env:ASSET-portable.exe"
+          if ("${{ matrix.portable }}" -eq "true") {
+            Copy-Item $exe "dist\$env:ASSET-portable.exe"
+          }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
@@ -108,16 +108,12 @@ jobs:
           & $iscc "/DAppVersion=$env:VERSION" "/DArch=${{ matrix.iss }}" "/DSourceExe=$PWD\$exe" "/DOutputName=$env:ASSET-setup" packaging\windows\hexa.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Linux: .deb, AppImage, and a portable .tar.gz.
+      # Linux: a .deb to install and an AppImage that runs anywhere.
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           bin=target/${{ matrix.target }}/release/hexa
           mkdir -p dist stage
-
-          mkdir -p "stage/$ASSET"
-          cp "$bin" README.md packaging/linux/hexa.desktop packaging/hexa.png "stage/$ASSET/"
-          tar -C stage -czf "dist/$ASSET.tar.gz" "$ASSET"
 
           deb=stage/deb
           install -Dm755 "$bin" "$deb/usr/bin/hexa"
@@ -147,8 +143,7 @@ jobs:
           chmod +x "$tool"
           APPIMAGE_EXTRACT_AND_RUN=1 ARCH=${{ matrix.appimage }} "./$tool" "$app" "dist/$ASSET.AppImage"
 
-      # macOS: one universal Hexa.app (Apple Silicon and Intel), as a .dmg
-      # and as a .zip.
+      # macOS: one universal Hexa.app (Apple Silicon and Intel) in a .dmg.
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -173,7 +168,6 @@ jobs:
 
           # Ad-hoc signature: Apple Silicon refuses to run unsigned binaries.
           codesign --force --deep --sign - stage/Hexa.app
-          ditto -c -k --keepParent stage/Hexa.app "dist/$ASSET.zip"
 
           mkdir -p stage/dmg
           cp -R stage/Hexa.app stage/dmg/

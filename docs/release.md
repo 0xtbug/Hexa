@@ -18,15 +18,14 @@ The workflow can also be started by hand from the Actions tab (**Release** → *
 
 | System | Architecture | Installer | Portable |
 |---|---|---|---|
-| Windows | x64, arm64, x86 (32-bit) | `-setup.exe` | `-portable.exe` |
-| macOS | Universal (Apple Silicon and Intel) | `.dmg` | `.zip` with `Hexa.app` |
-| Linux | x64, arm64 | `.deb`, `.AppImage` | `.tar.gz` |
+| Windows | x64, arm64 | `-setup.exe` | `-portable.exe` (x64 only) |
+| macOS | Universal (Apple Silicon and Intel) | `.dmg` | |
+| Linux | x64, arm64 | `.deb` | `.AppImage` |
 
 File names look like `hexa-v<version>-<system>-<architecture>.<ext>`, for example `hexa-v0.1.0-windows-x64-setup.exe`.
 
 Notes:
 
-- The 32-bit Windows build is best effort. If it fails, the release goes out without it.
 - The macOS app is signed ad hoc, not with an Apple developer ID. On first launch, right-click `Hexa.app` and choose **Open**.
 - The Linux arm64 build runs on GitHub's `ubuntu-22.04-arm` runners. Linux builds use Ubuntu 22.04 so they also run on older distributions.
 - Packaging files live in `packaging/`: the icon, the Inno Setup script, the Linux `.desktop` file, and the macOS `Info.plist`.

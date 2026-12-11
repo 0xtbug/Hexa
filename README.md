@@ -60,9 +60,9 @@ Get the latest build from [Releases](https://github.com/0xtbug/Hexa/releases/lat
 
 | System | Architecture | Installer | Portable |
 |---|---|---|---|
-| Windows | x64, arm64, x86 | `-setup.exe` | `-portable.exe` |
-| macOS | Apple Silicon and Intel (universal) | `.dmg` | `.zip` |
-| Linux | x64, arm64 | `.deb`, `.AppImage` | `.tar.gz` |
+| Windows | x64, arm64 | `-setup.exe` | `-portable.exe` (x64) |
+| macOS | Apple Silicon and Intel (universal) | `.dmg` | |
+| Linux | x64, arm64 | `.deb` | `.AppImage` |
 
 The macOS app isn't notarized yet: on first launch, right-click **Hexa.app** and choose **Open**.
 
