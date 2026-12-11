@@ -1,5 +1,5 @@
-//! Plugin API 0.2 next to 0.1: both worlds load, events reach 0.2 plugins,
-//! and the new permissions parse.
+//! The interfaces beyond the sandbox itself: events, UI, sessions, local
+//! stats and remote exec, against the `events` fixture.
 
 #![allow(
     clippy::unwrap_used,
@@ -21,13 +21,12 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}.wasm"))
 }
 
-fn instance(name: &str, api: ApiVersion, granted: &[Permission]) -> (Instance, tempfile::TempDir) {
+fn instance(name: &str, granted: &[Permission]) -> (Instance, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::shared().unwrap();
     let (component, _) = load_component(engine, &fixture(name), &dir.path().join("cache")).unwrap();
     let ctx = HostCtx {
         plugin_id: "test".into(),
-        api,
         granted: granted.iter().copied().collect::<BTreeSet<_>>(),
         kv: Some(BTreeMap::new()),
         log_path: dir.path().join("plugin-test.log"),
@@ -54,22 +53,8 @@ fn manifest(api: &str) -> String {
 }
 
 #[test]
-fn v01_hello_still_runs() {
-    let (mut hello, _dir) = instance("hello", ApiVersion::V0_1, &[Permission::Commands]);
-    hello.call_init().unwrap();
-    let effects = hello.take_effects();
-    assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::Command(c) if c.id == "hello.greet"))
-    );
-    hello.call_event(Event::Timer(1)).unwrap();
-    assert!(hello.take_effects().is_empty());
-}
-
-#[test]
-fn v02_event_reaches_plugin() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+fn event_reaches_plugin() {
+    let (mut plugin, _dir) = instance("events", &[]);
     plugin.call_init().unwrap();
     plugin.take_effects();
     plugin.call_event(Event::Click("go".into())).unwrap();
@@ -83,17 +68,15 @@ fn v02_event_reaches_plugin() {
 }
 
 #[test]
-fn manifest_accepts_both_apis() {
-    assert_eq!(
-        Manifest::parse(&manifest("0.1")).unwrap().api,
-        ApiVersion::V0_1
-    );
+fn manifest_accepts_only_api_0_2() {
     assert_eq!(
         Manifest::parse(&manifest("0.2")).unwrap().api,
         ApiVersion::V0_2
     );
-    let err = Manifest::parse(&manifest("0.3")).unwrap_err();
-    assert!(format!("{err:#}").contains("0.3"), "{err:#}");
+    for old_or_new in ["0.1", "0.3"] {
+        let err = Manifest::parse(&manifest(old_or_new)).unwrap_err();
+        assert!(format!("{err:#}").contains(old_or_new), "{err:#}");
+    }
 }
 
 #[test]
@@ -126,7 +109,7 @@ fn notes(plugin: &mut Instance) -> Vec<String> {
 
 #[test]
 fn set_status_without_ui_permission_fails() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+    let (mut plugin, _dir) = instance("events", &[]);
     plugin.call_init().unwrap();
     plugin.call_event(Event::Click("status".into())).unwrap();
     let notes = notes(&mut plugin);
@@ -140,7 +123,7 @@ fn set_status_without_ui_permission_fails() {
 
 #[test]
 fn set_status_with_ui_permission_is_an_effect() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::Ui]);
+    let (mut plugin, _dir) = instance("events", &[Permission::Ui]);
     plugin.call_init().unwrap();
     plugin.take_effects();
     plugin.call_event(Event::Click("status".into())).unwrap();
@@ -156,7 +139,7 @@ fn set_status_with_ui_permission_is_an_effect() {
 
 #[test]
 fn slot_3_is_rejected() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::Ui]);
+    let (mut plugin, _dir) = instance("events", &[Permission::Ui]);
     plugin.call_init().unwrap();
     plugin.call_event(Event::Click("slot3".into())).unwrap();
     let notes = notes(&mut plugin);
@@ -168,7 +151,7 @@ fn slot_3_is_rejected() {
 
 #[test]
 fn local_stats_needs_permission() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+    let (mut plugin, _dir) = instance("events", &[]);
     plugin.call_init().unwrap();
     plugin.call_event(Event::Click("local".into())).unwrap();
     let notes = notes(&mut plugin);
@@ -182,7 +165,7 @@ fn local_stats_needs_permission() {
 
 #[test]
 fn local_stats_come_from_the_source() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::LocalStats]);
+    let (mut plugin, _dir) = instance("events", &[Permission::LocalStats]);
     plugin.call_init().unwrap();
     plugin.call_event(Event::Click("local".into())).unwrap();
     let notes = notes(&mut plugin);
@@ -206,7 +189,7 @@ fn web1(kind: SessionKind) -> SessionInfo {
 
 #[test]
 fn sessions_come_from_the_snapshot() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::Sessions]);
+    let (mut plugin, _dir) = instance("events", &[Permission::Sessions]);
     plugin.call_init().unwrap();
     plugin.set_sessions(Some(5), vec![web1(SessionKind::Ssh)]);
     plugin.call_event(Event::Click("sessions".into())).unwrap();
@@ -221,11 +204,7 @@ fn sessions_come_from_the_snapshot() {
 
 #[test]
 fn exec_on_ssh_session_is_an_effect_and_logged() {
-    let (mut plugin, dir) = instance(
-        "events",
-        ApiVersion::V0_2,
-        &[Permission::Sessions, Permission::RemoteExec],
-    );
+    let (mut plugin, dir) = instance("events", &[Permission::Sessions, Permission::RemoteExec]);
     plugin.call_init().unwrap();
     plugin.take_effects();
     plugin.set_sessions(Some(5), vec![web1(SessionKind::Ssh)]);
@@ -246,11 +225,7 @@ fn exec_on_ssh_session_is_an_effect_and_logged() {
 
 #[test]
 fn local_session_cannot_exec() {
-    let (mut plugin, _dir) = instance(
-        "events",
-        ApiVersion::V0_2,
-        &[Permission::Sessions, Permission::RemoteExec],
-    );
+    let (mut plugin, _dir) = instance("events", &[Permission::Sessions, Permission::RemoteExec]);
     plugin.call_init().unwrap();
     plugin.set_sessions(Some(5), vec![web1(SessionKind::Local)]);
     plugin
@@ -267,7 +242,7 @@ fn local_session_cannot_exec() {
 
 #[test]
 fn exec_without_permission_fails() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::Sessions]);
+    let (mut plugin, _dir) = instance("events", &[Permission::Sessions]);
     plugin.call_init().unwrap();
     plugin.set_sessions(Some(5), vec![web1(SessionKind::Ssh)]);
     plugin
@@ -284,7 +259,7 @@ fn exec_without_permission_fails() {
 
 #[test]
 fn exec_done_event_reaches_plugin() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+    let (mut plugin, _dir) = instance("events", &[]);
     plugin.call_init().unwrap();
     let output = RemoteOutput {
         exit_code: Some(0),
@@ -303,7 +278,7 @@ fn exec_done_event_reaches_plugin() {
 
 #[test]
 fn trace_records_calls_both_ways() {
-    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+    let (mut plugin, _dir) = instance("events", &[]);
     plugin.call_init().unwrap();
     plugin.call_event(Event::Click("local".into())).unwrap();
     let trace = plugin.trace().lock().unwrap().entries();

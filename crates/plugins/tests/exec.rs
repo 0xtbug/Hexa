@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use hexa_plugins::{
-    ApiVersion, Approval, Effect, Engine, Event, ExecGate, GateDecision, GrantKey, HostCtx,
-    Instance, Permission, SessionInfo, SessionKind, exec_done_event, load_component, run_exec,
+    Approval, Effect, Engine, Event, ExecGate, GateDecision, GrantKey, HostCtx, Instance,
+    Permission, SessionInfo, SessionKind, exec_done_event, load_component, run_exec,
 };
 use hexa_session::{Auth, Connection, Login, VerifyHostKey, WeakConnection, runtime, test_server};
 use zeroize::Zeroizing;
@@ -28,7 +28,6 @@ fn plugin(granted: &[Permission]) -> (Instance, tempfile::TempDir) {
     let (component, _) = load_component(engine, &fixture(), &dir.path().join("cache")).unwrap();
     let ctx = HostCtx {
         plugin_id: "test".into(),
-        api: ApiVersion::V0_2,
         granted: granted.iter().copied().collect::<BTreeSet<_>>(),
         kv: Some(BTreeMap::new()),
         log_path: dir.path().join("plugin-test.log"),

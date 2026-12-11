@@ -44,7 +44,7 @@ jobs:
       - name: Test
         run: cargo test --workspace --exclude hexa-story
 
-  # The plugin SDK, the test plugins, the examples and the template build
+  # The plugin SDK, the test plugins and the template build
   # for WebAssembly. (The committed fixture .wasm files embed build paths,
   # so they are rebuilt here to prove they compile, not compared.)
   plugins:
@@ -63,7 +63,7 @@ jobs:
         run: |
           cargo build --release -p cargo-hexa
           echo "$PWD/target/release" >> "$GITHUB_PATH"
-      - name: Rebuild the 0.2 test plugins
+      - name: Rebuild the test plugins
         run: sh scripts/build-plugin-fixtures.sh
       - name: A new plugin from the template builds and passes its tests
         run: |

@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use hexa_plugin_runtime::{
-    ApiVersion, CallError, CommandSpec, Effect, Engine, Event, HostCtx, Instance, LocalSource,
-    Manifest, Permission, exec_done_event, load_component, session_activated_event,
+    CallError, CommandSpec, Effect, Engine, Event, HostCtx, Instance, LocalSource, Manifest,
+    Permission, exec_done_event, load_component, session_activated_event,
 };
 use serde_json::{Value, json};
 
@@ -132,15 +132,13 @@ impl Harness {
             .find(|dir| dir.join("plugin.toml").is_file())
             .map(Manifest::load)
             .transpose()?;
-        let (id, api, asked) = match &manifest {
+        let (id, asked) = match &manifest {
             Some(m) => (
                 m.id.clone(),
-                m.api,
                 m.permissions.iter().copied().collect::<BTreeSet<_>>(),
             ),
             None => (
                 "test.plugin".to_string(),
-                ApiVersion::V0_2,
                 Permission::ALL.iter().copied().collect(),
             ),
         };
@@ -151,7 +149,6 @@ impl Harness {
         let local = Arc::new(FakeLocal::default());
         let ctx = HostCtx {
             plugin_id: id,
-            api,
             granted: asked.clone(),
             kv: Some(BTreeMap::new()),
             log_path: dir.path().join("plugin.log"),

@@ -1,5 +1,6 @@
-//! The sandboxed runtime against the fixture plugins in `tests/fixtures`
-//! (rebuilt with `scripts/build-plugin-fixtures`).
+//! The sandbox against the fixture plugins in `tests/fixtures` (rebuilt
+//! with `scripts/build-plugin-fixtures`): permissions, storage, time and
+//! memory limits, panics, and the compile cache.
 
 #![allow(
     clippy::unwrap_used,
@@ -12,7 +13,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use hexa_plugin_runtime::{
-    ApiVersion, CallError, Effect, Engine, HostCtx, Instance, Level, Permission, load_component,
+    CallError, Effect, Engine, HostCtx, Instance, Level, Permission, load_component,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -26,7 +27,6 @@ fn ctx(
 ) -> HostCtx {
     HostCtx {
         plugin_id: "test".into(),
-        api: ApiVersion::V0_1,
         granted: granted.iter().copied().collect::<BTreeSet<_>>(),
         kv,
         log_path: dir.path().join("plugin-test.log"),

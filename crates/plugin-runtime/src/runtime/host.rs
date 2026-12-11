@@ -1,71 +1,29 @@
-//! Host side of the 0.2 world. Interfaces 0.2 shares with 0.1 forward to
-//! the 0.1 implementations after converting their (identical) types; the
-//! new interfaces are implemented here.
+//! The host functions a plugin calls: each checks the plugin's permissions,
+//! records the call for the inspector, and turns the request into an
+//! [`Effect`] for the UI.
 
-use super::bindings::hexa::plugin as v1;
-use super::bindings_v2::hexa::plugin::{
+use super::bindings::hexa::plugin::{
     commands, decorations, events, host, local, remote, sessions, storage, timers, types, ui,
 };
-use super::{Effect, State, WorldState};
+use super::{CommandSpec, DecorChange, Effect, KV_LIMIT, State};
 use crate::{
     Panel, Permission, STATUS_SLOTS, SessionInfo, SessionKind, StatusItem, Widget, append_line,
     clip_panel, clip_status, short,
 };
-
-fn level(level: types::Level) -> v1::types::Level {
-    match level {
-        types::Level::Info => v1::types::Level::Info,
-        types::Level::Success => v1::types::Level::Success,
-        types::Level::Warning => v1::types::Level::Warning,
-        types::Level::Error => v1::types::Level::Error,
-    }
-}
-
-fn particles(p: types::Particles) -> v1::types::Particles {
-    v1::types::Particles {
-        count: p.count,
-        min_speed: p.min_speed,
-        max_speed: p.max_speed,
-        drift: p.drift,
-        min_size: p.min_size,
-        max_size: p.max_size,
-        color: p.color,
-    }
-}
-
-fn sprite(s: types::Sprite) -> v1::types::Sprite {
-    v1::types::Sprite {
-        width: s.width,
-        height: s.height,
-        palette: s.palette,
-        frames: s.frames,
-        scale: s.scale,
-    }
-}
-
-/// The 0.1 world state as the 0.2 world's type.
-pub(super) fn world_state(state: WorldState) -> super::bindings_v2::WorldState {
-    super::bindings_v2::WorldState {
-        width: state.width,
-        height: state.height,
-        mouse: state.mouse,
-        idle_ms: state.idle_ms,
-    }
-}
 
 impl types::Host for State {}
 
 impl events::Host for State {}
 
 impl host::Host for State {
-    fn log(&mut self, l: types::Level, text: String) {
+    fn log(&mut self, level: types::Level, text: String) {
         self.note("host.log", short(&text));
-        v1::host::Host::log(self, level(l), text);
+        append_line(&self.ctx.log_path, &format!("{level:?}: {text}"));
     }
 
-    fn notify(&mut self, l: types::Level, text: String) {
+    fn notify(&mut self, level: types::Level, text: String) {
         self.note("host.notify", short(&text));
-        v1::host::Host::notify(self, level(l), text);
+        self.effects.push(Effect::Notify(level, text));
     }
 }
 
@@ -73,14 +31,13 @@ impl commands::Host for State {
     fn register(&mut self, cmd: commands::Command) -> Result<(), String> {
         let detail = short(&cmd.id);
         self.traced("commands.register", detail, |this| {
-            v1::commands::Host::register(
-                this,
-                v1::commands::Command {
-                    id: cmd.id,
-                    title: cmd.title,
-                    keywords: cmd.keywords,
-                },
-            )
+            this.allowed(Permission::Commands)?;
+            this.effects.push(Effect::Command(CommandSpec {
+                id: cmd.id,
+                title: cmd.title,
+                keywords: cmd.keywords,
+            }));
+            Ok(())
         })
     }
 }
@@ -88,56 +45,85 @@ impl commands::Host for State {
 impl storage::Host for State {
     fn get(&mut self, key: String) -> Option<Vec<u8>> {
         self.note("storage.get", short(&key));
-        v1::storage::Host::get(self, key)
+        self.allowed(Permission::Storage).ok()?;
+        self.ctx.kv.as_ref()?.get(&key).cloned()
     }
 
     fn set(&mut self, key: String, value: Vec<u8>) -> Result<(), String> {
         let detail = format!("{} ({} bytes)", short(&key), value.len());
         self.traced("storage.set", detail, |this| {
-            v1::storage::Host::set(this, key, value)
+            this.allowed(Permission::Storage)?;
+            let kv =
+                this.ctx.kv.as_mut().ok_or_else(|| {
+                    "storage is unavailable while the vault is locked".to_string()
+                })?;
+            let used: usize = kv
+                .iter()
+                .filter(|(k, _)| **k != key)
+                .map(|(k, v)| k.len() + v.len())
+                .sum();
+            if used + key.len() + value.len() > KV_LIMIT {
+                return Err(format!("storage is limited to {KV_LIMIT} bytes per plugin"));
+            }
+            kv.insert(key.clone(), value.clone());
+            this.effects.push(Effect::KvSet(key, Some(value)));
+            Ok(())
         })
     }
 
     fn remove(&mut self, key: String) {
         self.note("storage.remove", short(&key));
-        v1::storage::Host::remove(self, key);
+        if self.allowed(Permission::Storage).is_err() {
+            return;
+        }
+        if let Some(kv) = self.ctx.kv.as_mut()
+            && kv.remove(&key).is_some()
+        {
+            self.effects.push(Effect::KvSet(key, None));
+        }
     }
 }
 
 impl decorations::Host for State {
     fn start_particles(&mut self, p: types::Particles) {
         self.note("decorations.start-particles", String::new());
-        v1::decorations::Host::start_particles(self, particles(p));
+        self.decor(DecorChange::StartParticles(p));
     }
 
-    fn spawn_sprite(&mut self, s: types::Sprite, x: f32, y: f32) -> u32 {
+    fn spawn_sprite(&mut self, sprite: types::Sprite, x: f32, y: f32) -> u32 {
         self.note("decorations.spawn-sprite", format!("{x}, {y}"));
-        v1::decorations::Host::spawn_sprite(self, sprite(s), x, y)
+        let id = self.next_sprite;
+        self.next_sprite += 1;
+        self.positions.insert(id, (x, y));
+        self.decor(DecorChange::Spawn { id, sprite, x, y });
+        id
     }
 
     fn play(&mut self, id: u32, frames: Vec<u32>, fps: u32) {
         self.note("decorations.play", format!("{id}, {fps} fps"));
-        v1::decorations::Host::play(self, id, frames, fps);
+        self.decor(DecorChange::Play { id, frames, fps });
     }
 
     fn move_to(&mut self, id: u32, x: f32, y: f32, speed: f32) {
         self.note("decorations.move-to", format!("{id} to {x}, {y}"));
-        v1::decorations::Host::move_to(self, id, x, y, speed);
+        self.decor(DecorChange::MoveTo { id, x, y, speed });
     }
 
     fn position(&mut self, id: u32) -> (f32, f32) {
         self.note("decorations.position", id.to_string());
-        v1::decorations::Host::position(self, id)
+        self.positions.get(&id).copied().unwrap_or((0.0, 0.0))
     }
 
     fn remove(&mut self, id: u32) {
         self.note("decorations.remove", id.to_string());
-        v1::decorations::Host::remove(self, id);
+        self.positions.remove(&id);
+        self.decor(DecorChange::Remove(id));
     }
 
     fn clear(&mut self) {
         self.note("decorations.clear", String::new());
-        v1::decorations::Host::clear(self);
+        self.positions.clear();
+        self.decor(DecorChange::Clear);
     }
 }
 

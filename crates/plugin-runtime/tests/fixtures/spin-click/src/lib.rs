@@ -1,4 +1,4 @@
-//! A 0.2 test plugin whose click handler never returns, to prove the event
+//! Test plugin: its click handler never returns, to prove the event
 //! budget stops it.
 
 use hexa_plugin_sdk::{Plugin, export_plugin};

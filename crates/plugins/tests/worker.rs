@@ -21,7 +21,6 @@ fn fixture(name: &str) -> PathBuf {
 fn spawn(name: &str, dir: &tempfile::TempDir, kv: Option<BTreeMap<String, Vec<u8>>>) -> Worker {
     let ctx = HostCtx {
         plugin_id: name.into(),
-        api: hexa_plugins::ApiVersion::V0_1,
         granted: BTreeSet::from([Permission::Commands, Permission::Storage]),
         kv,
         log_path: dir.path().join(format!("plugin-{name}.log")),
@@ -146,7 +145,6 @@ fn interval_timer_delivers_events() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = HostCtx {
         plugin_id: "events".into(),
-        api: hexa_plugins::ApiVersion::V0_2,
         granted: BTreeSet::new(),
         kv: None,
         log_path: dir.path().join("plugin-events.log"),

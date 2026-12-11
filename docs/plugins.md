@@ -1,6 +1,6 @@
 # Plugins
 
-Status: plugin API **0.2** is implemented. It adds timers, sessions, local and server stats, a status bar, panels and dialogs to 0.1's palette commands, notifications, encrypted storage and decorations, and comes with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa still loads 0.1 plugins unchanged. Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin-runtime/wit`](../crates/plugin-runtime/wit), one folder per version (`v0.1`, `v0.2`).
+Status: plugin API **0.2** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, panels and dialogs, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.2 plugins only; a plugin built for 0.1 is refused at install and must be rebuilt with the 0.2 SDK (its calls are the same). Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin-runtime/wit/v0.2`](../crates/plugin-runtime/wit/v0.2).
 
 Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins): System Monitor and the examples (Hello Command, Snow Cat) are there.
 
@@ -18,7 +18,7 @@ Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/H
 | `remote` | `remote.exec` (asked) | **high** | Run a command on an SSH session's server and get its exit code, stdout and stderr (1 MB each). Hexa asks once per server; see below. |
 | `decorations` | `decorations` (asked) | | Particles (snow) and pixel-art sprites drawn over the window by Hexa, at most 500 particles and 16 sprites per plugin. |
 
-A plugin exports `init`, `run-command` (one of its commands was picked), `tick` (about 10 times a second while it has decorations) and, from 0.2, `on-event` for these events:
+A plugin exports `init`, `run-command` (one of its commands was picked), `tick` (about 10 times a second while it has decorations) and `on-event` for these events:
 
 | Event | When |
 |---|---|
@@ -129,7 +129,7 @@ snow-cat/
 id = "dev.example.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.1"                  # the WIT package version it was built against
+api = "0.2"                  # the WIT package version it was built against
 description = "Falling snow and a pixel cat that wanders the tab bar."
 
 [permissions]
@@ -300,7 +300,7 @@ interface secrets {
 ## Rollout
 
 1. **Runtime and commands** (done in 0.1): loader, manifest, permissions dialog, compile cache, palette commands, notifications, storage, decorations.
-2. **Status bar, panels, sessions, stats and server commands** (done in 0.2), with `cargo hexa`, development mode, the inspector, the test harness and the catalog.
+2. **Status bar, panels, sessions, stats and server commands** (done in 0.2, which replaced 0.1), with `cargo hexa`, development mode, the inspector, the test harness and the catalog.
 3. **Terminal and host sources:** the automation and integration use cases.
 4. **Appearance and decorations:** backdrop, themes, particles, sprites.
 5. **Distribution:** a list of plugins in Settings with install and update, and signed packages.

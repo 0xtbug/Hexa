@@ -1,4 +1,4 @@
-//! The harness against the `mini-monitor` and `spin2` fixtures.
+//! The harness against the `mini-monitor` and `spin-click` fixtures.
 
 #![allow(
     clippy::unwrap_used,
@@ -102,7 +102,7 @@ fn missing_fake_output_is_an_error_not_a_panic() {
 
 #[test]
 fn budget_overrun_stops_plugin() {
-    let mut h = Harness::load(fixture("spin2")).unwrap();
+    let mut h = Harness::load(fixture("spin-click")).unwrap();
     assert_eq!(h.stopped(), None);
     h.click("x");
     let reason = h.stopped().unwrap();

@@ -25,7 +25,7 @@ pub enum Request {
     Tick(WorldState, HashMap<u32, (f32, f32)>),
     /// The vault was opened: the plugin's stored values.
     KvUnlocked(BTreeMap<String, Vec<u8>>),
-    /// Something for a 0.2 plugin's `on-event` (ignored by 0.1 plugins).
+    /// Something for the plugin's `on-event`.
     Event(Event),
     /// The open sessions now, for `sessions.active()` and `sessions.all()`.
     Sessions {

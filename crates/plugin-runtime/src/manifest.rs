@@ -12,19 +12,18 @@ use serde::Deserialize;
 use crate::Permission;
 
 /// The plugin API versions this Hexa runs, as `api` in the manifest.
-pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2"];
+pub const SUPPORTED_APIS: &[&str] = &["0.2"];
 
-/// Which plugin API, and so which WIT world, a plugin was built for.
+/// Which plugin API, and so which WIT world, a plugin was built for. A new
+/// API version adds a variant here and a folder under `wit/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ApiVersion {
-    V0_1,
     V0_2,
 }
 
 impl ApiVersion {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            "0.1" => Some(Self::V0_1),
             "0.2" => Some(Self::V0_2),
             _ => None,
         }
@@ -32,7 +31,6 @@ impl ApiVersion {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::V0_1 => "0.1",
             Self::V0_2 => "0.2",
         }
     }
@@ -166,7 +164,7 @@ mod tests {
 id = "dev.example.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.1"
+api = "0.2"
 description = "Falling snow and a pixel cat."
 author = "Example"
 homepage = "https://example.dev"
@@ -187,7 +185,7 @@ storage = false
         assert_eq!(m.id, "dev.example.snow-cat");
         assert_eq!(m.name, "Snow Cat");
         assert_eq!(m.version, "1.0.0");
-        assert_eq!(m.api, ApiVersion::V0_1);
+        assert_eq!(m.api, ApiVersion::V0_2);
         assert_eq!(m.description, "Falling snow and a pixel cat.");
         assert_eq!(m.author.as_deref(), Some("Example"));
         assert_eq!(m.homepage.as_deref(), Some("https://example.dev"));
@@ -197,10 +195,10 @@ storage = false
 
     #[test]
     fn rejects_other_api_version() {
-        let err = Manifest::parse(&FULL.replace("api = \"0.1\"", "api = \"9.0\""))
+        let err = Manifest::parse(&FULL.replace("api = \"0.2\"", "api = \"9.0\""))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("9.0") && err.contains("0.1, 0.2"), "{err}");
+        assert!(err.contains("9.0") && err.contains("0.2"), "{err}");
     }
 
     #[test]

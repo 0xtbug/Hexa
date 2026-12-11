@@ -16,18 +16,8 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use crate::Permission;
 use crate::log::append_line;
 
-/// The frozen 0.1 world.
-mod bindings {
-    wasmtime::component::bindgen!({
-        path: "wit/v0.1",
-        world: "plugin",
-        additional_derives: [PartialEq],
-    });
-}
-
-/// The 0.2 world. Its host traits forward to the 0.1 ones where the
-/// interfaces are the same (see `v2.rs`).
-pub(crate) mod bindings_v2 {
+/// The plugin world, generated from the WIT of the API version Hexa runs.
+pub(crate) mod bindings {
     wasmtime::component::bindgen!({
         path: "wit/v0.2",
         world: "plugin",
@@ -35,16 +25,14 @@ pub(crate) mod bindings_v2 {
     });
 }
 
-mod v2;
+mod host;
 
 pub use bindings::WorldState;
+pub use bindings::hexa::plugin::events::Event;
 pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
-use bindings::hexa::plugin::{commands, decorations, host, storage, types};
-pub use bindings_v2::hexa::plugin::events::Event;
 
 use crate::{
-    ApiVersion, LocalSource, Panel, RemoteOutput, SessionInfo, StatusItem, Timers, Trace,
-    TraceEntry, TraceKind,
+    LocalSource, Panel, RemoteOutput, SessionInfo, StatusItem, Timers, Trace, TraceEntry, TraceKind,
 };
 
 /// Time a call may run before it is stopped.
@@ -92,8 +80,6 @@ impl Engine {
 /// What a plugin is allowed and given when it starts.
 pub struct HostCtx {
     pub plugin_id: String,
-    /// Which world the plugin is instantiated as.
-    pub api: ApiVersion,
     pub granted: BTreeSet<Permission>,
     /// The plugin's stored values; `None` while the vault is locked.
     pub kv: Option<BTreeMap<String, Vec<u8>>>,
@@ -173,11 +159,11 @@ pub enum Effect {
 
 /// `session-activated`: the active session changed (`None`: none is).
 pub fn session_activated_event(session: Option<&SessionInfo>) -> Event {
-    Event::SessionActivated(session.map(v2::session))
+    Event::SessionActivated(session.map(host::session))
 }
 
 pub fn session_opened_event(session: &SessionInfo) -> Event {
-    Event::SessionOpened(v2::session(session))
+    Event::SessionOpened(host::session(session))
 }
 
 fn plugin_error(result: &Result<(), String>) -> Option<String> {
@@ -223,7 +209,7 @@ fn push_trace(
 
 /// The event that tells a plugin how its `remote.exec` request ended.
 pub fn exec_done_event(request: u32, result: Result<RemoteOutput, String>) -> Event {
-    use bindings_v2::hexa::plugin::remote::Output;
+    use bindings::hexa::plugin::remote::Output;
     Event::ExecDone((
         request,
         result.map(|o| Output {
@@ -344,113 +330,6 @@ impl WasiView for State {
     }
 }
 
-impl types::Host for State {}
-
-impl host::Host for State {
-    fn log(&mut self, level: Level, text: String) {
-        append_line(&self.ctx.log_path, &format!("{level:?}: {text}"));
-    }
-
-    fn notify(&mut self, level: Level, text: String) {
-        self.effects.push(Effect::Notify(level, text));
-    }
-}
-
-impl commands::Host for State {
-    fn register(&mut self, cmd: commands::Command) -> Result<(), String> {
-        self.allowed(Permission::Commands)?;
-        self.effects.push(Effect::Command(CommandSpec {
-            id: cmd.id,
-            title: cmd.title,
-            keywords: cmd.keywords,
-        }));
-        Ok(())
-    }
-}
-
-impl storage::Host for State {
-    fn get(&mut self, key: String) -> Option<Vec<u8>> {
-        self.allowed(Permission::Storage).ok()?;
-        self.ctx.kv.as_ref()?.get(&key).cloned()
-    }
-
-    fn set(&mut self, key: String, value: Vec<u8>) -> Result<(), String> {
-        self.allowed(Permission::Storage)?;
-        let kv = self
-            .ctx
-            .kv
-            .as_mut()
-            .ok_or_else(|| "storage is unavailable while the vault is locked".to_string())?;
-        let used: usize = kv
-            .iter()
-            .filter(|(k, _)| **k != key)
-            .map(|(k, v)| k.len() + v.len())
-            .sum();
-        if used + key.len() + value.len() > KV_LIMIT {
-            return Err(format!("storage is limited to {KV_LIMIT} bytes per plugin"));
-        }
-        kv.insert(key.clone(), value.clone());
-        self.effects.push(Effect::KvSet(key, Some(value)));
-        Ok(())
-    }
-
-    fn remove(&mut self, key: String) {
-        if self.allowed(Permission::Storage).is_err() {
-            return;
-        }
-        if let Some(kv) = self.ctx.kv.as_mut()
-            && kv.remove(&key).is_some()
-        {
-            self.effects.push(Effect::KvSet(key, None));
-        }
-    }
-}
-
-impl decorations::Host for State {
-    fn start_particles(&mut self, p: Particles) {
-        self.decor(DecorChange::StartParticles(p));
-    }
-
-    fn spawn_sprite(&mut self, sprite: Sprite, x: f32, y: f32) -> u32 {
-        let id = self.next_sprite;
-        self.next_sprite += 1;
-        self.positions.insert(id, (x, y));
-        self.decor(DecorChange::Spawn { id, sprite, x, y });
-        id
-    }
-
-    fn play(&mut self, sprite: u32, frames: Vec<u32>, fps: u32) {
-        self.decor(DecorChange::Play {
-            id: sprite,
-            frames,
-            fps,
-        });
-    }
-
-    fn move_to(&mut self, sprite: u32, x: f32, y: f32, speed: f32) {
-        self.decor(DecorChange::MoveTo {
-            id: sprite,
-            x,
-            y,
-            speed,
-        });
-    }
-
-    fn position(&mut self, sprite: u32) -> (f32, f32) {
-        self.positions.get(&sprite).copied().unwrap_or((0.0, 0.0))
-    }
-
-    fn remove(&mut self, sprite: u32) {
-        self.positions.remove(&sprite);
-        self.decor(DecorChange::Remove(sprite));
-    }
-
-    fn clear(&mut self) {
-        self.positions.clear();
-        self.decor(DecorChange::Clear);
-    }
-}
-
 /// Compiles `wasm`, or loads it from `cache_dir` when compiled before.
 /// Returns the component and the SHA-256 of the file, hex.
 pub fn load_component(
@@ -461,16 +340,10 @@ pub fn load_component(
     crate::cache::load(&engine.inner, wasm, cache_dir)
 }
 
-/// The instantiated world.
-enum World {
-    V0_1(bindings::Plugin),
-    V0_2(bindings_v2::Plugin),
-}
-
 /// A running plugin.
 pub struct Instance {
     store: Store<State>,
-    plugin: World,
+    plugin: bindings::Plugin,
     cpu: Duration,
     /// Set once a call trapped: a component instance can't be re-entered.
     dead: bool,
@@ -480,16 +353,8 @@ impl Instance {
     pub fn new(engine: &Engine, component: &Component, ctx: HostCtx) -> Result<Instance> {
         let mut linker = Linker::<State>::new(&engine.inner);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let api = ctx.api;
-        match api {
-            ApiVersion::V0_1 => {
-                bindings::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
-            }
-            ApiVersion::V0_2 => {
-                bindings_v2::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
-            }
-        }
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        bindings::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let mut wasi = WasiCtx::builder();
         if let Some(dir) = ctx.log_path.parent() {
@@ -530,15 +395,8 @@ impl Instance {
                 Ok(UpdateDeadline::Continue(1))
             }
         });
-        let plugin = match api {
-            ApiVersion::V0_1 => {
-                bindings::Plugin::instantiate(&mut store, component, &linker).map(World::V0_1)
-            }
-            ApiVersion::V0_2 => {
-                bindings_v2::Plugin::instantiate(&mut store, component, &linker).map(World::V0_2)
-            }
-        }
-        .map_err(|e| anyhow::anyhow!("starting the plugin: {e}"))?;
+        let plugin = bindings::Plugin::instantiate(&mut store, component, &linker)
+            .map_err(|e| anyhow::anyhow!("starting the plugin: {e}"))?;
         Ok(Instance {
             store,
             plugin,
@@ -559,7 +417,7 @@ impl Instance {
         name: &str,
         budget: Duration,
         failed: impl Fn(&R) -> Option<String>,
-        f: impl FnOnce(&World, &mut Store<State>) -> wasmtime::Result<R>,
+        f: impl FnOnce(&bindings::Plugin, &mut Store<State>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         if self.dead {
             return Err(CallError::Trap("the plugin has stopped".into()));
@@ -600,57 +458,31 @@ impl Instance {
     }
 
     pub fn call_init(&mut self) -> Result<(), CallError> {
-        self.call("init", INIT_BUDGET, plugin_error, |p, s| match p {
-            World::V0_1(p) => p.call_init(s),
-            World::V0_2(p) => p.call_init(s),
+        self.call("init", INIT_BUDGET, plugin_error, |p, s| p.call_init(s))?
+            .map_err(CallError::Plugin)
+    }
+
+    pub fn call_run_command(&mut self, id: &str) -> Result<(), CallError> {
+        self.call("run-command", COMMAND_BUDGET, plugin_error, |p, s| {
+            p.call_run_command(s, id)
         })?
         .map_err(CallError::Plugin)
     }
 
-    pub fn call_run_command(&mut self, id: &str) -> Result<(), CallError> {
-        self.call(
-            "run-command",
-            COMMAND_BUDGET,
-            plugin_error,
-            |p, s| match p {
-                World::V0_1(p) => p.call_run_command(s, id),
-                World::V0_2(p) => p.call_run_command(s, id),
-            },
-        )?
-        .map_err(CallError::Plugin)
-    }
-
     pub fn call_tick(&mut self, state: WorldState) -> Result<(), CallError> {
-        self.call(
-            "tick",
-            TICK_BUDGET,
-            |_| None,
-            |p, s| match p {
-                World::V0_1(p) => p.call_tick(s, state),
-                World::V0_2(p) => p.call_tick(s, v2::world_state(state)),
-            },
-        )
+        self.call("tick", TICK_BUDGET, |_| None, |p, s| p.call_tick(s, state))
     }
 
-    /// Delivers an event to a 0.2 plugin; a 0.1 plugin has no `on-event`,
-    /// so this does nothing for it.
     pub fn call_event(&mut self, event: Event) -> Result<(), CallError> {
-        if matches!(self.plugin, World::V0_1(_)) {
-            return Ok(());
-        }
         let name = format!("on-event:{}", event_name(&event));
         self.call(
             &name,
             COMMAND_BUDGET,
             |_| None,
-            |p, s| match p {
-                World::V0_1(_) => Ok(()),
-                World::V0_2(p) => p.call_on_event(s, &event),
-            },
+            |p, s| p.call_on_event(s, &event),
         )
     }
 
-    /// The time the next calls see, for timers.
     /// The open sessions for `sessions.active()` and `sessions.all()`.
     pub fn set_sessions(&mut self, active: Option<u64>, list: Vec<SessionInfo>) {
         let state = self.store.data_mut();
@@ -658,6 +490,7 @@ impl Instance {
         state.sessions = list;
     }
 
+    /// The time the next calls see, for timers.
     pub fn set_now(&mut self, now: Instant) {
         self.store.data_mut().now = now;
     }
