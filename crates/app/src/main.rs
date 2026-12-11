@@ -2,6 +2,7 @@
 
 mod about;
 mod backup;
+mod chrome;
 mod icons;
 mod known_hosts;
 mod layout;
@@ -11,7 +12,6 @@ mod menus;
 mod palette;
 mod panels;
 mod section;
-mod chrome;
 mod serial;
 mod ssh;
 mod templates;

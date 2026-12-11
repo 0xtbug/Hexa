@@ -7,7 +7,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, scroll::ScrollableElement as _, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, scroll::ScrollableElement as _,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -88,7 +89,11 @@ impl SerialPage {
     }
 
     pub fn label(&self) -> SharedString {
-        self.port.clone().filter(|_| self.panel.is_some()).unwrap_or_else(|| "Serial".into()).into()
+        self.port
+            .clone()
+            .filter(|_| self.panel.is_some())
+            .unwrap_or_else(|| "Serial".into())
+            .into()
     }
 
     pub fn subtitle(&self, cx: &App) -> SharedString {
@@ -129,7 +134,10 @@ impl SerialPage {
             flow: self.flow,
             ..SerialParams::new(port, self.baud)
         };
-        let options = HostOptions { charset: self.charset.clone(), ..Default::default() };
+        let options = HostOptions {
+            charset: self.charset.clone(),
+            ..Default::default()
+        };
         let panel = SshPanel::serial(params, options, self.store.clone(), window, cx);
         self._observe = Some(cx.observe(&panel, |_, _, cx| cx.notify()));
         let focus = panel.read(cx).focus_handle(cx);
@@ -162,23 +170,46 @@ impl SerialPage {
                         v_flex()
                             .flex_1()
                             .items_start()
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(title))
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(value)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(value),
+                            ),
                     )
-                    .child(Icon::new(IconName::ChevronDown).small().text_color(theme.muted_foreground)),
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .small()
+                            .text_color(theme.muted_foreground),
+                    ),
             )
             .dropdown_menu(move |menu, window, _| {
                 let width = rems(26.).to_pixels(window.rem_size());
-                choices.iter().fold(menu.min_w(width).max_h(rems(20.).to_pixels(window.rem_size())).scrollable(true), |menu, (label, pick)| {
-                    let pick = pick.clone();
-                    let this = this.clone();
-                    menu.item(PopupMenuItem::new(label.clone()).checked(*label == current).on_click(move |_, _, cx| {
-                        _ = this.update(cx, |this, cx| {
-                            pick(this);
-                            cx.notify();
-                        });
-                    }))
-                })
+                choices.iter().fold(
+                    menu.min_w(width)
+                        .max_h(rems(20.).to_pixels(window.rem_size()))
+                        .scrollable(true),
+                    |menu, (label, pick)| {
+                        let pick = pick.clone();
+                        let this = this.clone();
+                        menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(*label == current)
+                                .on_click(move |_, _, cx| {
+                                    _ = this.update(cx, |this, cx| {
+                                        pick(this);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    },
+                )
             })
     }
 
@@ -227,28 +258,44 @@ impl SerialPage {
             .iter()
             .map(|p| {
                 let pick = p.clone();
-                (SharedString::from(p.clone()), Rc::new(move |this: &mut Self| this.port = Some(pick.clone())) as Pick)
+                (
+                    SharedString::from(p.clone()),
+                    Rc::new(move |this: &mut Self| this.port = Some(pick.clone())) as Pick,
+                )
             })
             .collect();
         let bauds = BAUD_RATES
             .iter()
             .map(|&b| {
-                (SharedString::from(b.to_string()), Rc::new(move |this: &mut Self| this.baud = b) as Pick)
+                (
+                    SharedString::from(b.to_string()),
+                    Rc::new(move |this: &mut Self| this.baud = b) as Pick,
+                )
             })
             .collect();
         let charsets = std::iter::once("UTF-8")
             .chain(CHARSETS)
             .map(|c| {
-                let value = if c == "UTF-8" { String::new() } else { c.to_string() };
-                (SharedString::from(c), Rc::new(move |this: &mut Self| this.charset = value.clone()) as Pick)
+                let value = if c == "UTF-8" {
+                    String::new()
+                } else {
+                    c.to_string()
+                };
+                (
+                    SharedString::from(c),
+                    Rc::new(move |this: &mut Self| this.charset = value.clone()) as Pick,
+                )
             })
             .collect();
         let port_label: SharedString = match &self.port {
             Some(port) => port.clone().into(),
             None => t("No serial ports found", "Tidak ada port serial").into(),
         };
-        let charset_label: SharedString =
-            if self.charset.is_empty() { "UTF-8".into() } else { self.charset.clone().into() };
+        let charset_label: SharedString = if self.charset.is_empty() {
+            "UTF-8".into()
+        } else {
+            self.charset.clone().into()
+        };
         let ready = self.port.is_some();
 
         div()
@@ -303,7 +350,13 @@ impl SerialPage {
                             "Colokkan kabel konsol, lalu cari port lagi.",
                         )))
                     })
-                    .child(self.menu_field("serial-baud", t("Baud rate", "Baud rate"), self.baud.to_string().into(), bauds, cx))
+                    .child(self.menu_field(
+                        "serial-baud",
+                        t("Baud rate", "Baud rate"),
+                        self.baud.to_string().into(),
+                        bauds,
+                        cx,
+                    ))
                     .child(
                         v_flex()
                             .p_3()
@@ -315,56 +368,74 @@ impl SerialPage {
                                     .id("serial-advanced")
                                     .cursor_pointer()
                                     .items_center()
-                                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t("Advanced", "Lanjutan")))
-                                    .child(Icon::new(if self.advanced { IconName::ChevronUp } else { IconName::ChevronDown }).small())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(t("Advanced", "Lanjutan")),
+                                    )
+                                    .child(
+                                        Icon::new(if self.advanced {
+                                            IconName::ChevronUp
+                                        } else {
+                                            IconName::ChevronDown
+                                        })
+                                        .small(),
+                                    )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.advanced = !this.advanced;
                                         cx.notify();
                                     })),
                             )
                             .when(self.advanced, |this| {
-                                this.child(self.menu_field("serial-charset", t("Charset", "Set karakter"), charset_label, charsets, cx))
-                                    .child(self.segmented(
-                                        "data-bits",
-                                        t("Data bits", "Bit data"),
-                                        self.data_bits,
-                                        &[(8, "8"), (7, "7"), (6, "6"), (5, "5")],
-                                        |this, v| this.data_bits = v,
-                                        cx,
-                                    ))
-                                    .child(self.segmented(
-                                        "stop-bits",
-                                        t("Stop bits", "Bit stop"),
-                                        self.stop_bits,
-                                        &[(1, "1"), (2, "2")],
-                                        |this, v| this.stop_bits = v,
-                                        cx,
-                                    ))
-                                    .child(self.segmented(
-                                        "flow",
-                                        t("Flow control", "Kontrol aliran"),
-                                        self.flow,
-                                        &[
-                                            (FlowControl::None, t("None", "Tidak ada")),
-                                            (FlowControl::RtsCts, "RTS/CTS"),
-                                            (FlowControl::DsrDtr, "DSR/DTR"),
-                                            (FlowControl::XonXoff, "XON/XOFF"),
-                                        ],
-                                        |this, v| this.flow = v,
-                                        cx,
-                                    ))
-                                    .child(self.segmented(
-                                        "parity",
-                                        t("Parity", "Paritas"),
-                                        self.parity,
-                                        &[
-                                            (Parity::None, t("No", "Tidak")),
-                                            (Parity::Odd, t("Odd", "Ganjil")),
-                                            (Parity::Even, t("Even", "Genap")),
-                                        ],
-                                        |this, v| this.parity = v,
-                                        cx,
-                                    ))
+                                this.child(self.menu_field(
+                                    "serial-charset",
+                                    t("Charset", "Set karakter"),
+                                    charset_label,
+                                    charsets,
+                                    cx,
+                                ))
+                                .child(self.segmented(
+                                    "data-bits",
+                                    t("Data bits", "Bit data"),
+                                    self.data_bits,
+                                    &[(8, "8"), (7, "7"), (6, "6"), (5, "5")],
+                                    |this, v| this.data_bits = v,
+                                    cx,
+                                ))
+                                .child(self.segmented(
+                                    "stop-bits",
+                                    t("Stop bits", "Bit stop"),
+                                    self.stop_bits,
+                                    &[(1, "1"), (2, "2")],
+                                    |this, v| this.stop_bits = v,
+                                    cx,
+                                ))
+                                .child(self.segmented(
+                                    "flow",
+                                    t("Flow control", "Kontrol aliran"),
+                                    self.flow,
+                                    &[
+                                        (FlowControl::None, t("None", "Tidak ada")),
+                                        (FlowControl::RtsCts, "RTS/CTS"),
+                                        (FlowControl::DsrDtr, "DSR/DTR"),
+                                        (FlowControl::XonXoff, "XON/XOFF"),
+                                    ],
+                                    |this, v| this.flow = v,
+                                    cx,
+                                ))
+                                .child(self.segmented(
+                                    "parity",
+                                    t("Parity", "Paritas"),
+                                    self.parity,
+                                    &[
+                                        (Parity::None, t("No", "Tidak")),
+                                        (Parity::Odd, t("Odd", "Ganjil")),
+                                        (Parity::Even, t("Even", "Genap")),
+                                    ],
+                                    |this, v| this.parity = v,
+                                    cx,
+                                ))
                             }),
                     )
                     .child(
@@ -381,7 +452,9 @@ impl SerialPage {
                                     .primary()
                                     .disabled(!ready)
                                     .label(t("Connect", "Konek"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.connect(window, cx)),
+                                    ),
                             ),
                     ),
             )

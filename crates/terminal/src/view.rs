@@ -5,9 +5,9 @@ use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::search::{Match, RegexSearch};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{Match, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::Processor;
@@ -240,7 +240,10 @@ impl TerminalView {
             .chars()
             .flat_map(|c| {
                 let special = "\\.+*?()|[]{}^$#&-~".contains(c);
-                special.then_some('\\').into_iter().chain(std::iter::once(c))
+                special
+                    .then_some('\\')
+                    .into_iter()
+                    .chain(std::iter::once(c))
             })
             .collect();
         let found = match (query.is_empty(), RegexSearch::new(&pattern)) {
@@ -436,11 +439,7 @@ impl TerminalView {
             return;
         }
 
-        if self.backspace_ctrl_h
-            && keystroke.key == "backspace"
-            && !m.control
-            && !m.alt
-            && !m.shift
+        if self.backspace_ctrl_h && keystroke.key == "backspace" && !m.control && !m.alt && !m.shift
         {
             self.typed(vec![0x08], cx);
             cx.stop_propagation();
@@ -537,7 +536,11 @@ impl TerminalView {
         let y = ((position.y - self.origin.y) / cell.height).max(0.);
         let column = (x.floor() as usize).min(self.grid.columns.saturating_sub(1));
         let row = (y.floor() as usize).min(self.grid.lines.saturating_sub(1));
-        let side = if x.fract() > 0.5 { Side::Right } else { Side::Left };
+        let side = if x.fract() > 0.5 {
+            Side::Right
+        } else {
+            Side::Left
+        };
         ((column, row), side)
     }
 
@@ -545,16 +548,27 @@ impl TerminalView {
     fn point_at(&self, position: Point<Pixels>) -> (GridPoint, Side) {
         let ((column, row), side) = self.cell_at(position);
         let offset = self.term.lock().grid().display_offset() as i32;
-        (GridPoint::new(Line(row as i32 - offset), Column(column)), side)
+        (
+            GridPoint::new(Line(row as i32 - offset), Column(column)),
+            side,
+        )
     }
 
     fn has_selection(&self) -> bool {
-        self.term.lock().selection.as_ref().is_some_and(|s| !s.is_empty())
+        self.term
+            .lock()
+            .selection
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
     }
 
     /// Puts the selected text on the clipboard; returns whether there was any.
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
-        let text = self.term.lock().selection_to_string().filter(|t| !t.is_empty());
+        let text = self
+            .term
+            .lock()
+            .selection_to_string()
+            .filter(|t| !t.is_empty());
         match text {
             Some(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -570,7 +584,12 @@ impl TerminalView {
         (mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift && !self.exited).then_some(mode)
     }
 
-    fn on_left_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_left_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus_handle.focus(window, cx);
         if let Some(mode) = self.wants_mouse(&event.modifiers) {
             let (column, row) = self.cell_at(event.position).0;
@@ -663,7 +682,12 @@ impl TerminalView {
         metrics
     }
 
-    fn rows(&self, theme: &Theme, scheme: Option<&'static Scheme>, focused: bool) -> Vec<Vec<Segment>> {
+    fn rows(
+        &self,
+        theme: &Theme,
+        scheme: Option<&'static Scheme>,
+        focused: bool,
+    ) -> Vec<Vec<Segment>> {
         let term = self.term.lock();
         let content = term.renderable_content();
         let palette = Palette::new(theme, content.colors, scheme);
@@ -677,7 +701,9 @@ impl TerminalView {
         let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && !self.exited;
         let cursor = content.cursor.point;
         let selection = content.selection;
-        let selected_bg = palette.resolve(Color::Named(NamedColor::Foreground)).opacity(0.3);
+        let selected_bg = palette
+            .resolve(Color::Named(NamedColor::Foreground))
+            .opacity(0.3);
         let offset = content.display_offset as i32;
 
         let mut rows: Vec<Vec<Segment>> = vec![Vec::new(); self.grid.lines];
@@ -730,7 +756,11 @@ impl TerminalView {
                 background = Some(selected_bg);
             }
 
-            if self.found.as_ref().is_some_and(|m| m.contains(&indexed.point)) {
+            if self
+                .found
+                .as_ref()
+                .is_some_and(|m| m.contains(&indexed.point))
+            {
                 background = Some(palette.resolve(Color::Named(NamedColor::Yellow)));
                 color = palette.background();
             }
@@ -926,10 +956,12 @@ impl Render for TerminalView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &gpui_kit::base::input::Paste, _, cx| {
-                this.paste_clipboard(cx);
-                cx.stop_propagation();
-            }))
+            .on_action(
+                cx.listener(|this, _: &gpui_kit::base::input::Paste, _, cx| {
+                    this.paste_clipboard(cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -997,7 +1029,14 @@ impl Render for TerminalView {
 
 /// A mouse event as the program asked to get it: SGR (`ESC [ <`) when it
 /// turned that on, the classic `ESC [ M` bytes otherwise.
-fn mouse_report(mode: TermMode, button: u8, column: usize, row: usize, pressed: bool, modifiers: &Modifiers) -> Vec<u8> {
+fn mouse_report(
+    mode: TermMode,
+    button: u8,
+    column: usize,
+    row: usize,
+    pressed: bool,
+    modifiers: &Modifiers,
+) -> Vec<u8> {
     let mut code = button;
     if modifiers.shift {
         code += 4;
@@ -1049,7 +1088,9 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, ClipboardItem, TestAppContext, VisualContext as _};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, ClipboardItem, TestAppContext, VisualContext as _,
+    };
 
     use super::{RemoteIo, TerminalView};
 
@@ -1063,7 +1104,13 @@ mod tests {
         fn close(&self) {}
     }
 
-    fn terminal(cx: &mut TestAppContext) -> (gpui_kit::Entity<TerminalView>, Rc<RefCell<Vec<u8>>>, AnyWindowHandle) {
+    fn terminal(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<TerminalView>,
+        Rc<RefCell<Vec<u8>>>,
+        AnyWindowHandle,
+    ) {
         cx.update(|app| {
             gpui_kit::init(app);
             crate::init(app);
@@ -1072,7 +1119,8 @@ mod tests {
         let io = RecordingIo(sent.clone());
         let terminal = cx.update(|app| TerminalView::remote(io, "test", app));
         let terminal_view = terminal.clone();
-        let (_root, window) = cx.add_window_view(|window, cx| gpui_kit::base::Root::new(terminal_view, window, cx));
+        let (_root, window) =
+            cx.add_window_view(|window, cx| gpui_kit::base::Root::new(terminal_view, window, cx));
         let handle = window.window_handle();
         window.update(|win, cx| {
             let focus = terminal.read(cx).focus_handle.clone();
@@ -1129,7 +1177,10 @@ mod tests {
             view.term.lock().selection = Some(selection);
         });
         cx.dispatch_action(window, gpui_kit::base::input::Copy);
-        let clipboard = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        let clipboard = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
         assert_eq!(clipboard, "hello");
     }
 
@@ -1140,6 +1191,10 @@ mod tests {
         assert_eq!(sent.borrow().as_slice(), &[0x03]);
         sent.borrow_mut().clear();
         press(cx, window, "cmd-c");
-        assert!(sent.borrow().is_empty(), "cmd-c without selection sent {:?}", sent.borrow());
+        assert!(
+            sent.borrow().is_empty(),
+            "cmd-c without selection sent {:?}",
+            sent.borrow()
+        );
     }
 }

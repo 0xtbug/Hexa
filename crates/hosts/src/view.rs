@@ -6,8 +6,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    scroll::ScrollableElement as _, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, scroll::ScrollableElement as _, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -41,7 +41,9 @@ impl ImportSource {
     /// The entry in the "new" menu.
     pub fn menu_label(self) -> &'static str {
         match self {
-            Self::SshConfig => hexa_i18n::t("Import from ~/.ssh/config", "Impor dari ~/.ssh/config"),
+            Self::SshConfig => {
+                hexa_i18n::t("Import from ~/.ssh/config", "Impor dari ~/.ssh/config")
+            }
             Self::Putty => hexa_i18n::t("Import from PuTTY sessions", "Impor dari sesi PuTTY"),
             Self::Csv => hexa_i18n::t("Import from a CSV file…", "Impor dari file CSV…"),
         }
@@ -69,7 +71,12 @@ enum SortBy {
 }
 
 impl SortBy {
-    const ALL: [SortBy; 4] = [SortBy::NameAsc, SortBy::NameDesc, SortBy::Newest, SortBy::Oldest];
+    const ALL: [SortBy; 4] = [
+        SortBy::NameAsc,
+        SortBy::NameDesc,
+        SortBy::Newest,
+        SortBy::Oldest,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -82,8 +89,14 @@ impl SortBy {
 }
 
 enum Editor {
-    Host { form: Entity<HostForm>, is_new: bool },
-    Group { form: Entity<GroupForm>, is_new: bool },
+    Host {
+        form: Entity<HostForm>,
+        is_new: bool,
+    },
+    Group {
+        form: Entity<GroupForm>,
+        is_new: bool,
+    },
 }
 
 pub struct HostsView {
@@ -120,8 +133,12 @@ impl HostsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Find a host or ssh user@hostname…", "Cari host atau ketik ssh user@alamat…")));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(hexa_i18n::t(
+                "Find a host or ssh user@hostname…",
+                "Cari host atau ketik ssh user@alamat…",
+            ))
+        });
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => cx.notify(),
@@ -205,7 +222,10 @@ impl HostsView {
         if saved {
             self.editor = None;
             self.reload(cx);
-            window.push_notification(Notification::success(hexa_i18n::t("Saved", "Tersimpan")), cx);
+            window.push_notification(
+                Notification::success(hexa_i18n::t("Saved", "Tersimpan")),
+                cx,
+            );
         }
         host_id
     }
@@ -236,7 +256,10 @@ impl HostsView {
 
     fn editing_host(&self, cx: &App) -> Option<Host> {
         match &self.editor {
-            Some(Editor::Host { form, is_new: false }) => Some(form.read(cx).host().clone()),
+            Some(Editor::Host {
+                form,
+                is_new: false,
+            }) => Some(form.read(cx).host().clone()),
             _ => None,
         }
     }
@@ -247,14 +270,18 @@ impl HostsView {
     }
 
     fn confirm_delete_host(&self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
-        let title: SharedString = hexa_i18n::tf!("Delete \"{}\"?", "Hapus \"{}\"?", host.label).into();
+        let title: SharedString =
+            hexa_i18n::tf!("Delete \"{}\"?", "Hapus \"{}\"?", host.label).into();
         let id = host.id;
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
                 .title(title.clone())
-                .description(hexa_i18n::t("The host is removed from the list. Its keychain identity stays.", "Host dihapus dari daftar. Identitas di Vault tidak ikut terhapus."))
+                .description(hexa_i18n::t(
+                    "The host is removed from the list. Its keychain identity stays.",
+                    "Host dihapus dari daftar. Identitas di Vault tidak ikut terhapus.",
+                ))
                 .confirm()
                 .cancel_text(hexa_i18n::t("Cancel", "Batal"))
                 .ok_text(hexa_i18n::t("Delete", "Hapus"))
@@ -273,14 +300,18 @@ impl HostsView {
     }
 
     fn confirm_delete_group(&self, group: &Group, window: &mut Window, cx: &mut Context<Self>) {
-        let title: SharedString = hexa_i18n::tf!("Delete group \"{}\"?", "Hapus grup \"{}\"?", group.name).into();
+        let title: SharedString =
+            hexa_i18n::tf!("Delete group \"{}\"?", "Hapus grup \"{}\"?", group.name).into();
         let id = group.id;
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
                 .title(title.clone())
-                .description(hexa_i18n::t("Its hosts and subgroups move to the top level.", "Host dan subgrup di dalamnya pindah ke tingkat teratas."))
+                .description(hexa_i18n::t(
+                    "Its hosts and subgroups move to the top level.",
+                    "Host dan subgrup di dalamnya pindah ke tingkat teratas.",
+                ))
                 .confirm()
                 .cancel_text(hexa_i18n::t("Cancel", "Batal"))
                 .ok_text(hexa_i18n::t("Delete", "Hapus"))
@@ -303,7 +334,11 @@ impl HostsView {
             Ok(text) => text,
             Err(_) => {
                 window.push_notification(
-                    Notification::warning(hexa_i18n::tf!("{} not found", "{} tidak ditemukan", path.display())),
+                    Notification::warning(hexa_i18n::tf!(
+                        "{} not found",
+                        "{} tidak ditemukan",
+                        path.display()
+                    )),
                     cx,
                 );
                 return;
@@ -324,7 +359,12 @@ impl HostsView {
 
     fn import_putty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match import::putty_sessions() {
-            Ok(entries) => self.save_imported(entries, hexa_i18n::t("PuTTY sessions", "sesi PuTTY"), window, cx),
+            Ok(entries) => self.save_imported(
+                entries,
+                hexa_i18n::t("PuTTY sessions", "sesi PuTTY"),
+                window,
+                cx,
+            ),
             Err(err) => window.push_notification(Notification::warning(err.to_string()), cx),
         }
     }
@@ -342,7 +382,10 @@ impl HostsView {
                 Ok(Err(err)) => {
                     _ = this.update_in(cx, |_, window, cx| {
                         window.push_notification(
-                            Notification::error(hexa_i18n::tf!("Could not open the file picker: {err}", "Pemilih file gagal dibuka: {err}")),
+                            Notification::error(hexa_i18n::tf!(
+                                "Could not open the file picker: {err}",
+                                "Pemilih file gagal dibuka: {err}"
+                            )),
                             cx,
                         )
                     });
@@ -354,7 +397,13 @@ impl HostsView {
                 return;
             };
             let parsed = std::fs::read_to_string(&path)
-                .map_err(|e| hexa_i18n::tf!("Could not read {}: {e}", "{} tidak bisa dibaca: {e}", path.display()))
+                .map_err(|e| {
+                    hexa_i18n::tf!(
+                        "Could not read {}: {e}",
+                        "{} tidak bisa dibaca: {e}",
+                        path.display()
+                    )
+                })
                 .and_then(|text| import::parse_csv(&text));
             _ = this.update_in(cx, |this, window, cx| match parsed {
                 Ok(entries) => {
@@ -389,7 +438,10 @@ impl HostsView {
                 continue;
             }
             let group_id = entry.group.as_ref().and_then(|name| {
-                if let Some(group) = groups.iter().find(|g| g.parent_id.is_none() && &g.name == name) {
+                if let Some(group) = groups
+                    .iter()
+                    .find(|g| g.parent_id.is_none() && &g.name == name)
+                {
                     return Some(group.id);
                 }
                 let mut group = Group {
@@ -418,8 +470,14 @@ impl HostsView {
         self.reload(cx);
         let message = match (added, skipped) {
             (0, 0) => hexa_i18n::tf!("No hosts in {source}", "Tidak ada host di {source}"),
-            (a, 0) => hexa_i18n::tf!("Imported {a} hosts from {source}", "{a} host diimpor dari {source}"),
-            (a, s) => hexa_i18n::tf!("Imported {a} hosts from {source}, {s} already existed", "{a} host diimpor dari {source}, {s} sudah ada"),
+            (a, 0) => hexa_i18n::tf!(
+                "Imported {a} hosts from {source}",
+                "{a} host diimpor dari {source}"
+            ),
+            (a, s) => hexa_i18n::tf!(
+                "Imported {a} hosts from {source}, {s} already existed",
+                "{a} host diimpor dari {source}, {s} sudah ada"
+            ),
         };
         window.push_notification(Notification::success(message), cx);
     }
@@ -459,7 +517,14 @@ impl HostsView {
         } else {
             hexa_theme::os::host_tile(&host.os, rems(2.25), cx).into_any_element()
         };
-        ui::card_with(("host", id as u64), group.clone(), tile, host.label.clone(), self.host_subtitle(host, cx), cx)
+        ui::card_with(
+            ("host", id as u64),
+            group.clone(),
+            tile,
+            host.label.clone(),
+            self.host_subtitle(host, cx),
+            cx,
+        )
         .when(selected, |this| this.border_color(theme.ring))
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             this.selected = Some(id);
@@ -476,17 +541,25 @@ impl HostsView {
         .context_menu(move |menu, _, _| {
             let edit = for_menu.clone();
             let delete = for_menu.clone();
-            menu.item(menu_item(&this, hexa_i18n::t("Connect", "Konek"), move |_, _, cx| cx.emit(HostsEvent::Connect(id))))
-                .item(menu_item(&this, hexa_i18n::t("Open SFTP", "Buka SFTP"), move |_, _, cx| {
-                    cx.emit(HostsEvent::OpenSftp(id))
-                }))
-                .separator()
-                .item(menu_item(&this, "Edit", move |this, window, cx| {
-                    this.edit_host(edit.clone(), window, cx)
-                }))
-                .item(menu_item(&this, hexa_i18n::t("Delete", "Hapus"), move |this, window, cx| {
-                    this.confirm_delete_host(&delete, window, cx)
-                }))
+            menu.item(menu_item(
+                &this,
+                hexa_i18n::t("Connect", "Konek"),
+                move |_, _, cx| cx.emit(HostsEvent::Connect(id)),
+            ))
+            .item(menu_item(
+                &this,
+                hexa_i18n::t("Open SFTP", "Buka SFTP"),
+                move |_, _, cx| cx.emit(HostsEvent::OpenSftp(id)),
+            ))
+            .separator()
+            .item(menu_item(&this, "Edit", move |this, window, cx| {
+                this.edit_host(edit.clone(), window, cx)
+            }))
+            .item(menu_item(
+                &this,
+                hexa_i18n::t("Delete", "Hapus"),
+                move |this, window, cx| this.confirm_delete_host(&delete, window, cx),
+            ))
         })
         .into_any_element()
     }
@@ -518,20 +591,28 @@ impl HostsView {
         .context_menu(move |menu, _, _| {
             let edit = for_menu.clone();
             let delete = for_menu.clone();
-            menu.item(menu_item(&this, hexa_i18n::t("New host in this group", "Host baru di grup ini"), move |this, window, cx| {
-                let host = Host {
-                    group_id: Some(id),
-                    ..Default::default()
-                };
-                this.edit_host(host, window, cx)
-            }))
+            menu.item(menu_item(
+                &this,
+                hexa_i18n::t("New host in this group", "Host baru di grup ini"),
+                move |this, window, cx| {
+                    let host = Host {
+                        group_id: Some(id),
+                        ..Default::default()
+                    };
+                    this.edit_host(host, window, cx)
+                },
+            ))
             .separator()
-            .item(menu_item(&this, hexa_i18n::t("Edit group", "Edit grup"), move |this, window, cx| {
-                this.edit_group(edit.clone(), window, cx)
-            }))
-            .item(menu_item(&this, hexa_i18n::t("Delete group", "Hapus grup"), move |this, window, cx| {
-                this.confirm_delete_group(&delete, window, cx)
-            }))
+            .item(menu_item(
+                &this,
+                hexa_i18n::t("Edit group", "Edit grup"),
+                move |this, window, cx| this.edit_group(edit.clone(), window, cx),
+            ))
+            .item(menu_item(
+                &this,
+                hexa_i18n::t("Delete group", "Hapus grup"),
+                move |this, window, cx| this.confirm_delete_group(&delete, window, cx),
+            ))
         })
         .into_any_element()
     }
@@ -611,7 +692,11 @@ impl HostsView {
 
     /// Every tag in use, for the tag filter.
     fn all_tags(&self) -> Vec<String> {
-        let mut tags: Vec<String> = self.hosts.iter().flat_map(|h| h.tags.iter().cloned()).collect();
+        let mut tags: Vec<String> = self
+            .hosts
+            .iter()
+            .flat_map(|h| h.tags.iter().cloned())
+            .collect();
         tags.sort_by_key(|t| t.to_lowercase());
         tags.dedup();
         tags
@@ -657,7 +742,11 @@ impl HostsView {
                     .items_center()
                     .rounded(theme.radius_lg)
                     .bg(theme.muted)
-                    .child(div().flex_1().child(Input::new(&self.search).appearance(false)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.search).appearance(false)),
+                    )
                     .child(
                         Button::new("quick-connect")
                             .small()
@@ -707,14 +796,19 @@ impl HostsView {
                                                 this.edit_group(group, window, cx)
                                             },
                                         ));
-                                        ImportSource::ALL.iter().fold(menu.separator(), |menu, source| {
-                                            let source = *source;
-                                            menu.item(menu_item(
-                                                &this,
-                                                source.menu_label(),
-                                                move |this, window, cx| this.import(source, window, cx),
-                                            ))
-                                        })
+                                        ImportSource::ALL.iter().fold(
+                                            menu.separator(),
+                                            |menu, source| {
+                                                let source = *source;
+                                                menu.item(menu_item(
+                                                    &this,
+                                                    source.menu_label(),
+                                                    move |this, window, cx| {
+                                                        this.import(source, window, cx)
+                                                    },
+                                                ))
+                                            },
+                                        )
                                     }),
                             ),
                     )
@@ -724,9 +818,9 @@ impl HostsView {
                             .ghost()
                             .icon(IconName::SquareTerminal)
                             .label("Terminal")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(HostsEvent::OpenLocalTerminal)
-                            })),
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(HostsEvent::OpenLocalTerminal)),
+                            ),
                     )
                     .child(
                         Button::new("serial")
@@ -751,14 +845,21 @@ impl HostsView {
                             .icon(IconName::Tags)
                             .when_some(current.clone(), |b, tag| b.label(tag).selected(true))
                             .tooltip(hexa_i18n::t("Filter by tag", "Saring menurut tag"))
-                            .accessibility_label(hexa_i18n::t("Filter by tag", "Saring menurut tag"))
+                            .accessibility_label(hexa_i18n::t(
+                                "Filter by tag",
+                                "Saring menurut tag",
+                            ))
                             .dropdown_menu(move |menu, _, _| {
                                 let menu = menu
                                     .item(
-                                        menu_item(&this, hexa_i18n::t("All hosts", "Semua host"), |this, _, cx| {
-                                            this.tag = None;
-                                            cx.notify();
-                                        })
+                                        menu_item(
+                                            &this,
+                                            hexa_i18n::t("All hosts", "Semua host"),
+                                            |this, _, cx| {
+                                                this.tag = None;
+                                                cx.notify();
+                                            },
+                                        )
                                         .checked(current.is_none()),
                                     )
                                     .separator();
@@ -839,11 +940,19 @@ impl HostsView {
         let is_host = matches!(editor, Editor::Host { .. });
         let (title, body): (&str, AnyView) = match editor {
             Editor::Host { form, is_new } => (
-                if *is_new { hexa_i18n::t("New host", "Host baru") } else { hexa_i18n::t("Edit host", "Edit host") },
+                if *is_new {
+                    hexa_i18n::t("New host", "Host baru")
+                } else {
+                    hexa_i18n::t("Edit host", "Edit host")
+                },
                 form.clone().into(),
             ),
             Editor::Group { form, is_new } => (
-                if *is_new { hexa_i18n::t("New group", "Grup baru") } else { hexa_i18n::t("Edit group", "Edit grup") },
+                if *is_new {
+                    hexa_i18n::t("New group", "Grup baru")
+                } else {
+                    hexa_i18n::t("Edit group", "Edit grup")
+                },
                 form.clone().into(),
             ),
         };
@@ -861,7 +970,12 @@ impl HostsView {
                         .h(rems(3.25))
                         .px_4()
                         .items_center()
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
                         .when(editing.is_some(), |this| {
                             let view = cx.entity().downgrade();
                             this.child(
@@ -871,18 +985,26 @@ impl HostsView {
                                     .icon(IconName::Ellipsis)
                                     .accessibility_label(hexa_i18n::t("More", "Lainnya"))
                                     .dropdown_menu(move |menu, _, _| {
-                                        menu.item(menu_item(&view, hexa_i18n::t("Connect", "Hubungkan"), |this, window, cx| {
-                                            this.save_and_connect(window, cx)
-                                        }))
-                                        .item(menu_item(&view, hexa_i18n::t("Duplicate", "Duplikat"), |this, window, cx| {
-                                            this.duplicate_editing(window, cx)
-                                        }))
+                                        menu.item(menu_item(
+                                            &view,
+                                            hexa_i18n::t("Connect", "Hubungkan"),
+                                            |this, window, cx| this.save_and_connect(window, cx),
+                                        ))
+                                        .item(menu_item(
+                                            &view,
+                                            hexa_i18n::t("Duplicate", "Duplikat"),
+                                            |this, window, cx| this.duplicate_editing(window, cx),
+                                        ))
                                         .separator()
-                                        .item(menu_item(&view, hexa_i18n::t("Remove", "Hapus"), |this, window, cx| {
-                                            if let Some(host) = this.editing_host(cx) {
-                                                this.confirm_delete_host(&host, window, cx);
-                                            }
-                                        }))
+                                        .item(menu_item(
+                                            &view,
+                                            hexa_i18n::t("Remove", "Hapus"),
+                                            |this, window, cx| {
+                                                if let Some(host) = this.editing_host(cx) {
+                                                    this.confirm_delete_host(&host, window, cx);
+                                                }
+                                            },
+                                        ))
                                     }),
                             )
                         })
@@ -916,7 +1038,9 @@ impl HostsView {
                                 .when(is_host, |b| b.outline())
                                 .when(!is_host, |b| b.primary())
                                 .label(hexa_i18n::t("Save", "Simpan"))
-                                .on_click(cx.listener(|this, _, window, cx| this.save_editor(window, cx))),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.save_editor(window, cx)),
+                                ),
                         )
                         .when(is_host, |this| {
                             this.child(
@@ -1019,15 +1143,25 @@ impl Render for HostsView {
         };
         let visible = self.visible_hosts(&query);
         let no_match = (searching || self.tag.is_some()) && visible.is_empty();
-        let hosts: Vec<AnyElement> = visible.into_iter().map(|h| self.render_host(h, cx)).collect();
+        let hosts: Vec<AnyElement> = visible
+            .into_iter()
+            .map(|h| self.render_host(h, cx))
+            .collect();
         let empty = self.hosts.is_empty() && self.groups.is_empty();
         let path: Option<SharedString> = self.group.map(|id| group_path(&self.groups, id).into());
         let no_match_text = if !searching {
             hexa_i18n::t("No hosts have this tag", "Tidak ada host dengan tag ini").to_string()
         } else if self.quick_connect(cx).is_some() {
-            hexa_i18n::t("Press Enter or Connect to connect to this address", "Tekan Enter atau Konek untuk menyambung ke alamat ini").to_string()
+            hexa_i18n::t(
+                "Press Enter or Connect to connect to this address",
+                "Tekan Enter atau Konek untuk menyambung ke alamat ini",
+            )
+            .to_string()
         } else {
-            hexa_i18n::tf!("No hosts match \"{query}\"", "Tidak ada host yang cocok dengan \"{query}\"")
+            hexa_i18n::tf!(
+                "No hosts match \"{query}\"",
+                "Tidak ada host yang cocok dengan \"{query}\""
+            )
         };
 
         let heading = |text: &'static str| {

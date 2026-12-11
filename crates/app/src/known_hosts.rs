@@ -24,7 +24,8 @@ impl KnownHostsView {
     }
 
     fn confirm_forget(&self, known: &KnownHost, window: &mut Window, cx: &mut Context<Self>) {
-        let title: SharedString = hexa_i18n::tf!("Forget the key for {}?", "Lupakan kunci {}?", known.host).into();
+        let title: SharedString =
+            hexa_i18n::tf!("Forget the key for {}?", "Lupakan kunci {}?", known.host).into();
         let (host, port) = (known.host.clone(), known.port);
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -32,7 +33,10 @@ impl KnownHostsView {
             let host = host.clone();
             alert
                 .title(title.clone())
-                .description(hexa_i18n::t("The next connection to this host will ask about its fingerprint again.", "Koneksi berikutnya ke host ini akan menanyakan fingerprint lagi."))
+                .description(hexa_i18n::t(
+                    "The next connection to this host will ask about its fingerprint again.",
+                    "Koneksi berikutnya ke host ini akan menanyakan fingerprint lagi.",
+                ))
                 .confirm()
                 .cancel_text(hexa_i18n::t("Cancel", "Batal"))
                 .ok_text(hexa_i18n::t("Forget", "Lupakan"))
@@ -97,7 +101,10 @@ impl Render for KnownHostsView {
             ui::empty_state(
                 IconName::FingerprintPattern,
                 hexa_i18n::t("No known hosts yet", "Belum ada host yang dikenali"),
-                hexa_i18n::t("Server keys are saved here once you trust a host on first connect.", "Kunci server tersimpan di sini setelah koneksi pertama ke host dipercayai."),
+                hexa_i18n::t(
+                    "Server keys are saved here once you trust a host on first connect.",
+                    "Kunci server tersimpan di sini setelah koneksi pertama ke host dipercayai.",
+                ),
                 cx,
             )
             .into_any_element()
@@ -156,8 +163,13 @@ impl HostKeyPrompt {
         };
         let changed = known.is_some();
         let fingerprint: SharedString = match &known {
-            Some(old) => hexa_i18n::tf!("Saved:   {} {}\nNow:     {} {}", "Tersimpan: {} {}\nSekarang:  {} {}",
-                old.key_type, old.fingerprint, key.key_type, key.fingerprint
+            Some(old) => hexa_i18n::tf!(
+                "Saved:   {} {}\nNow:     {} {}",
+                "Tersimpan: {} {}\nSekarang:  {} {}",
+                old.key_type,
+                old.fingerprint,
+                key.key_type,
+                key.fingerprint
             ),
             None => format!("{} {}", key.key_type, key.fingerprint),
         }
@@ -207,7 +219,10 @@ impl HostKeyPrompt {
             && let Err(err) = self.store.save_known_host(&self.record)
         {
             window.push_notification(
-                hexa_i18n::tf!("Host key not saved: {err}", "Kunci host tidak tersimpan: {err}"),
+                hexa_i18n::tf!(
+                    "Host key not saved: {err}",
+                    "Kunci host tidak tersimpan: {err}"
+                ),
                 cx,
             );
         }
@@ -288,12 +303,14 @@ pub fn verify_host_key(
             .on_close(move |_, window, cx| dismissed.answer(false, false, window, cx))
             .footer(
                 DialogFooter::new()
-                    .child(Button::new("reject").label(hexa_i18n::t("Close", "Tutup")).on_click(
-                        move |_, window, cx| {
-                            reject.answer(false, false, window, cx);
-                            window.close_dialog(cx);
-                        },
-                    ))
+                    .child(
+                        Button::new("reject")
+                            .label(hexa_i18n::t("Close", "Tutup"))
+                            .on_click(move |_, window, cx| {
+                                reject.answer(false, false, window, cx);
+                                window.close_dialog(cx);
+                            }),
+                    )
                     .child(
                         Button::new("trust")
                             .with_variant(if prompt.changed {

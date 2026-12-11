@@ -185,9 +185,7 @@ impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
             crate::runtime().spawn(async move {
-                let _ = handle
-                    .disconnect(Disconnect::ByApplication, "", "en")
-                    .await;
+                let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
             });
         }
     }
@@ -283,7 +281,10 @@ impl Connection {
             .handle()
             .tcpip_forward(address, port as u32)
             .await
-            .context(hexa_i18n::t("the server refused the remote forward", "server menolak remote forward"))?;
+            .context(hexa_i18n::t(
+                "the server refused the remote forward",
+                "server menolak remote forward",
+            ))?;
         let bound = if bound == 0 { port as u32 } else { bound };
         if let Ok(mut forwards) = self.inner.remote_forwards.lock() {
             forwards.insert(bound, tx);
@@ -320,7 +321,10 @@ async fn open_shared(
         None => None,
     };
     let target = format!("{}:{}", login.host, login.port);
-    status(hexa_i18n::tf!("Connecting to {target}…", "Menyambung ke {target}…"));
+    status(hexa_i18n::tf!(
+        "Connecting to {target}…",
+        "Menyambung ke {target}…"
+    ));
 
     let config = Arc::new(client::Config {
         // A dead link shows within about 45 seconds, so the tab can offer
@@ -346,31 +350,53 @@ async fn open_shared(
                 client::connect_stream(config, channel.into_stream(), handler).await
             }
             None => {
-                let stream = crate::net::dial(&login.host, login.port, login.proxy.as_ref()).await?;
+                let stream =
+                    crate::net::dial(&login.host, login.port, login.proxy.as_ref()).await?;
                 stream.set_nodelay(true)?;
                 client::connect_stream(config, stream, handler).await
             }
         }
     };
     let mut handle = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
-    .await
-    .map_err(|_| anyhow!(hexa_i18n::tf!("Timed out connecting to {target}", "Waktu habis saat menyambung ke {target}")))?
-    .map_err(|e| match e.downcast_ref::<russh::Error>() {
-        Some(russh::Error::UnknownKey) => {
-            anyhow!(hexa_i18n::tf!("The host key for {target} was not trusted; connection cancelled.", "Kunci host {target} tidak dipercaya, koneksi dibatalkan."))
-        }
-        _ => anyhow!(hexa_i18n::tf!("Could not connect to {target}: {e}", "Tidak bisa tersambung ke {target}: {e}")),
-    })?;
+        .await
+        .map_err(|_| {
+            anyhow!(hexa_i18n::tf!(
+                "Timed out connecting to {target}",
+                "Waktu habis saat menyambung ke {target}"
+            ))
+        })?
+        .map_err(|e| match e.downcast_ref::<russh::Error>() {
+            Some(russh::Error::UnknownKey) => {
+                anyhow!(hexa_i18n::tf!(
+                    "The host key for {target} was not trusted; connection cancelled.",
+                    "Kunci host {target} tidak dipercaya, koneksi dibatalkan."
+                ))
+            }
+            _ => anyhow!(hexa_i18n::tf!(
+                "Could not connect to {target}: {e}",
+                "Tidak bisa tersambung ke {target}: {e}"
+            )),
+        })?;
 
-    status(hexa_i18n::tf!("Logging in as {}…", "Login sebagai {}…", login.username));
+    status(hexa_i18n::tf!(
+        "Logging in as {}…",
+        "Login sebagai {}…",
+        login.username
+    ));
     let accepted = match &login.auth {
         Auth::Password(password) => handle
             .authenticate_password(login.username.clone(), password.as_str())
             .await
-            .context(hexa_i18n::t("password authentication", "autentikasi password"))?
+            .context(hexa_i18n::t(
+                "password authentication",
+                "autentikasi password",
+            ))?
             .success(),
         Auth::Key(text) => {
-            let key = decode_secret_key(text, None).context(hexa_i18n::t("reading the private key", "membaca private key"))?;
+            let key = decode_secret_key(text, None).context(hexa_i18n::t(
+                "reading the private key",
+                "membaca private key",
+            ))?;
             let hash = handle.best_supported_rsa_hash().await?.flatten();
             handle
                 .authenticate_publickey(
@@ -383,7 +409,12 @@ async fn open_shared(
         }
     };
     if !accepted {
-        return Err(LoginRejected(hexa_i18n::tf!("The server rejected {}@{target}. Check the username and identity.", "Server menolak login {}@{target}. Periksa username dan identitasnya.", login.username)).into());
+        return Err(LoginRejected(hexa_i18n::tf!(
+            "The server rejected {}@{target}. Check the username and identity.",
+            "Server menolak login {}@{target}. Periksa username dan identitasnya.",
+            login.username
+        ))
+        .into());
     }
 
     Ok(Connection {

@@ -59,10 +59,7 @@ struct TestServer {
 
 impl TestServer {
     fn prompt(&self) -> String {
-        format!(
-            "\x1b[32m{}@hexa-test\x1b[0m:\x1b[34m~\x1b[0m$ ",
-            self.user
-        )
+        format!("\x1b[32m{}@hexa-test\x1b[0m:\x1b[34m~\x1b[0m$ ", self.user)
     }
 }
 
@@ -133,11 +130,7 @@ impl server::Handler for TestServer {
                 reply.accept().await;
                 pipe(channel, stream);
             }
-            Err(_) => {
-                reply
-                    .reject(russh::ChannelOpenFailure::ConnectFailed)
-                    .await
-            }
+            Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
         }
         Ok(())
     }
@@ -376,11 +369,7 @@ impl russh_sftp::server::Handler for SftpFs {
         StatusCode::OpUnsupported
     }
 
-    async fn init(
-        &mut self,
-        _: u32,
-        _: HashMap<String, String>,
-    ) -> Result<Version, Self::Error> {
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, Self::Error> {
         Ok(Version::new())
     }
 
@@ -443,7 +432,10 @@ impl russh_sftp::server::Handler for SftpFs {
             }
         }
         let handle = self.add(OpenHandle::Dir(Some(files)));
-        Ok(Handle { id, handle: handle.into() })
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
@@ -472,7 +464,10 @@ impl russh_sftp::server::Handler for SftpFs {
             .open(self.local(&filename))
             .map_err(io_code)?;
         let handle = self.add(OpenHandle::File(file));
-        Ok(Handle { id, handle: handle.into() })
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
     }
 
     async fn read(

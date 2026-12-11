@@ -20,13 +20,14 @@ mod telnet;
 pub mod test_server;
 
 pub use connection::{
-    Auth, Connection, HostKey, Login, VerifyHostKey, WeakConnection, host_key_of, open, LoginRejected,
+    Auth, Connection, HostKey, Login, LoginRejected, VerifyHostKey, WeakConnection, host_key_of,
+    open,
 };
 pub use net::{Proxy, ProxyKind};
 pub use russh::Channel;
+pub use russh::client::Msg as ClientMsg;
 pub use serial::{BAUD_RATES, FlowControl, Parity, SerialParams, connect_serial, serial_ports};
 pub use telnet::{TelnetParams, connect_telnet};
-pub use russh::client::Msg as ClientMsg;
 
 #[derive(Clone)]
 pub struct ConnectParams {
@@ -140,7 +141,10 @@ pub fn connect(params: ConnectParams) -> (SessionHandle, mpsc::UnboundedReceiver
     let (cmd_tx, cmd_rx) = tmpsc::unbounded_channel();
     runtime().spawn(async move {
         let error = run_shell(params, event_tx.clone(), cmd_rx).await.err();
-        if error.as_ref().is_some_and(|e| e.downcast_ref::<LoginRejected>().is_some()) {
+        if error
+            .as_ref()
+            .is_some_and(|e| e.downcast_ref::<LoginRejected>().is_some())
+        {
             let _ = event_tx.unbounded_send(SessionEvent::LoginRejected);
         }
         let error = error.map(|e| format!("{e:#}"));
@@ -214,7 +218,10 @@ pub struct ConnectionLost;
 
 impl std::fmt::Display for ConnectionLost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(hexa_i18n::t("The connection was lost.", "Koneksi terputus."))
+        f.write_str(hexa_i18n::t(
+            "The connection was lost.",
+            "Koneksi terputus.",
+        ))
     }
 }
 

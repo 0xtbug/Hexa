@@ -8,7 +8,7 @@ mod keys;
 mod model;
 mod view;
 
-pub use keys::fingerprint;
 pub use hexa_store::IdentityKind;
+pub use keys::fingerprint;
 pub use model::{Identity, Secret, Vault, VaultEvent};
 pub use view::VaultView;

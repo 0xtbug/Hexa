@@ -35,7 +35,10 @@ fn remote(root: &Path) -> Remote {
             let _ = reply.send(true);
         });
         let connection = hexa_session::open(&login, trust, |_| {}).await.unwrap();
-        Remote::open(connection).await.map_err(|e| format!("{e:#}")).unwrap()
+        Remote::open(connection)
+            .await
+            .map_err(|e| format!("{e:#}"))
+            .unwrap()
     })
 }
 
@@ -82,7 +85,10 @@ fn lists_and_changes_remote_files() {
         remote.rename("/b.txt", "/logs/b.txt").await.unwrap();
         remote.remove("/logs", true).await.unwrap();
     });
-    assert!(!root.join("logs").exists(), "folder removed with its contents");
+    assert!(
+        !root.join("logs").exists(),
+        "folder removed with its contents"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

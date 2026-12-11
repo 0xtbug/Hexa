@@ -19,8 +19,16 @@ pub type AfterRestore = Rc<dyn Fn(&mut Window, &mut App)>;
 /// The shortest backup password accepted.
 const MIN_PASSWORD: usize = 8;
 
-fn password_input(placeholder: &'static str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
-    cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder))
+fn password_input(
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .masked(true)
+            .placeholder(placeholder)
+    })
 }
 
 fn home() -> PathBuf {
@@ -30,12 +38,19 @@ fn home() -> PathBuf {
 }
 
 fn note(text: &'static str, cx: &App) -> Div {
-    div().text_sm().text_color(cx.theme().muted_foreground).child(text)
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
 }
 
 /// Asks for a backup password, then where to save the file.
 pub fn ask_backup(vault: Entity<Vault>, window: &mut Window, cx: &mut App) {
-    let password = password_input(hexa_i18n::t("Backup password", "Password backup"), window, cx);
+    let password = password_input(
+        hexa_i18n::t("Backup password", "Password backup"),
+        window,
+        cx,
+    );
     let confirm = password_input(hexa_i18n::t("Type it again", "Ketik ulang"), window, cx);
     let first = password.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
@@ -71,9 +86,15 @@ pub fn ask_backup(vault: Entity<Vault>, window: &mut Window, cx: &mut App) {
                                 let typed = Zeroizing::new(password.read(cx).value().to_string());
                                 let again = Zeroizing::new(confirm.read(cx).value().to_string());
                                 let problem = if typed.chars().count() < MIN_PASSWORD {
-                                    Some(hexa_i18n::t("Use at least 8 characters", "Pakai minimal 8 karakter"))
+                                    Some(hexa_i18n::t(
+                                        "Use at least 8 characters",
+                                        "Pakai minimal 8 karakter",
+                                    ))
                                 } else if *typed != *again {
-                                    Some(hexa_i18n::t("The two passwords are not the same", "Kedua password tidak sama"))
+                                    Some(hexa_i18n::t(
+                                        "The two passwords are not the same",
+                                        "Kedua password tidak sama",
+                                    ))
                                 } else {
                                     None
                                 };
@@ -87,10 +108,17 @@ pub fn ask_backup(vault: Entity<Vault>, window: &mut Window, cx: &mut App) {
                     ),
             )
     });
-    window.defer(cx, move |window, cx| first.update(cx, |s, cx| s.focus(window, cx)));
+    window.defer(cx, move |window, cx| {
+        first.update(cx, |s, cx| s.focus(window, cx))
+    });
 }
 
-fn save_backup(vault: Entity<Vault>, password: Zeroizing<String>, window: &mut Window, cx: &mut App) {
+fn save_backup(
+    vault: Entity<Vault>,
+    password: Zeroizing<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let path = cx.prompt_for_new_path(&home(), Some("hexa-backup.hexa"));
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
@@ -148,7 +176,11 @@ fn confirm_restore(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let password = password_input(hexa_i18n::t("Backup password", "Password backup"), window, cx);
+    let password = password_input(
+        hexa_i18n::t("Backup password", "Password backup"),
+        window,
+        cx,
+    );
     let first = password.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let (password, vault, bytes, done) = (password.clone(), vault.clone(), bytes.clone(), done.clone());
@@ -197,5 +229,7 @@ fn confirm_restore(
                     ),
             )
     });
-    window.defer(cx, move |window, cx| first.update(cx, |s, cx| s.focus(window, cx)));
+    window.defer(cx, move |window, cx| {
+        first.update(cx, |s, cx| s.focus(window, cx))
+    });
 }

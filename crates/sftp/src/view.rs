@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use futures::channel::oneshot;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
@@ -17,14 +18,20 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::table::{
+    Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
+};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, WindowExt as _,
+    h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_session::Connection;
 
-use crate::fs::{Entry, Remote, list_local, local_drives, local_parent, remote_join, remote_parent};
+use crate::fs::{
+    Entry, Remote, list_local, local_drives, local_parent, remote_join, remote_parent,
+};
 use crate::transfer::{Direction, TransferInfo, TransferQueue, TransferState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,16 +155,20 @@ fn file_icon(entry: &Entry) -> IconName {
         .map(|(_, ext)| ext.to_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff" | "heic" => IconName::FileImage,
-        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" | "deb" | "rpm" | "jar" | "iso" => IconName::FileArchive,
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff"
+        | "heic" => IconName::FileImage,
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" | "deb" | "rpm"
+        | "jar" | "iso" => IconName::FileArchive,
         "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => IconName::FileMusic,
         "mp4" | "mkv" | "mov" | "avi" | "webm" => IconName::FilePlay,
         "csv" | "xls" | "xlsx" | "ods" => IconName::FileSpreadsheet,
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" | "exe" => IconName::FileTerminal,
         "pem" | "key" | "pub" | "crt" | "cer" | "p12" | "pfx" | "ppk" => IconName::FileKey,
-        "rs" | "py" | "js" | "ts" | "go" | "c" | "h" | "cpp" | "java" | "rb" | "php" | "html" | "css" | "json"
-        | "yaml" | "yml" | "toml" | "xml" | "lua" => IconName::FileCode,
-        "txt" | "md" | "log" | "pdf" | "doc" | "docx" | "rtf" | "conf" | "cfg" | "ini" | "env" => IconName::FileText,
+        "rs" | "py" | "js" | "ts" | "go" | "c" | "h" | "cpp" | "java" | "rb" | "php" | "html"
+        | "css" | "json" | "yaml" | "yml" | "toml" | "xml" | "lua" => IconName::FileCode,
+        "txt" | "md" | "log" | "pdf" | "doc" | "docx" | "rtf" | "conf" | "cfg" | "ini" | "env" => {
+            IconName::FileText
+        }
         _ => IconName::File,
     }
 }
@@ -211,7 +222,14 @@ impl FileTable {
         let needle = self.filter.trim().to_lowercase();
         let parent = self.has_parent && needle.is_empty();
         self.entries = parent
-            .then(|| Entry { name: PARENT.into(), is_dir: true, size: 0, modified: None, permissions: None, is_link: false })
+            .then(|| Entry {
+                name: PARENT.into(),
+                is_dir: true,
+                size: 0,
+                modified: None,
+                permissions: None,
+                is_link: false,
+            })
             .into_iter()
             .collect();
         let mut rows: Vec<Entry> = self
@@ -231,7 +249,11 @@ impl FileTable {
                 _ => std::cmp::Ordering::Equal,
             }
             .then_with(|| by_name(a, b));
-            let order = if sort == ColumnSort::Descending { order.reverse() } else { order };
+            let order = if sort == ColumnSort::Descending {
+                order.reverse()
+            } else {
+                order
+            };
             // Folders stay on top, as Termius keeps them.
             b.is_dir.cmp(&a.is_dir).then(order)
         });
@@ -241,7 +263,11 @@ impl FileTable {
     /// The rows an action works on: every row after Select All, else none.
     fn picked(&self) -> Vec<Entry> {
         if self.all_selected {
-            self.entries.iter().filter(|e| e.name != PARENT).cloned().collect()
+            self.entries
+                .iter()
+                .filter(|e| e.name != PARENT)
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         }
@@ -278,16 +304,32 @@ impl TableDelegate for FileTable {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         match col_ix {
-            Self::NAME => Column::new("name", hexa_i18n::t("Name", "Nama")).width(px(self.name_width)),
-            Self::MODIFIED => Column::new("modified", hexa_i18n::t("Date Modified", "Diubah")).width(px(Self::DATE_WIDTH)),
-            Self::SIZE => Column::new("size", hexa_i18n::t("Size", "Ukuran")).width(px(Self::SIZE_WIDTH)),
+            Self::NAME => {
+                Column::new("name", hexa_i18n::t("Name", "Nama")).width(px(self.name_width))
+            }
+            Self::MODIFIED => Column::new("modified", hexa_i18n::t("Date Modified", "Diubah"))
+                .width(px(Self::DATE_WIDTH)),
+            Self::SIZE => {
+                Column::new("size", hexa_i18n::t("Size", "Ukuran")).width(px(Self::SIZE_WIDTH))
+            }
             _ => Column::new("kind", hexa_i18n::t("Kind", "Jenis")).width(px(Self::KIND_WIDTH)),
         }
         // The arrow follows the sort; a refresh would otherwise reset it.
-        .map(|column| if self.sort.0 == col_ix { column.sort(self.sort.1) } else { column.sortable() })
+        .map(|column| {
+            if self.sort.0 == col_ix {
+                column.sort(self.sort.1)
+            } else {
+                column.sortable()
+            }
+        })
     }
 
-    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
         div()
             .w_full()
             .text_xs()
@@ -304,7 +346,11 @@ impl TableDelegate for FileTable {
         cx: &mut Context<TableState<Self>>,
     ) {
         // Back to plain: by name, A to Z.
-        self.sort = if sort == ColumnSort::Default { (Self::NAME, ColumnSort::Ascending) } else { (col_ix, sort) };
+        self.sort = if sort == ColumnSort::Default {
+            (Self::NAME, ColumnSort::Ascending)
+        } else {
+            (col_ix, sort)
+        };
         self.apply_filter();
         cx.notify();
     }
@@ -341,7 +387,10 @@ impl TableDelegate for FileTable {
                 panel.drag_from = Some(side);
                 cx.notify();
             });
-            cx.new(|_| DragPreview { name: dragged.name.clone().into(), icon })
+            cx.new(|_| DragPreview {
+                name: dragged.name.clone().into(),
+                icon,
+            })
         })
     }
 
@@ -362,7 +411,9 @@ impl TableDelegate for FileTable {
                 .min_w_0()
                 .items_center()
                 .child(if entry.is_dir {
-                    hexa_theme::os::folder(rems(1.375)).text_color(cx.theme().info).into_any_element()
+                    hexa_theme::os::folder(rems(1.375))
+                        .text_color(cx.theme().info)
+                        .into_any_element()
                 } else {
                     div()
                         .size(rems(1.375))
@@ -401,7 +452,11 @@ impl TableDelegate for FileTable {
             Self::SIZE => div()
                 .text_sm()
                 .text_color(muted)
-                .child(if entry.is_dir { "- -".to_string() } else { format_size(entry.size) })
+                .child(if entry.is_dir {
+                    "- -".to_string()
+                } else {
+                    format_size(entry.size)
+                })
                 .when(entry.name == PARENT, |this| this.invisible())
                 .into_any_element(),
             Self::MODIFIED => div()
@@ -440,12 +495,24 @@ impl TableDelegate for FileTable {
         if entry.name == PARENT {
             return menu;
         }
-        let targets = if self.all_selected { self.picked() } else { vec![entry] };
-        let ready = self.panel.upgrade().is_some_and(|p| p.read(cx).queue.is_some());
+        let targets = if self.all_selected {
+            self.picked()
+        } else {
+            vec![entry]
+        };
+        let ready = self
+            .panel
+            .upgrade()
+            .is_some_and(|p| p.read(cx).queue.is_some());
         actions_menu(
             menu,
             self.panel.clone(),
-            MenuState { side: self.side, targets, show_hidden: self.show_hidden, ready },
+            MenuState {
+                side: self.side,
+                targets,
+                show_hidden: self.show_hidden,
+                ready,
+            },
         )
     }
 }
@@ -477,40 +544,115 @@ enum MenuAction {
 
 /// Termius's Actions list, for the header button and a row's right-click.
 fn actions_menu(menu: PopupMenu, panel: WeakEntity<SftpPanel>, state: MenuState) -> PopupMenu {
-    let MenuState { side, targets, show_hidden, ready } = state;
+    let MenuState {
+        side,
+        targets,
+        show_hidden,
+        ready,
+    } = state;
     let one = targets.len() == 1;
     let one_file = one && !targets[0].is_dir;
     let item = |label: &'static str, icon: IconName, action: MenuAction| {
         let panel = panel.clone();
         let targets = targets.clone();
-        PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, window, cx| {
-            let panel = panel.clone();
-            let targets = targets.clone();
-            // Runs once the menu has closed, outside its handlers.
-            window.defer(cx, move |window, cx| {
-                _ = panel.update(cx, |panel, cx| panel.run_action(side, action, targets, window, cx));
-            });
-        })
+        PopupMenuItem::new(label)
+            .icon(Icon::new(icon))
+            .on_click(move |_, window, cx| {
+                let panel = panel.clone();
+                let targets = targets.clone();
+                // Runs once the menu has closed, outside its handlers.
+                window.defer(cx, move |window, cx| {
+                    _ = panel.update(cx, |panel, cx| {
+                        panel.run_action(side, action, targets, window, cx)
+                    });
+                });
+            })
     };
     let menu = menu
-        .item(item(hexa_i18n::t("Open", "Buka"), IconName::FolderOpen, MenuAction::Open).disabled(!one))
-        .item(item(hexa_i18n::t("Open with...", "Buka dengan..."), IconName::AppWindow, MenuAction::OpenWith).disabled(!one_file))
         .item(
-            item(hexa_i18n::t("Copy to target directory", "Salin ke folder tujuan"), IconName::CopyPlus, MenuAction::Copy)
-                .disabled(targets.is_empty() || !ready),
+            item(
+                hexa_i18n::t("Open", "Buka"),
+                IconName::FolderOpen,
+                MenuAction::Open,
+            )
+            .disabled(!one),
         )
-        .item(item(hexa_i18n::t("Rename", "Ganti nama"), IconName::Pencil, MenuAction::Rename).disabled(!one))
+        .item(
+            item(
+                hexa_i18n::t("Open with...", "Buka dengan..."),
+                IconName::AppWindow,
+                MenuAction::OpenWith,
+            )
+            .disabled(!one_file),
+        )
+        .item(
+            item(
+                hexa_i18n::t("Copy to target directory", "Salin ke folder tujuan"),
+                IconName::CopyPlus,
+                MenuAction::Copy,
+            )
+            .disabled(targets.is_empty() || !ready),
+        )
+        .item(
+            item(
+                hexa_i18n::t("Rename", "Ganti nama"),
+                IconName::Pencil,
+                MenuAction::Rename,
+            )
+            .disabled(!one),
+        )
         .when(side == Side::Remote, |menu| {
-            menu.item(item(hexa_i18n::t("Edit permissions", "Ubah izin"), IconName::Lock, MenuAction::Chmod).disabled(!one))
+            menu.item(
+                item(
+                    hexa_i18n::t("Edit permissions", "Ubah izin"),
+                    IconName::Lock,
+                    MenuAction::Chmod,
+                )
+                .disabled(!one),
+            )
         })
-        .item(item(hexa_i18n::t("Delete", "Hapus"), IconName::Trash, MenuAction::Delete).danger().disabled(targets.is_empty()))
+        .item(
+            item(
+                hexa_i18n::t("Delete", "Hapus"),
+                IconName::Trash,
+                MenuAction::Delete,
+            )
+            .danger()
+            .disabled(targets.is_empty()),
+        )
         .separator()
-        .item(item(hexa_i18n::t("Refresh", "Muat ulang"), IconName::RefreshCw, MenuAction::Refresh))
-        .item(item(hexa_i18n::t("New Folder", "Folder Baru"), IconName::FolderPlus, MenuAction::NewFolder))
-        .item(item(hexa_i18n::t("Show Hidden Files", "Tampilkan File Tersembunyi"), IconName::Eye, MenuAction::ToggleHidden).checked(show_hidden))
-        .item(item(hexa_i18n::t("Select All", "Pilih Semua"), IconName::ListChecks, MenuAction::SelectAll));
+        .item(item(
+            hexa_i18n::t("Refresh", "Muat ulang"),
+            IconName::RefreshCw,
+            MenuAction::Refresh,
+        ))
+        .item(item(
+            hexa_i18n::t("New Folder", "Folder Baru"),
+            IconName::FolderPlus,
+            MenuAction::NewFolder,
+        ))
+        .item(
+            item(
+                hexa_i18n::t("Show Hidden Files", "Tampilkan File Tersembunyi"),
+                IconName::Eye,
+                MenuAction::ToggleHidden,
+            )
+            .checked(show_hidden),
+        )
+        .item(item(
+            hexa_i18n::t("Select All", "Pilih Semua"),
+            IconName::ListChecks,
+            MenuAction::SelectAll,
+        ));
     if side == Side::Remote {
-        menu.separator().item(item(hexa_i18n::t("Close", "Tutup"), IconName::Close, MenuAction::Close).danger())
+        menu.separator().item(
+            item(
+                hexa_i18n::t("Close", "Tutup"),
+                IconName::Close,
+                MenuAction::Close,
+            )
+            .danger(),
+        )
     } else {
         menu
     }
@@ -535,7 +677,12 @@ impl Pane {
     fn selected(&self, cx: &App) -> Option<Entry> {
         let table = self.table.read(cx);
         let row = table.selected_row()?;
-        table.delegate().entries.get(row).filter(|e| e.name != PARENT).cloned()
+        table
+            .delegate()
+            .entries
+            .get(row)
+            .filter(|e| e.name != PARENT)
+            .cloned()
     }
 }
 
@@ -654,7 +801,9 @@ impl SftpPanel {
                     .col_movable(false)
                     .sortable(true)
                 });
-                let filter = cx.new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Filter", "Saring")));
+                let filter = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(hexa_i18n::t("Filter", "Saring"))
+                });
                 subscriptions.push(cx.subscribe_in(
                     &filter,
                     window,
@@ -674,14 +823,18 @@ impl SftpPanel {
                     window,
                     move |this, _, event: &TableEvent, window, cx| {
                         match event {
-                            TableEvent::DoubleClickedRow(row) => this.open_row(side, *row, window, cx),
+                            TableEvent::DoubleClickedRow(row) => {
+                                this.open_row(side, *row, window, cx)
+                            }
                             // A click ends Select All.
-                            TableEvent::SelectRow(_) => this.pane(side).table.update(cx, |t, cx| {
-                                if t.delegate().all_selected {
-                                    t.delegate_mut().all_selected = false;
-                                    cx.notify();
-                                }
-                            }),
+                            TableEvent::SelectRow(_) => {
+                                this.pane(side).table.update(cx, |t, cx| {
+                                    if t.delegate().all_selected {
+                                        t.delegate_mut().all_selected = false;
+                                        cx.notify();
+                                    }
+                                })
+                            }
                             _ => {}
                         }
                     },
@@ -695,19 +848,17 @@ impl SftpPanel {
                 subscriptions.push(cx.subscribe_in(
                     &path,
                     window,
-                    move |this, input, event: &InputEvent, window, cx| {
-                        match event {
-                            InputEvent::PressEnter { .. } => {
-                                let dir = input.read(cx).value().trim().to_string();
-                                this.pane_mut(side).editing = false;
-                                this.go(side, dir, window, cx);
-                            }
-                            InputEvent::Blur => {
-                                this.pane_mut(side).editing = false;
-                                cx.notify();
-                            }
-                            _ => {}
+                    move |this, input, event: &InputEvent, window, cx| match event {
+                        InputEvent::PressEnter { .. } => {
+                            let dir = input.read(cx).value().trim().to_string();
+                            this.pane_mut(side).editing = false;
+                            this.go(side, dir, window, cx);
                         }
+                        InputEvent::Blur => {
+                            this.pane_mut(side).editing = false;
+                            cx.notify();
+                        }
+                        _ => {}
                     },
                 ));
                 Pane {
@@ -725,7 +876,8 @@ impl SftpPanel {
             let local = pane(Side::Local, local_dir.display().to_string(), cx);
             let remote_pane = pane(Side::Remote, String::new(), cx);
 
-            let search = cx.new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Search", "Cari")));
+            let search = cx
+                .new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Search", "Cari")));
             subscriptions.push(cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()));
             let mut panel = Self {
                 hosts: Vec::new(),
@@ -756,7 +908,13 @@ impl SftpPanel {
     }
 
     /// Points the remote side at a new connection, keeping the local side.
-    pub fn connect(&mut self, label: String, connection: Connection, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn connect(
+        &mut self,
+        label: String,
+        connection: Connection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.label = format!("SFTP · {label}").into();
         self.host = Some(label.into());
         self.picking = false;
@@ -783,7 +941,9 @@ impl SftpPanel {
             Ok((remote, home))
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = opened.await.unwrap_or_else(|_| Err(anyhow::anyhow!(hexa_i18n::t("cancelled", "dibatalkan"))));
+            let result = opened
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!(hexa_i18n::t("cancelled", "dibatalkan"))));
             _ = this.update_in(cx, |this, window, cx| match result {
                 Ok((remote, home)) => {
                     this.queue = Some(TransferQueue::new(remote.clone()));
@@ -977,7 +1137,14 @@ impl SftpPanel {
     }
 
     fn open_row(&mut self, side: Side, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.pane(side).table.read(cx).delegate().entries.get(row).cloned()
+        let Some(entry) = self
+            .pane(side)
+            .table
+            .read(cx)
+            .delegate()
+            .entries
+            .get(row)
+            .cloned()
         else {
             return;
         };
@@ -1079,10 +1246,7 @@ impl SftpPanel {
                 Direction::Upload => "terunggah",
                 Direction::Download => "terunduh",
             };
-            window.push_notification(
-                Notification::success(format!("{} {verb}", only.name)),
-                cx,
-            );
+            window.push_notification(Notification::success(format!("{} {verb}", only.name)), cx);
         }
     }
 
@@ -1094,7 +1258,9 @@ impl SftpPanel {
     ) {
         let done = on_runtime(what);
         cx.spawn_in(window, async move |this, cx| {
-            let result = done.await.unwrap_or_else(|_| Err(anyhow::anyhow!("dibatalkan")));
+            let result = done
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("dibatalkan")));
             _ = this.update_in(cx, |this, window, cx| {
                 if let Err(e) = result {
                     window.push_notification(Notification::error(format!("{e:#}")), cx);
@@ -1110,8 +1276,17 @@ impl SftpPanel {
     fn menu_state(&self, side: Side, cx: &App) -> MenuState {
         let pane = self.pane(side);
         let table = pane.table.read(cx).delegate();
-        let targets = if table.all_selected { table.picked() } else { pane.selected(cx).into_iter().collect() };
-        MenuState { side, targets, show_hidden: table.show_hidden, ready: self.queue.is_some() }
+        let targets = if table.all_selected {
+            table.picked()
+        } else {
+            pane.selected(cx).into_iter().collect()
+        };
+        MenuState {
+            side,
+            targets,
+            show_hidden: table.show_hidden,
+            ready: self.queue.is_some(),
+        }
     }
 
     fn run_action(
@@ -1130,7 +1305,13 @@ impl SftpPanel {
                     let dir = self.child_path(side, &entry.name);
                     self.go(side, dir, window, cx);
                 } else {
-                    self.open_file(side, &entry, matches!(action, MenuAction::OpenWith), window, cx);
+                    self.open_file(
+                        side,
+                        &entry,
+                        matches!(action, MenuAction::OpenWith),
+                        window,
+                        cx,
+                    );
                 }
             }
             MenuAction::Copy => {
@@ -1168,7 +1349,14 @@ impl SftpPanel {
 
     /// Opens a file in its app; a remote one is downloaded to a temporary
     /// folder first. `choose` asks which app.
-    fn open_file(&mut self, side: Side, entry: &Entry, choose: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_file(
+        &mut self,
+        side: Side,
+        entry: &Entry,
+        choose: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let path = self.child_path(side, &entry.name);
         match side {
             Side::Local => open_path(&PathBuf::from(path), choose, cx),
@@ -1178,7 +1366,9 @@ impl SftpPanel {
                     window.push_notification(Notification::error(e.to_string()), cx);
                     return;
                 }
-                let Some(queue) = self.queue.as_mut() else { return };
+                let Some(queue) = self.queue.as_mut() else {
+                    return;
+                };
                 let id = queue.download(path, false, &dir);
                 self.open_after.push((id, dir.join(&entry.name), choose));
                 self.poll(window, cx);
@@ -1191,16 +1381,22 @@ impl SftpPanel {
         if self.open_after.is_empty() {
             return;
         }
-        let items = self.queue.as_ref().map(TransferQueue::items).unwrap_or_default();
+        let items = self
+            .queue
+            .as_ref()
+            .map(TransferQueue::items)
+            .unwrap_or_default();
         let mut ready = Vec::new();
-        self.open_after.retain(|(id, path, choose)| match items.iter().find(|i| i.id == *id) {
-            Some(item) if item.state == TransferState::Done => {
-                ready.push((path.clone(), *choose));
-                false
-            }
-            Some(item) => !item.state.is_finished(),
-            None => false,
-        });
+        self.open_after.retain(
+            |(id, path, choose)| match items.iter().find(|i| i.id == *id) {
+                Some(item) if item.state == TransferState::Done => {
+                    ready.push((path.clone(), *choose));
+                    false
+                }
+                Some(item) => !item.state.is_finished(),
+                None => false,
+            },
+        );
         for (path, choose) in ready {
             open_path(&path, choose, cx);
         }
@@ -1274,20 +1470,24 @@ impl SftpPanel {
         window.open_dialog(cx, move |dialog, _, _| {
             let submit = submit.clone();
             let _keep = subscription.clone();
-            dialog.title(title.clone()).close_button(false).child(Input::new(&input)).footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(hexa_i18n::t("Cancel", "Batal"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .primary()
-                            .label(ok)
-                            .on_click(move |_, window, cx| submit(window, cx)),
-                    ),
-            )
+            dialog
+                .title(title.clone())
+                .close_button(false)
+                .child(Input::new(&input))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(hexa_i18n::t("Cancel", "Batal"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("ok")
+                                .primary()
+                                .label(ok)
+                                .on_click(move |_, window, cx| submit(window, cx)),
+                        ),
+                )
         });
         window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
@@ -1303,14 +1503,19 @@ impl SftpPanel {
                     Side::Local => {
                         if let Err(e) = std::fs::create_dir(&path) {
                             window.push_notification(
-                                Notification::error(hexa_i18n::tf!("Folder not created: {e}", "Folder tidak dibuat: {e}")),
+                                Notification::error(hexa_i18n::tf!(
+                                    "Folder not created: {e}",
+                                    "Folder tidak dibuat: {e}"
+                                )),
                                 cx,
                             );
                         }
                         this.refresh(Side::Local, window, cx);
                     }
                     Side::Remote => {
-                        let Some(remote) = this.remote.clone() else { return };
+                        let Some(remote) = this.remote.clone() else {
+                            return;
+                        };
                         this.run_remote(async move { remote.mkdir(&path).await }, window, cx);
                     }
                 }
@@ -1320,7 +1525,13 @@ impl SftpPanel {
         );
     }
 
-    fn ask_rename(&mut self, side: Side, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_rename(
+        &mut self,
+        side: Side,
+        entry: Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let from = self.child_path(side, &entry.name);
         self.ask_text(
             hexa_i18n::tf!("Rename \"{}\"", "Ganti nama \"{}\"", entry.name).into(),
@@ -1333,14 +1544,19 @@ impl SftpPanel {
                     Side::Local => {
                         if let Err(e) = std::fs::rename(&from, &to) {
                             window.push_notification(
-                                Notification::error(hexa_i18n::tf!("Not renamed: {e}", "Tidak diganti nama: {e}")),
+                                Notification::error(hexa_i18n::tf!(
+                                    "Not renamed: {e}",
+                                    "Tidak diganti nama: {e}"
+                                )),
                                 cx,
                             );
                         }
                         this.refresh(Side::Local, window, cx);
                     }
                     Side::Remote => {
-                        let Some(remote) = this.remote.clone() else { return };
+                        let Some(remote) = this.remote.clone() else {
+                            return;
+                        };
                         this.run_remote(async move { remote.rename(&from, &to).await }, window, cx);
                     }
                 }
@@ -1350,10 +1566,18 @@ impl SftpPanel {
         );
     }
 
-    fn confirm_delete(&mut self, side: Side, entries: Vec<Entry>, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_delete(
+        &mut self,
+        side: Side,
+        entries: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(first) = entries.first() else { return };
-        let targets: Vec<(String, bool)> =
-            entries.iter().map(|e| (self.child_path(side, &e.name), e.is_dir)).collect();
+        let targets: Vec<(String, bool)> = entries
+            .iter()
+            .map(|e| (self.child_path(side, &e.name), e.is_dir))
+            .collect();
         let this = cx.entity().downgrade();
         let title: SharedString = if let [only] = entries.as_slice() {
             hexa_i18n::tf!("Delete \"{}\"?", "Hapus \"{}\"?", only.name).into()
@@ -1382,10 +1606,17 @@ impl SftpPanel {
                     _ = this.update(cx, |this, cx| match side {
                         Side::Local => {
                             for (path, is_dir) in &targets {
-                                let gone = if *is_dir { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+                                let gone = if *is_dir {
+                                    std::fs::remove_dir_all(path)
+                                } else {
+                                    std::fs::remove_file(path)
+                                };
                                 if let Err(e) = gone {
                                     window.push_notification(
-                                        Notification::error(hexa_i18n::tf!("{path} not deleted: {e}", "{path} tidak dihapus: {e}")),
+                                        Notification::error(hexa_i18n::tf!(
+                                            "{path} not deleted: {e}",
+                                            "{path} tidak dihapus: {e}"
+                                        )),
                                         cx,
                                     );
                                 }
@@ -1393,7 +1624,9 @@ impl SftpPanel {
                             this.refresh(Side::Local, window, cx);
                         }
                         Side::Remote => {
-                            let Some(remote) = this.remote.clone() else { return };
+                            let Some(remote) = this.remote.clone() else {
+                                return;
+                            };
                             this.run_remote(
                                 async move {
                                     for (path, is_dir) in targets {
@@ -1415,30 +1648,46 @@ impl SftpPanel {
         let path = self.child_path(Side::Remote, &entry.name);
         let mode = std::rc::Rc::new(std::cell::Cell::new(entry.permissions.unwrap_or(0o644)));
         let this = cx.entity().downgrade();
-        let title: SharedString = hexa_i18n::tf!("Permissions for \"{}\"", "Izin \"{}\"", entry.name).into();
+        let title: SharedString =
+            hexa_i18n::tf!("Permissions for \"{}\"", "Izin \"{}\"", entry.name).into();
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
-            let grid = [hexa_i18n::t("Owner", "Pemilik"), hexa_i18n::t("Group", "Grup"), hexa_i18n::t("Others", "Lainnya")]
-                .into_iter()
-                .enumerate()
-                .map(|(who, label)| {
-                    h_flex()
-                        .gap_4()
-                        .child(div().w_20().text_sm().text_color(muted).child(label))
-                        .children([hexa_i18n::t("Read", "Baca"), hexa_i18n::t("Write", "Tulis"), hexa_i18n::t("Execute", "Jalankan")].into_iter().enumerate().map(
-                            |(what, name)| {
-                                let bit = 1u32 << (8 - (who * 3 + what));
-                                let mode = mode.clone();
-                                Checkbox::new(("perm", who * 3 + what))
-                                    .label(name)
-                                    .checked(mode.get() & bit != 0)
-                                    .on_click(move |checked, _, _| {
-                                        let current = mode.get();
-                                        mode.set(if *checked { current | bit } else { current & !bit });
-                                    })
-                            },
-                        ))
-                });
+            let grid = [
+                hexa_i18n::t("Owner", "Pemilik"),
+                hexa_i18n::t("Group", "Grup"),
+                hexa_i18n::t("Others", "Lainnya"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(who, label)| {
+                h_flex()
+                    .gap_4()
+                    .child(div().w_20().text_sm().text_color(muted).child(label))
+                    .children(
+                        [
+                            hexa_i18n::t("Read", "Baca"),
+                            hexa_i18n::t("Write", "Tulis"),
+                            hexa_i18n::t("Execute", "Jalankan"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(what, name)| {
+                            let bit = 1u32 << (8 - (who * 3 + what));
+                            let mode = mode.clone();
+                            Checkbox::new(("perm", who * 3 + what))
+                                .label(name)
+                                .checked(mode.get() & bit != 0)
+                                .on_click(move |checked, _, _| {
+                                    let current = mode.get();
+                                    mode.set(if *checked {
+                                        current | bit
+                                    } else {
+                                        current & !bit
+                                    });
+                                })
+                        }),
+                    )
+            });
             let preview = format!("{} ({:03o})", format_mode(mode.get()), mode.get() & 0o777);
             let apply = {
                 let mode = mode.clone();
@@ -1449,7 +1698,9 @@ impl SftpPanel {
                     let path = path.clone();
                     let mode = mode.get();
                     _ = this.update(cx, |this, cx| {
-                        let Some(remote) = this.remote.clone() else { return };
+                        let Some(remote) = this.remote.clone() else {
+                            return;
+                        };
                         this.run_remote(async move { remote.chmod(&path, mode).await }, window, cx);
                     });
                 }
@@ -1458,16 +1709,13 @@ impl SftpPanel {
                 .title(title.clone())
                 .close_button(false)
                 .child(
-                    v_flex()
-                        .gap_3()
-                        .children(grid)
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .child(preview),
-                        ),
+                    v_flex().gap_3().children(grid).child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(preview),
+                    ),
                 )
                 .footer(
                     DialogFooter::new()
@@ -1476,7 +1724,12 @@ impl SftpPanel {
                                 .label(hexa_i18n::t("Cancel", "Batal"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(Button::new("ok").primary().label(hexa_i18n::t("Save", "Simpan")).on_click(apply)),
+                        .child(
+                            Button::new("ok")
+                                .primary()
+                                .label(hexa_i18n::t("Save", "Simpan"))
+                                .on_click(apply),
+                        ),
                 )
         });
     }
@@ -1513,48 +1766,60 @@ impl SftpPanel {
             .dropdown_menu({
                 let view = cx.entity().downgrade();
                 move |menu, _, cx| {
-                    let Some(panel) = view.upgrade() else { return menu };
+                    let Some(panel) = view.upgrade() else {
+                        return menu;
+                    };
                     let state = panel.read(cx).menu_state(side, cx);
                     actions_menu(menu, view.clone(), state)
                 }
             });
-        let header = h_flex()
-            .gap_2()
-            .px_3()
-            .pt_3()
-            .pb_2()
-            .items_center()
-            .child(if side == Side::Remote && !self.remote_os.is_empty() {
-                hexa_theme::os::host_tile(&self.remote_os, rems(1.75), cx)
-            } else {
-                div()
-                    .size(rems(1.75))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(theme.radius)
-                    .bg(theme.secondary_hover)
-                    .text_color(theme.info)
-                    .child(
-                        Icon::new(match side {
-                            Side::Local => IconName::Monitor,
-                            Side::Remote => IconName::Server,
-                        })
-                        .small(),
-                    )
-            })
-            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(
-                Button::new((id, 11usize))
-                    .ghost()
-                    .small()
-                    .icon(IconName::Search)
-                    .label(hexa_i18n::t("Filter", "Saring"))
-                    .selected(pane.filtering)
-                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_filter(side, window, cx))),
-            )
-            .child(actions);
+        let header =
+            h_flex()
+                .gap_2()
+                .px_3()
+                .pt_3()
+                .pb_2()
+                .items_center()
+                .child(if side == Side::Remote && !self.remote_os.is_empty() {
+                    hexa_theme::os::host_tile(&self.remote_os, rems(1.75), cx)
+                } else {
+                    div()
+                        .size(rems(1.75))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme.radius)
+                        .bg(theme.secondary_hover)
+                        .text_color(theme.info)
+                        .child(
+                            Icon::new(match side {
+                                Side::Local => IconName::Monitor,
+                                Side::Remote => IconName::Server,
+                            })
+                            .small(),
+                        )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(
+                    Button::new((id, 11usize))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Search)
+                        .label(hexa_i18n::t("Filter", "Saring"))
+                        .selected(pane.filtering)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_filter(side, window, cx)
+                        })),
+                )
+                .child(actions);
 
         let parts = crumbs(side, &pane.dir);
         let last = parts.len().saturating_sub(1);
@@ -1569,7 +1834,9 @@ impl SftpPanel {
                     .icon(IconName::ChevronLeft)
                     .tooltip(hexa_i18n::t("Back", "Kembali"))
                     .disabled(pane.back.is_empty())
-                    .on_click(cx.listener(move |this, _, window, cx| this.go_back(side, window, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.go_back(side, window, cx)),
+                    ),
             )
             .child(
                 Button::new((id, 13usize))
@@ -1577,10 +1844,16 @@ impl SftpPanel {
                     .icon(IconName::ChevronRight)
                     .tooltip(hexa_i18n::t("Forward", "Maju"))
                     .disabled(pane.forward.is_empty())
-                    .on_click(cx.listener(move |this, _, window, cx| this.go_forward(side, window, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.go_forward(side, window, cx)),
+                    ),
             )
             .child(if pane.editing {
-                div().flex_1().min_w_0().child(Input::new(&pane.path).small()).into_any_element()
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&pane.path).small())
+                    .into_any_element()
             } else {
                 h_flex()
                     .id((id, 14usize))
@@ -1601,7 +1874,11 @@ impl SftpPanel {
                             return Button::new((id, 15usize))
                                 .ghost()
                                 .small()
-                                .icon(Icon::empty().path(hexa_theme::os::FOLDER).text_color(theme.info))
+                                .icon(
+                                    Icon::empty()
+                                        .path(hexa_theme::os::FOLDER)
+                                        .text_color(theme.info),
+                                )
                                 .label(name)
                                 .dropdown_caret(true)
                                 .when(ix == last, |b| b.selected(true))
@@ -1613,9 +1890,11 @@ impl SftpPanel {
                                     );
                                     local_drives().into_iter().fold(menu, |menu, drive| {
                                         menu.item(
-                                            PopupMenuItem::new(drive.trim_end_matches('\\').to_string())
-                                                .icon(Icon::new(IconName::HardDrive))
-                                                .on_click(go_to(drive)),
+                                            PopupMenuItem::new(
+                                                drive.trim_end_matches('\\').to_string(),
+                                            )
+                                            .icon(Icon::new(IconName::HardDrive))
+                                            .on_click(go_to(drive)),
                                         )
                                     })
                                 })
@@ -1628,7 +1907,11 @@ impl SftpPanel {
                             .gap_1()
                             .items_center()
                             .when(ix > 0, |this| {
-                                this.child(Icon::new(IconName::ChevronRight).small().text_color(theme.foreground))
+                                this.child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .small()
+                                        .text_color(theme.foreground),
+                                )
                             })
                             .child(
                                 h_flex()
@@ -1641,8 +1924,15 @@ impl SftpPanel {
                                     .hover(|s| s.bg(theme.secondary_hover))
                                     .when(ix == last, |this| this.font_weight(FontWeight::SEMIBOLD))
                                     .on_click(go)
-                                    .child(hexa_theme::os::folder(rems(1.125)).text_color(theme.info))
-                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name)),
+                                    .child(
+                                        hexa_theme::os::folder(rems(1.125)).text_color(theme.info),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(name),
+                                    ),
                             )
                             .into_any_element()
                     }))
@@ -1655,7 +1945,13 @@ impl SftpPanel {
             .child(header)
             .child(path_row)
             .when(pane.filtering, |this| {
-                this.child(div().px_3().pb_2().child(Input::new(&pane.filter).small().prefix(Icon::new(IconName::Search).xsmall())))
+                this.child(
+                    div().px_3().pb_2().child(
+                        Input::new(&pane.filter)
+                            .small()
+                            .prefix(Icon::new(IconName::Search).xsmall()),
+                    ),
+                )
             });
 
         let dropping = cx.has_active_drag()
@@ -1669,8 +1965,20 @@ impl SftpPanel {
                 .absolute()
                 .size(rems(1.5))
                 .border_color(theme.primary)
-                .map(|d| if top { d.top_0().border_t_2() } else { d.bottom_0().border_b_2() })
-                .map(|d| if left { d.left_0().border_l_2() } else { d.right_0().border_r_2() })
+                .map(|d| {
+                    if top {
+                        d.top_0().border_t_2()
+                    } else {
+                        d.bottom_0().border_b_2()
+                    }
+                })
+                .map(|d| {
+                    if left {
+                        d.left_0().border_l_2()
+                    } else {
+                        d.right_0().border_r_2()
+                    }
+                })
         };
         let drop_hint = div().absolute().inset_0().p_3().child(
             v_flex()
@@ -1720,20 +2028,23 @@ impl SftpPanel {
                 )
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(DataTable::new(&pane.table).with_size(Size::Size(px(44.))).bordered(false)),
+                div().flex_1().min_h_0().child(
+                    DataTable::new(&pane.table)
+                        .with_size(Size::Size(px(44.)))
+                        .bordered(false),
+                ),
             )
             .when(dropping, |this| this.child(drop_hint))
-            .on_drop(cx.listener(move |this, dragged: &DraggedEntry, window, cx| {
-                this.drag_from = None;
-                if dragged.from != side {
-                    let dragged = dragged.clone();
-                    this.transfer(dragged.from, &dragged.name, dragged.is_dir, window, cx);
-                }
-                cx.notify();
-            }))
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedEntry, window, cx| {
+                    this.drag_from = None;
+                    if dragged.from != side {
+                        let dragged = dragged.clone();
+                        this.transfer(dragged.from, &dragged.name, dragged.is_dir, window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
             .when(side == Side::Remote, |this| {
                 this.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                     this.drag_from = None;
@@ -1750,7 +2061,13 @@ impl SftpPanel {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let group = self.picker_group.clone();
         let can_go_back = group.is_some() || (self.picking && self.host.is_some());
-        let row = |id: SharedString, icon: IconName, tile: Hsla, os: &str, name: String, detail: String, cx: &App| {
+        let row = |id: SharedString,
+                   icon: IconName,
+                   tile: Hsla,
+                   os: &str,
+                   name: String,
+                   detail: String,
+                   cx: &App| {
             h_flex()
                 .id(id)
                 .gap_3()
@@ -1776,8 +2093,19 @@ impl SftpPanel {
                 .child(
                     v_flex()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
-                        .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(detail)),
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(detail),
+                        ),
                 )
         };
         let mut groups: Vec<(String, usize)> = Vec::new();
@@ -1797,7 +2125,8 @@ impl SftpPanel {
             .iter()
             .filter(|h| {
                 if !query.is_empty() {
-                    h.label.to_lowercase().contains(&query) || h.detail.to_lowercase().contains(&query)
+                    h.label.to_lowercase().contains(&query)
+                        || h.detail.to_lowercase().contains(&query)
                 } else {
                     group.is_none() || h.group == group
                 }
@@ -1843,20 +2172,24 @@ impl SftpPanel {
                             })
                             .child(
                                 v_flex()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(hexa_i18n::t("Select Host", "Pilih Host")))
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(group.clone().unwrap_or_else(|| "Vaults".into())),
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(hexa_i18n::t("Select Host", "Pilih Host")),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            group.clone().unwrap_or_else(|| "Vaults".into()),
+                                        ),
                                     ),
                             ),
                     )
                     .child(
-                        div()
-                            .px_3()
-                            .pb_2()
-                            .child(Input::new(&self.search).small().prefix(Icon::new(IconName::Search).xsmall())),
+                        div().px_3().pb_2().child(
+                            Input::new(&self.search)
+                                .small()
+                                .prefix(Icon::new(IconName::Search).xsmall()),
+                        ),
                     ),
             )
             .child(
@@ -1868,22 +2201,29 @@ impl SftpPanel {
                     .pb_3()
                     .overflow_y_scroll()
                     .when(!groups.is_empty(), |this| {
-                        this.child(section(hexa_i18n::t("Groups", "Grup"))).children(groups.into_iter().map(|(name, count)| {
-                            let open = name.clone();
-                            row(
-                                SharedString::from(format!("picker-group-{name}")),
-                                IconName::LayoutGrid,
-                                theme.info,
-                                "",
-                                name,
-                                if count == 1 { "1 Host".into() } else { format!("{count} Hosts") },
-                                cx,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.picker_group = Some(open.clone());
-                                cx.notify();
+                        this.child(section(hexa_i18n::t("Groups", "Grup")))
+                            .children(groups.into_iter().map(|(name, count)| {
+                                let open = name.clone();
+                                row(
+                                    SharedString::from(format!("picker-group-{name}")),
+                                    IconName::LayoutGrid,
+                                    theme.info,
+                                    "",
+                                    name,
+                                    if count == 1 {
+                                        "1 Host".into()
+                                    } else {
+                                        format!("{count} Hosts")
+                                    },
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.picker_group = Some(open.clone());
+                                        cx.notify();
+                                    },
+                                ))
                             }))
-                        }))
                     })
                     .child(section(hexa_i18n::t("Hosts", "Host")))
                     .when(hosts.is_empty(), |this| {
@@ -1921,15 +2261,25 @@ impl SftpPanel {
         let rows = items.into_iter().map(|item| {
             let id = item.id;
             let (status, color) = match &item.state {
-                TransferState::Queued => (hexa_i18n::t("Waiting", "Menunggu").to_string(), theme.muted_foreground),
+                TransferState::Queued => (
+                    hexa_i18n::t("Waiting", "Menunggu").to_string(),
+                    theme.muted_foreground,
+                ),
                 TransferState::Running => (
                     format!("{} / {}", format_size(item.done), format_size(item.total)),
                     theme.muted_foreground,
                 ),
-                TransferState::Paused => (hexa_i18n::t("Paused", "Dijeda").to_string(), theme.warning),
+                TransferState::Paused => {
+                    (hexa_i18n::t("Paused", "Dijeda").to_string(), theme.warning)
+                }
                 TransferState::Done => (hexa_i18n::t("Done", "Selesai").to_string(), theme.success),
-                TransferState::Failed(e) => (hexa_i18n::tf!("Failed: {e}", "Gagal: {e}"), theme.danger),
-                TransferState::Cancelled => (hexa_i18n::t("Cancelled", "Dibatalkan").to_string(), theme.muted_foreground),
+                TransferState::Failed(e) => {
+                    (hexa_i18n::tf!("Failed: {e}", "Gagal: {e}"), theme.danger)
+                }
+                TransferState::Cancelled => (
+                    hexa_i18n::t("Cancelled", "Dibatalkan").to_string(),
+                    theme.muted_foreground,
+                ),
             };
             let can_pause = matches!(item.state, TransferState::Queued | TransferState::Running);
             let can_resume = matches!(
@@ -2123,7 +2473,12 @@ impl Render for SftpPanel {
                     .child(self.render_pane(Side::Local, cx))
                     .child(div().w_px().h_full().bg(theme.border))
                     .child(match (&self.connecting, &self.host) {
-                        (Some(page), _) => div().flex_1().min_w_0().h_full().child(page.clone()).into_any_element(),
+                        (Some(page), _) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(page.clone())
+                            .into_any_element(),
                         (None, Some(_)) if !self.picking => self.render_pane(Side::Remote, cx),
                         _ => self.render_picker(cx),
                     }),

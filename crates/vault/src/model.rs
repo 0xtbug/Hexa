@@ -62,7 +62,11 @@ const LEGACY_BACKUP_MAGIC: &[u8; 8] = b"LINTASB1";
 
 impl Vault {
     pub fn new(store: Rc<Store>, _cx: &mut Context<Self>) -> Self {
-        let mut vault = Self { store, key: None, problem: None };
+        let mut vault = Self {
+            store,
+            key: None,
+            problem: None,
+        };
         if let Err(err) = vault.open_on_device() {
             vault.problem = Some(err.to_string());
         }
@@ -75,9 +79,13 @@ impl Vault {
     fn open_on_device(&mut self) -> Result<()> {
         let meta = self.store.vault_meta()?;
         if let Some(sealed) = self.store.setting(DEVICE_KEY)? {
-            let bytes = crate::device::from_hex(&sealed).ok_or_else(|| anyhow!("the saved vault key is damaged"))?;
+            let bytes = crate::device::from_hex(&sealed)
+                .ok_or_else(|| anyhow!("the saved vault key is damaged"))?;
             let plain = crate::device::unprotect(&bytes)?;
-            let key: [u8; 32] = plain.as_slice().try_into().map_err(|_| anyhow!("the saved vault key is damaged"))?;
+            let key: [u8; 32] = plain
+                .as_slice()
+                .try_into()
+                .map_err(|_| anyhow!("the saved vault key is damaged"))?;
             let key = Zeroizing::new(key);
             if let Some(meta) = &meta {
                 match crypto::open(&key, &meta.check) {
@@ -92,7 +100,10 @@ impl Vault {
         if meta.is_none() {
             let key = crypto::random_key();
             let check = crypto::seal(&key, CHECK_PLAINTEXT)?;
-            self.store.set_vault_meta(&VaultMeta { salt: crypto::random_salt().to_vec(), check })?;
+            self.store.set_vault_meta(&VaultMeta {
+                salt: crypto::random_salt().to_vec(),
+                check,
+            })?;
             self.keep_on_device(&key)?;
             self.store.set_field_key(*key)?;
             self.key = Some(key);
@@ -102,7 +113,8 @@ impl Vault {
 
     fn keep_on_device(&self, key: &VaultKey) -> Result<()> {
         let sealed = crate::device::protect(key.as_ref())?;
-        self.store.set_setting(DEVICE_KEY, Some(&crate::device::to_hex(&sealed)))?;
+        self.store
+            .set_setting(DEVICE_KEY, Some(&crate::device::to_hex(&sealed)))?;
         Ok(())
     }
 
@@ -125,14 +137,19 @@ impl Vault {
     /// its key is then kept on this device and the password is never asked
     /// for again.
     pub fn unlock(&mut self, password: &str, cx: &mut Context<Self>) -> Result<()> {
-        let meta = self
-            .store
-            .vault_meta()?
-            .ok_or_else(|| anyhow!(hexa_i18n::t("The vault is not set up yet", "Vault belum disiapkan")))?;
+        let meta = self.store.vault_meta()?.ok_or_else(|| {
+            anyhow!(hexa_i18n::t(
+                "The vault is not set up yet",
+                "Vault belum disiapkan"
+            ))
+        })?;
         let key = crypto::derive_key(password, &meta.salt)?;
         match crypto::open(&key, &meta.check) {
             Ok(plain) if crypto::is_check(&plain) => {}
-            _ => bail!(hexa_i18n::t("Wrong master password", "Master password salah")),
+            _ => bail!(hexa_i18n::t(
+                "Wrong master password",
+                "Master password salah"
+            )),
         }
         self.keep_on_device(&key)?;
         self.store.set_field_key(*key)?;
@@ -172,14 +189,26 @@ impl Vault {
         let rest = file
             .strip_prefix(BACKUP_MAGIC.as_slice())
             .or_else(|| file.strip_prefix(LEGACY_BACKUP_MAGIC.as_slice()))
-            .ok_or_else(|| anyhow!(hexa_i18n::t("This is not a Hexa backup", "Ini bukan file backup Hexa")))?;
+            .ok_or_else(|| {
+                anyhow!(hexa_i18n::t(
+                    "This is not a Hexa backup",
+                    "Ini bukan file backup Hexa"
+                ))
+            })?;
         if rest.len() < crypto::SALT_LEN {
-            bail!(hexa_i18n::t("The backup file is damaged", "File backup rusak"));
+            bail!(hexa_i18n::t(
+                "The backup file is damaged",
+                "File backup rusak"
+            ));
         }
         let (salt, sealed) = rest.split_at(crypto::SALT_LEN);
         let sealing = crypto::derive_key(password, salt)?;
-        let payload = crypto::open(&sealing, sealed)
-            .map_err(|_| anyhow!(hexa_i18n::t("Wrong backup password", "Password backup salah")))?;
+        let payload = crypto::open(&sealing, sealed).map_err(|_| {
+            anyhow!(hexa_i18n::t(
+                "Wrong backup password",
+                "Password backup salah"
+            ))
+        })?;
         let (key, db) = match payload.split_first() {
             Some((1, rest)) if rest.len() >= 32 => {
                 let (key, db) = rest.split_at(32);
@@ -187,7 +216,10 @@ impl Vault {
                 (Some(Zeroizing::new(key)), db)
             }
             Some((0, db)) => (None, db),
-            _ => bail!(hexa_i18n::t("The backup file is damaged", "File backup rusak")),
+            _ => bail!(hexa_i18n::t(
+                "The backup file is damaged",
+                "File backup rusak"
+            )),
         };
         self.store.restore_from(db)?;
         self.store.set_setting(DEVICE_KEY, None)?;
@@ -211,7 +243,9 @@ impl Vault {
     }
 
     fn key(&self) -> Result<&VaultKey> {
-        self.key.as_ref().ok_or_else(|| anyhow!(hexa_i18n::t("The vault is not open", "Vault belum terbuka")))
+        self.key
+            .as_ref()
+            .ok_or_else(|| anyhow!(hexa_i18n::t("The vault is not open", "Vault belum terbuka")))
     }
 
     /// Readable without unlocking: names and public keys are not secret.
@@ -237,7 +271,10 @@ impl Vault {
     ) -> Result<i64> {
         let name = name.trim();
         if name.is_empty() {
-            bail!(hexa_i18n::t("Identity name is required", "Nama identitas wajib diisi"));
+            bail!(hexa_i18n::t(
+                "Identity name is required",
+                "Nama identitas wajib diisi"
+            ));
         }
         let sealed = crypto::seal(self.key()?, secret)?;
         let mut record = IdentityRecord {
@@ -337,11 +374,19 @@ impl Vault {
             .identities()?
             .into_iter()
             .find(|r| r.id == id)
-            .ok_or_else(|| anyhow!(hexa_i18n::t("Identity not found", "Identitas tidak ditemukan")))?;
+            .ok_or_else(|| {
+                anyhow!(hexa_i18n::t(
+                    "Identity not found",
+                    "Identitas tidak ditemukan"
+                ))
+            })?;
         let plain = crypto::open(self.key()?, &record.sealed)?;
-        let text = Zeroizing::new(
-            String::from_utf8(plain.to_vec()).map_err(|_| anyhow!(hexa_i18n::t("The identity data is damaged", "Isi identitas rusak")))?,
-        );
+        let text = Zeroizing::new(String::from_utf8(plain.to_vec()).map_err(|_| {
+            anyhow!(hexa_i18n::t(
+                "The identity data is damaged",
+                "Isi identitas rusak"
+            ))
+        })?);
         Ok(match record.kind {
             IdentityKind::Password => Secret::Password(text),
             IdentityKind::Key => Secret::Key(text),
@@ -378,7 +423,8 @@ mod tests {
         let first = cx.new(|cx| Vault::new(store.clone(), cx));
         let id = first.update(cx, |v, cx| {
             assert!(v.is_unlocked());
-            v.add_password("prod", Some("deploy".into()), "hunter2", cx).unwrap()
+            v.add_password("prod", Some("deploy".into()), "hunter2", cx)
+                .unwrap()
         });
         // Next start: the key kept on this device opens it again.
         let again = cx.new(|cx| Vault::new(store, cx));
@@ -399,7 +445,12 @@ mod tests {
         let salt = crypto::random_salt();
         let key = crypto::derive_key("correct horse battery", &salt).unwrap();
         let check = crypto::seal(&key, crypto::CHECK_PLAINTEXT).unwrap();
-        store.set_vault_meta(&hexa_store::VaultMeta { salt: salt.to_vec(), check }).unwrap();
+        store
+            .set_vault_meta(&hexa_store::VaultMeta {
+                salt: salt.to_vec(),
+                check,
+            })
+            .unwrap();
 
         let vault = cx.new(|cx| Vault::new(store.clone(), cx));
         vault.update(cx, |v, cx| {

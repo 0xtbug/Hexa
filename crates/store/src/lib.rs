@@ -16,7 +16,10 @@ pub use seal::LOCKED;
 /// The text columns sealed with the vault key: everything that names or
 /// locates a server.
 const SEALED_COLUMNS: &[(&str, &[&str])] = &[
-    ("hosts", &["label", "address", "username", "tags", "env", "proxy"]),
+    (
+        "hosts",
+        &["label", "address", "username", "tags", "env", "proxy"],
+    ),
     ("groups", &["name", "default_username"]),
     ("identities", &["name", "username"]),
     ("known_hosts", &["host"]),
@@ -25,7 +28,8 @@ const SEALED_COLUMNS: &[(&str, &[&str])] = &[
 ];
 
 /// Schema versions, applied in order. Each entry moves `user_version` up by one.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
     CREATE TABLE groups (
         id INTEGER PRIMARY KEY,
         parent_id INTEGER REFERENCES groups(id) ON DELETE SET NULL,
@@ -66,7 +70,8 @@ const MIGRATIONS: &[&str] = &[r#"
         salt BLOB NOT NULL,
         check_value BLOB NOT NULL
     );
-"#, r#"
+"#,
+    r#"
     CREATE TABLE forward_rules (
         id INTEGER PRIMARY KEY,
         host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
@@ -78,7 +83,8 @@ const MIGRATIONS: &[&str] = &[r#"
         autostart INTEGER NOT NULL DEFAULT 0,
         label TEXT NOT NULL DEFAULT ''
     );
-"#, r#"
+"#,
+    r#"
     CREATE TABLE snippets (
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL,
@@ -89,7 +95,8 @@ const MIGRATIONS: &[&str] = &[r#"
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     );
-"#, r#"
+"#,
+    r#"
     CREATE TABLE history (
         id INTEGER PRIMARY KEY,
         at INTEGER NOT NULL,
@@ -99,22 +106,28 @@ const MIGRATIONS: &[&str] = &[r#"
         target TEXT NOT NULL DEFAULT '',
         error TEXT
     );
-"#, r#"
+"#,
+    r#"
     ALTER TABLE hosts ADD COLUMN startup_snippet_id INTEGER REFERENCES snippets(id) ON DELETE SET NULL;
     ALTER TABLE hosts ADD COLUMN env TEXT NOT NULL DEFAULT '';
     ALTER TABLE hosts ADD COLUMN backspace TEXT NOT NULL DEFAULT '';
     ALTER TABLE hosts ADD COLUMN scheme TEXT NOT NULL DEFAULT '';
-"#, r#"
+"#,
+    r#"
     ALTER TABLE snippets ADD COLUMN package TEXT NOT NULL DEFAULT '';
-"#, r#"
+"#,
+    r#"
     ALTER TABLE hosts ADD COLUMN protocol TEXT NOT NULL DEFAULT '';
     ALTER TABLE hosts ADD COLUMN agent_forwarding INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE hosts ADD COLUMN proxy TEXT NOT NULL DEFAULT '';
-"#, r#"
+"#,
+    r#"
     ALTER TABLE hosts ADD COLUMN charset TEXT NOT NULL DEFAULT '';
-"#, r#"
+"#,
+    r#"
     ALTER TABLE hosts ADD COLUMN os TEXT NOT NULL DEFAULT '';
-"#];
+"#,
+];
 
 pub struct Store {
     conn: Connection,
@@ -176,7 +189,10 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         migrate(&conn)?;
-        Ok(Self { conn, key: std::cell::RefCell::new(None) })
+        Ok(Self {
+            conn,
+            key: std::cell::RefCell::new(None),
+        })
     }
 
     /// Gives the store the vault key and seals what is still plain.
@@ -267,7 +283,11 @@ impl Store {
             // Copied page by page over the live file; this connection sees
             // the new contents on its next query.
             backup
-                .backup(rusqlite::MAIN_DB, &target, None::<fn(rusqlite::backup::Progress)>)
+                .backup(
+                    rusqlite::MAIN_DB,
+                    &target,
+                    None::<fn(rusqlite::backup::Progress)>,
+                )
                 .context("restoring the database")?;
             drop(backup);
             migrate(&self.conn)
@@ -374,7 +394,8 @@ impl Store {
 
     /// Remembers the operating system found on a host.
     pub fn set_host_os(&self, id: i64, os: &str) -> Result<()> {
-        self.conn.execute("UPDATE hosts SET os = ?1 WHERE id = ?2", params![os, id])?;
+        self.conn
+            .execute("UPDATE hosts SET os = ?1 WHERE id = ?2", params![os, id])?;
         Ok(())
     }
 
@@ -575,7 +596,11 @@ impl Store {
     // Known hosts
 
     pub fn known_host(&self, host: &str, port: u16) -> Result<Option<KnownHost>> {
-        Ok(self.known_rows()?.into_iter().map(|(_, k)| k).find(|k| k.host == host && k.port == port))
+        Ok(self
+            .known_rows()?
+            .into_iter()
+            .map(|(_, k)| k)
+            .find(|k| k.host == host && k.port == port))
     }
 
     pub fn known_hosts(&self) -> Result<Vec<KnownHost>> {
@@ -586,9 +611,9 @@ impl Store {
 
     /// Every known host with its row id, the host opened.
     fn known_rows(&self) -> Result<Vec<(i64, KnownHost)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT rowid, host, port, key_type, fingerprint, first_seen FROM known_hosts")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT rowid, host, port, key_type, fingerprint, first_seen FROM known_hosts",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -624,7 +649,8 @@ impl Store {
     pub fn delete_known_host(&self, host: &str, port: u16) -> Result<()> {
         for (rowid, known) in self.known_rows()? {
             if known.host == host && known.port == port {
-                self.conn.execute("DELETE FROM known_hosts WHERE rowid = ?1", params![rowid])?;
+                self.conn
+                    .execute("DELETE FROM known_hosts WHERE rowid = ?1", params![rowid])?;
             }
         }
         Ok(())
@@ -711,9 +737,9 @@ impl Store {
     // Snippets
 
     pub fn snippets(&self) -> Result<Vec<Snippet>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, body, tags, package FROM snippets ORDER BY name COLLATE NOCASE")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, body, tags, package FROM snippets ORDER BY name COLLATE NOCASE",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(Snippet {
                 id: r.get(0)?,
@@ -742,7 +768,13 @@ impl Store {
         } else {
             self.conn.execute(
                 "UPDATE snippets SET name = ?1, body = ?2, tags = ?3, package = ?4 WHERE id = ?5",
-                params![snippet.name, snippet.body, tags, snippet.package, snippet.id],
+                params![
+                    snippet.name,
+                    snippet.body,
+                    tags,
+                    snippet.package,
+                    snippet.id
+                ],
             )?;
         }
         Ok(())
@@ -802,9 +834,9 @@ impl Store {
 
     /// Keys starting with `prefix`, with their values.
     pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+        )?;
         let rows = stmt.query_map(params![prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -872,7 +904,10 @@ fn split_env(text: &str) -> Vec<(String, String)> {
 }
 
 fn join_env(env: &[(String, String)]) -> String {
-    env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n")
+    env.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn split_tags(tags: &str) -> Vec<String> {
@@ -933,26 +968,61 @@ mod tests {
     #[test]
     fn host_details_are_sealed_once_the_key_is_given() {
         let store = Store::open_in_memory().unwrap();
-        let mut host = Host { label: "Oracle 24GB".into(), address: "10.1.2.3".into(), username: Some("root".into()), ..Host::default() };
+        let mut host = Host {
+            label: "Oracle 24GB".into(),
+            address: "10.1.2.3".into(),
+            username: Some("root".into()),
+            ..Host::default()
+        };
         store.save_host(&mut host).unwrap();
-        let known = KnownHost { host: "10.1.2.3".into(), port: 22, key_type: "ed25519".into(), fingerprint: "SHA256:x".into(), first_seen: 1 };
+        let known = KnownHost {
+            host: "10.1.2.3".into(),
+            port: 22,
+            key_type: "ed25519".into(),
+            fingerprint: "SHA256:x".into(),
+            first_seen: 1,
+        };
         store.save_known_host(&known).unwrap();
 
         store.set_field_key([5; 32]).unwrap();
         let raw: (String, String, String) = store
             .conn
-            .query_row("SELECT label, address, username FROM hosts", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_row("SELECT label, address, username FROM hosts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .unwrap();
         for column in [&raw.0, &raw.1, &raw.2] {
             assert!(column.starts_with("enc1:"), "{column}");
         }
-        let raw_known: String = store.conn.query_row("SELECT host FROM known_hosts", [], |r| r.get(0)).unwrap();
+        let raw_known: String = store
+            .conn
+            .query_row("SELECT host FROM known_hosts", [], |r| r.get(0))
+            .unwrap();
         assert!(!raw_known.contains("10.1.2.3"));
 
         let read = store.host(host.id).unwrap().unwrap();
-        assert_eq!((read.label.as_str(), read.address.as_str(), read.username.as_deref()), ("Oracle 24GB", "10.1.2.3", Some("root")));
-        assert_eq!(store.known_host("10.1.2.3", 22).unwrap().unwrap().fingerprint, "SHA256:x");
-        store.save_known_host(&KnownHost { fingerprint: "SHA256:y".into(), ..known }).unwrap();
+        assert_eq!(
+            (
+                read.label.as_str(),
+                read.address.as_str(),
+                read.username.as_deref()
+            ),
+            ("Oracle 24GB", "10.1.2.3", Some("root"))
+        );
+        assert_eq!(
+            store
+                .known_host("10.1.2.3", 22)
+                .unwrap()
+                .unwrap()
+                .fingerprint,
+            "SHA256:x"
+        );
+        store
+            .save_known_host(&KnownHost {
+                fingerprint: "SHA256:y".into(),
+                ..known
+            })
+            .unwrap();
         assert_eq!(store.known_hosts().unwrap().len(), 1);
         store.delete_known_host("10.1.2.3", 22).unwrap();
         assert!(store.known_hosts().unwrap().is_empty());
@@ -991,10 +1061,22 @@ mod tests {
     fn history_is_newest_first_and_clears() {
         let store = Store::open_in_memory().unwrap();
         store
-            .add_history(&HistoryEntry::now("ssh", Some(3), "prod", "root@prod", None))
+            .add_history(&HistoryEntry::now(
+                "ssh",
+                Some(3),
+                "prod",
+                "root@prod",
+                None,
+            ))
             .unwrap();
         store
-            .add_history(&HistoryEntry::now("ssh", Some(0), "x", "a@x", Some("refused".into())))
+            .add_history(&HistoryEntry::now(
+                "ssh",
+                Some(0),
+                "x",
+                "a@x",
+                Some("refused".into()),
+            ))
             .unwrap();
         let rows = store.history().unwrap();
         assert_eq!(rows.len(), 2);
@@ -1114,7 +1196,10 @@ mod tests {
         assert_eq!(store.forward_rules().unwrap(), vec![rule.clone()]);
 
         store.delete_host(h.id).unwrap();
-        assert!(store.forward_rules().unwrap().is_empty(), "rules go with the host");
+        assert!(
+            store.forward_rules().unwrap().is_empty(),
+            "rules go with the host"
+        );
     }
 
     #[test]
@@ -1144,12 +1229,19 @@ mod tests {
         store.seed_default_snippets().unwrap();
         assert!(store.snippets().unwrap().is_empty());
 
-        store.set_setting("keys.hexa::OpenSftp", Some("ctrl-alt-s")).unwrap();
-        store.set_setting("keys.hexa::OpenSftp", Some("ctrl-shift-f")).unwrap();
+        store
+            .set_setting("keys.hexa::OpenSftp", Some("ctrl-alt-s"))
+            .unwrap();
+        store
+            .set_setting("keys.hexa::OpenSftp", Some("ctrl-shift-f"))
+            .unwrap();
         store.set_setting("theme", Some("light")).unwrap();
         assert_eq!(
             store.settings_with_prefix("keys.").unwrap(),
-            vec![("keys.hexa::OpenSftp".to_string(), "ctrl-shift-f".to_string())]
+            vec![(
+                "keys.hexa::OpenSftp".to_string(),
+                "ctrl-shift-f".to_string()
+            )]
         );
         store.set_setting("theme", None).unwrap();
         assert_eq!(store.setting("theme").unwrap(), None);

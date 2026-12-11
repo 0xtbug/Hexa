@@ -124,7 +124,10 @@ impl Forwarder {
                         .collect();
                     for id in &dead {
                         this.running.remove(id);
-                        this.stopped.insert(*id, hexa_i18n::t("SSH connection lost", "Koneksi SSH terputus").into());
+                        this.stopped.insert(
+                            *id,
+                            hexa_i18n::t("SSH connection lost", "Koneksi SSH terputus").into(),
+                        );
                     }
                     if !dead.is_empty() {
                         cx.emit(());
@@ -186,7 +189,13 @@ impl ForwardingView {
     fn edit(&mut self, rule: ForwardRule, window: &mut Window, cx: &mut Context<Self>) {
         let hosts = self.store.hosts().unwrap_or_default();
         if hosts.is_empty() {
-            window.push_notification(hexa_i18n::t("Add a host on the Hosts page first", "Tambahkan host dulu di halaman Hosts"), cx);
+            window.push_notification(
+                hexa_i18n::t(
+                    "Add a host on the Hosts page first",
+                    "Tambahkan host dulu di halaman Hosts",
+                ),
+                cx,
+            );
             return;
         }
         let store = self.store.clone();
@@ -239,7 +248,9 @@ impl ForwardingView {
                                         .flex_1()
                                         .outline()
                                         .label(hexa_i18n::t("Back", "Kembali"))
-                                        .on_click(move |_, _, cx| back.update(cx, |f, cx| f.back(cx))),
+                                        .on_click(move |_, _, cx| {
+                                            back.update(cx, |f, cx| f.back(cx))
+                                        }),
                                 )
                             })
                             .child(
@@ -257,7 +268,9 @@ impl ForwardingView {
                             .ghost()
                             .w_full()
                             .label(hexa_i18n::t("Skip wizard", "Lewati wizard"))
-                            .on_click(move |_, _, cx| skip.update(cx, |f, cx| f.set_step(None, cx))),
+                            .on_click(move |_, _, cx| {
+                                skip.update(cx, |f, cx| f.set_step(None, cx))
+                            }),
                     )
                     .into_any_element()
             }
@@ -282,7 +295,12 @@ impl ForwardingView {
                         .h(rems(3.25))
                         .px_4()
                         .items_center()
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
                         .child(
                             Button::new("close-forward-panel")
                                 .ghost()
@@ -313,13 +331,17 @@ impl ForwardingView {
 
     fn confirm_delete(&mut self, rule: &ForwardRule, window: &mut Window, cx: &mut Context<Self>) {
         let id = rule.id;
-        let title: SharedString = hexa_i18n::tf!("Delete forwarding {}?", "Hapus aturan {}?", describe(rule)).into();
+        let title: SharedString =
+            hexa_i18n::tf!("Delete forwarding {}?", "Hapus aturan {}?", describe(rule)).into();
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
                 .title(title.clone())
-                .description(hexa_i18n::t("It is stopped first if it is running.", "Forward ini dihentikan kalau sedang aktif."))
+                .description(hexa_i18n::t(
+                    "It is stopped first if it is running.",
+                    "Forward ini dihentikan kalau sedang aktif.",
+                ))
                 .confirm()
                 .cancel_text(hexa_i18n::t("Cancel", "Batal"))
                 .ok_text(hexa_i18n::t("Delete", "Hapus"))
@@ -342,7 +364,12 @@ impl ForwardingView {
         cx.notify();
     }
 
-    fn render_rule(&self, rule: ForwardRule, host: Option<&Host>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rule(
+        &self,
+        rule: ForwardRule,
+        host: Option<&Host>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = rule.id;
         let forwarder = self.forwarder.read(cx);
@@ -352,18 +379,48 @@ impl ForwardingView {
 
         // Words and an icon, not only color (PRD 8).
         let (state_text, state_icon, state_color) = match (&status, &stopped) {
-            (Some(ForwardStatus { state: ForwardState::Failed(e), .. }), _) => {
-                (hexa_i18n::tf!("Failed: {e}", "Gagal: {e}"), IconName::CircleX, theme.danger)
-            }
-            (Some(ForwardStatus { state: ForwardState::Listening(addr), .. }), _) => {
-                (hexa_i18n::tf!("Listening on {addr}", "Aktif di {addr}"), IconName::CircleCheck, theme.success)
-            }
-            (Some(_), _) => (hexa_i18n::t("Connecting…", "Menyambung…").into(), IconName::Loader, theme.warning),
-            (None, Some(reason)) => (hexa_i18n::tf!("Stopped: {reason}", "Berhenti: {reason}"), IconName::TriangleAlert, theme.warning),
-            (None, None) => (hexa_i18n::t("Off", "Mati").into(), IconName::CircleDashed, theme.muted_foreground),
+            (
+                Some(ForwardStatus {
+                    state: ForwardState::Failed(e),
+                    ..
+                }),
+                _,
+            ) => (
+                hexa_i18n::tf!("Failed: {e}", "Gagal: {e}"),
+                IconName::CircleX,
+                theme.danger,
+            ),
+            (
+                Some(ForwardStatus {
+                    state: ForwardState::Listening(addr),
+                    ..
+                }),
+                _,
+            ) => (
+                hexa_i18n::tf!("Listening on {addr}", "Aktif di {addr}"),
+                IconName::CircleCheck,
+                theme.success,
+            ),
+            (Some(_), _) => (
+                hexa_i18n::t("Connecting…", "Menyambung…").into(),
+                IconName::Loader,
+                theme.warning,
+            ),
+            (None, Some(reason)) => (
+                hexa_i18n::tf!("Stopped: {reason}", "Berhenti: {reason}"),
+                IconName::TriangleAlert,
+                theme.warning,
+            ),
+            (None, None) => (
+                hexa_i18n::t("Off", "Mati").into(),
+                IconName::CircleDashed,
+                theme.muted_foreground,
+            ),
         };
         let counters = status.as_ref().filter(|s| s.total > 0).map(|s| {
-            hexa_i18n::tf!("{} active · {} total · ↑ {} · ↓ {}", "{} koneksi aktif · {} total · ↑ {} · ↓ {}",
+            hexa_i18n::tf!(
+                "{} active · {} total · ↑ {} · ↓ {}",
+                "{} koneksi aktif · {} total · ↑ {} · ↓ {}",
                 s.active,
                 s.total,
                 format_bytes(s.bytes_out),
@@ -375,7 +432,9 @@ impl ForwardingView {
             ForwardKind::Remote => "Remote",
             ForwardKind::Dynamic => "SOCKS",
         };
-        let host_label = host.map(|h| h.label.clone()).unwrap_or_else(|| hexa_i18n::t("deleted host", "host terhapus").into());
+        let host_label = host
+            .map(|h| h.label.clone())
+            .unwrap_or_else(|| hexa_i18n::t("deleted host", "host terhapus").into());
         let title = if rule.label.is_empty() {
             describe(&rule)
         } else {
@@ -397,7 +456,11 @@ impl ForwardingView {
                 Switch::new(("run", id as u64))
                     .checked(running)
                     .accessibility_label(hexa_i18n::tf!("Run {title}", "Jalankan {title}"))
-                    .tooltip(if running { hexa_i18n::t("Stop", "Hentikan") } else { hexa_i18n::t("Run", "Jalankan") })
+                    .tooltip(if running {
+                        hexa_i18n::t("Stop", "Hentikan")
+                    } else {
+                        hexa_i18n::t("Run", "Jalankan")
+                    })
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
                         if *on {
                             cx.emit(ForwardingEvent::Start(id));
@@ -422,10 +485,9 @@ impl ForwardingView {
                                     .child(title.clone()),
                             )
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(hexa_i18n::tf!("via {host_label}", "lewat {host_label}")),
+                                div().text_xs().text_color(theme.muted_foreground).child(
+                                    hexa_i18n::tf!("via {host_label}", "lewat {host_label}"),
+                                ),
                             ),
                     )
                     .when(!rule.label.is_empty(), |this| {
@@ -458,7 +520,10 @@ impl ForwardingView {
                 Checkbox::new(("auto", id as u64))
                     .label(hexa_i18n::t("Auto", "Otomatis"))
                     .checked(rule.autostart)
-                    .tooltip(hexa_i18n::t("Start when a session to this host connects", "Jalankan saat sesi ke host ini tersambung"))
+                    .tooltip(hexa_i18n::t(
+                        "Start when a session to this host connects",
+                        "Jalankan saat sesi ke host ini tersambung",
+                    ))
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
                         this.set_autostart(&for_auto, *on, cx)
                     })),
@@ -663,9 +728,9 @@ impl ForwardForm {
     fn check(&self, step: Step, cx: &App) -> Option<&'static str> {
         match step {
             Step::Kind => None,
-            Step::Listen => Self::port(Self::value(&self.bind_port, cx)).is_none().then(|| {
-                hexa_i18n::t("Port number must be 1–65535", "Nomor port harus 1–65535")
-            }),
+            Step::Listen => Self::port(Self::value(&self.bind_port, cx))
+                .is_none()
+                .then(|| hexa_i18n::t("Port number must be 1–65535", "Nomor port harus 1–65535")),
             Step::Host => self
                 .host
                 .read(cx)
@@ -674,9 +739,15 @@ impl ForwardForm {
                 .then(|| hexa_i18n::t("Select host", "Pilih host")),
             Step::Destination => {
                 if Self::value(&self.target_host, cx).is_empty() {
-                    Some(hexa_i18n::t("Destination address is required", "Alamat tujuan wajib diisi"))
+                    Some(hexa_i18n::t(
+                        "Destination address is required",
+                        "Alamat tujuan wajib diisi",
+                    ))
                 } else if Self::port(Self::value(&self.target_port, cx)).is_none() {
-                    Some(hexa_i18n::t("Destination port must be 1–65535", "Port tujuan harus angka 1–65535"))
+                    Some(hexa_i18n::t(
+                        "Destination port must be 1–65535",
+                        "Port tujuan harus angka 1–65535",
+                    ))
                 } else {
                     None
                 }
@@ -757,7 +828,8 @@ impl ForwardForm {
             rule.target_port = Self::port(Self::value(&self.target_port, cx)).unwrap_or_default();
         }
         if let Err(err) = self.store.save_forward_rule(&mut rule) {
-            self.error = Some(hexa_i18n::tf!("Could not save: {err}", "Gagal menyimpan: {err}").into());
+            self.error =
+                Some(hexa_i18n::tf!("Could not save: {err}", "Gagal menyimpan: {err}").into());
             cx.notify();
             return None;
         }
@@ -800,16 +872,19 @@ impl ForwardForm {
             .bg(theme.muted)
             .children(ForwardKind::ALL.iter().map(|kind| {
                 let kind = *kind;
-                Button::new(SharedString::from(format!("fwd-kind-{}", Self::kind_name(kind))))
-                    .small()
-                    .flex_1()
-                    .when(kind == current, |b| b.primary())
-                    .when(kind != current, |b| b.ghost())
-                    .label(Self::kind_name(kind))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.kind = kind;
-                        cx.notify();
-                    }))
+                Button::new(SharedString::from(format!(
+                    "fwd-kind-{}",
+                    Self::kind_name(kind)
+                )))
+                .small()
+                .flex_1()
+                .when(kind == current, |b| b.primary())
+                .when(kind != current, |b| b.ghost())
+                .label(Self::kind_name(kind))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.kind = kind;
+                    cx.notify();
+                }))
             }))
     }
 
@@ -841,7 +916,11 @@ impl ForwardForm {
                         .border_1()
                         .border_color(if lit { theme.primary } else { theme.border })
                         .bg(if lit { theme.primary } else { theme.secondary })
-                        .text_color(if lit { theme.primary_foreground } else { theme.foreground })
+                        .text_color(if lit {
+                            theme.primary_foreground
+                        } else {
+                            theme.foreground
+                        })
                         .child(Icon::new(icon)),
                 )
                 .child(
@@ -876,11 +955,17 @@ impl ForwardForm {
                 .child(arrow())
                 .child(node(IconName::Globe, destination)),
             ForwardKind::Dynamic => row
-                .child(node(IconName::Monitor, hexa_i18n::t("SOCKS5 on this computer", "SOCKS5 di komputer ini")))
+                .child(node(
+                    IconName::Monitor,
+                    hexa_i18n::t("SOCKS5 on this computer", "SOCKS5 di komputer ini"),
+                ))
                 .child(arrow())
                 .child(node(IconName::Server, ssh_host))
                 .child(arrow())
-                .child(node(IconName::Globe, hexa_i18n::t("Any address", "Alamat mana pun"))),
+                .child(node(
+                    IconName::Globe,
+                    hexa_i18n::t("Any address", "Alamat mana pun"),
+                )),
         }
     }
 
@@ -919,16 +1004,20 @@ impl ForwardForm {
                 ),
             Step::Listen => v_flex()
                 .gap_3()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(match self.kind {
-                    ForwardKind::Remote => hexa_i18n::t(
-                        "Which port should the server open?",
-                        "Port mana yang dibuka di server?",
-                    ),
-                    _ => hexa_i18n::t(
-                        "Which port should this computer open?",
-                        "Port mana yang dibuka di komputer ini?",
-                    ),
-                }))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(match self.kind {
+                            ForwardKind::Remote => hexa_i18n::t(
+                                "Which port should the server open?",
+                                "Port mana yang dibuka di server?",
+                            ),
+                            _ => hexa_i18n::t(
+                                "Which port should this computer open?",
+                                "Port mana yang dibuka di komputer ini?",
+                            ),
+                        }),
+                )
                 .child(self.render_diagram(cx))
                 .child(field(port_label, Input::new(&self.bind_port), cx))
                 .child(field(bind_label, Input::new(&self.bind_address), cx)),
@@ -939,7 +1028,11 @@ impl ForwardForm {
                     "Lalu lintas lewat host SSH mana?",
                 )))
                 .child(self.render_diagram(cx))
-                .child(field(hexa_i18n::t("Intermediate host *", "Host perantara *"), Select::new(&self.host), cx)),
+                .child(field(
+                    hexa_i18n::t("Intermediate host *", "Host perantara *"),
+                    Select::new(&self.host),
+                    cx,
+                )),
             Step::Destination => v_flex()
                 .gap_3()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(hexa_i18n::t(
@@ -947,8 +1040,16 @@ impl ForwardForm {
                     "Lalu lintas berakhir di mana?",
                 )))
                 .child(self.render_diagram(cx))
-                .child(field(hexa_i18n::t("Destination address *", "Alamat tujuan *"), Input::new(&self.target_host), cx))
-                .child(field(hexa_i18n::t("Destination port number *", "Nomor port tujuan *"), Input::new(&self.target_port), cx)),
+                .child(field(
+                    hexa_i18n::t("Destination address *", "Alamat tujuan *"),
+                    Input::new(&self.target_host),
+                    cx,
+                ))
+                .child(field(
+                    hexa_i18n::t("Destination port number *", "Nomor port tujuan *"),
+                    Input::new(&self.target_port),
+                    cx,
+                )),
         };
         v_flex()
             .gap_3()
@@ -956,7 +1057,12 @@ impl ForwardForm {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(hexa_i18n::tf!("Step {} of {}", "Langkah {} dari {}", ix + 1, steps.len())),
+                    .child(hexa_i18n::tf!(
+                        "Step {} of {}",
+                        "Langkah {} dari {}",
+                        ix + 1,
+                        steps.len()
+                    )),
             )
             .child(body)
             .into_any_element()
@@ -1006,15 +1112,30 @@ impl ForwardForm {
                 card()
                     .child(field(port_label, Input::new(&self.bind_port), cx))
                     .child(field(bind_label, Input::new(&self.bind_address), cx))
-                    .child(field(hexa_i18n::t("Intermediate host *", "Host perantara *"), Select::new(&self.host), cx))
+                    .child(field(
+                        hexa_i18n::t("Intermediate host *", "Host perantara *"),
+                        Select::new(&self.host),
+                        cx,
+                    ))
                     .when(self.kind != ForwardKind::Dynamic, |this| {
-                        this.child(field(hexa_i18n::t("Destination address *", "Alamat tujuan *"), Input::new(&self.target_host), cx))
-                            .child(field(hexa_i18n::t("Destination port number *", "Nomor port tujuan *"), Input::new(&self.target_port), cx))
+                        this.child(field(
+                            hexa_i18n::t("Destination address *", "Alamat tujuan *"),
+                            Input::new(&self.target_host),
+                            cx,
+                        ))
+                        .child(field(
+                            hexa_i18n::t("Destination port number *", "Nomor port tujuan *"),
+                            Input::new(&self.target_port),
+                            cx,
+                        ))
                     }),
             )
             .child(
                 Checkbox::new("autostart")
-                    .label(hexa_i18n::t("Start automatically when a session to this host connects", "Jalankan otomatis saat sesi ke host ini tersambung"))
+                    .label(hexa_i18n::t(
+                        "Start automatically when a session to this host connects",
+                        "Jalankan otomatis saat sesi ke host ini tersambung",
+                    ))
                     .checked(self.autostart)
                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                         this.autostart = *on;
@@ -1025,7 +1146,10 @@ impl ForwardForm {
                 Button::new("open-wizard")
                     .link()
                     .small()
-                    .label(hexa_i18n::t("Open Port Forwarding Wizard", "Buka wizard port forwarding"))
+                    .label(hexa_i18n::t(
+                        "Open Port Forwarding Wizard",
+                        "Buka wizard port forwarding",
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.set_step(Some(Step::Kind), cx))),
             )
             .into_any_element()

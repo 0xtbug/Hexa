@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
-use hexa_session::{
-    Auth, ConnectParams, Login, SessionEvent, SessionHandle, connect, test_server,
-};
+use hexa_session::{Auth, ConnectParams, Login, SessionEvent, SessionHandle, connect, test_server};
 use zeroize::Zeroizing;
 
 fn start_server() -> u16 {
@@ -22,7 +20,9 @@ fn start_server() -> u16 {
     let key = test_server::random_host_key();
     std::thread::spawn(move || {
         rt.block_on(async {
-            test_server::serve(listener, key, std::env::temp_dir()).await.ok();
+            test_server::serve(listener, key, std::env::temp_dir())
+                .await
+                .ok();
         })
     });
     port

@@ -55,7 +55,12 @@ pub async fn dial(host: &str, port: u16, proxy: Option<&Proxy>) -> Result<TcpStr
     let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port))
         .await
         .with_context(|| {
-            hexa_i18n::tf!("connecting to the proxy {}:{}", "menyambung ke proxy {}:{}", proxy.host, proxy.port)
+            hexa_i18n::tf!(
+                "connecting to the proxy {}:{}",
+                "menyambung ke proxy {}:{}",
+                proxy.host,
+                proxy.port
+            )
         })?;
     stream.set_nodelay(true)?;
     match proxy.kind {
@@ -164,7 +169,10 @@ mod tests {
         assert_eq!(p.kind, ProxyKind::Socks5);
         assert_eq!(p.port, 1080);
         assert_eq!(p.to_url(), "socks5://127.0.0.1:1080");
-        assert_eq!(Proxy::parse("http://proxy:3128").unwrap().kind, ProxyKind::Http);
+        assert_eq!(
+            Proxy::parse("http://proxy:3128").unwrap().kind,
+            ProxyKind::Http
+        );
         assert!(Proxy::parse("").is_none());
         assert!(Proxy::parse("ftp://x:1").is_none());
         assert!(Proxy::parse("http://:80").is_none());
@@ -191,7 +199,11 @@ mod tests {
             s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
             s.write_all(b"hello").await.unwrap();
         });
-        let proxy = Proxy { kind: ProxyKind::Socks5, host: "127.0.0.1".into(), port: socks_port };
+        let proxy = Proxy {
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: socks_port,
+        };
         let mut stream = dial("example.test", 22, Some(&proxy)).await.unwrap();
         let mut hello = [0u8; 5];
         stream.read_exact(&mut hello).await.unwrap();
@@ -204,9 +216,15 @@ mod tests {
             let mut buf = vec![0u8; 512];
             let n = s.read(&mut buf).await.unwrap();
             assert!(String::from_utf8_lossy(&buf[..n]).starts_with("CONNECT example.test:22 "));
-            s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\nhello").await.unwrap();
+            s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\nhello")
+                .await
+                .unwrap();
         });
-        let proxy = Proxy { kind: ProxyKind::Http, host: "127.0.0.1".into(), port: http_port };
+        let proxy = Proxy {
+            kind: ProxyKind::Http,
+            host: "127.0.0.1".into(),
+            port: http_port,
+        };
         let mut stream = dial("example.test", 22, Some(&proxy)).await.unwrap();
         let mut hello = [0u8; 5];
         stream.read_exact(&mut hello).await.unwrap();

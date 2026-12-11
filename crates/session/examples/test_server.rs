@@ -20,7 +20,8 @@ async fn main() -> anyhow::Result<()> {
     let key_path = args.next();
     // SFTP shows this folder as `/`.
     let sftp_root = std::path::PathBuf::from(
-        args.next().unwrap_or_else(|| ".cache/test-data/sftp-root".into()),
+        args.next()
+            .unwrap_or_else(|| ".cache/test-data/sftp-root".into()),
     );
     std::fs::create_dir_all(&sftp_root)?;
     let key = match key_path {

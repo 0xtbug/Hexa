@@ -33,7 +33,10 @@ pub fn putty_sessions() -> anyhow::Result<Vec<ImportedHost>> {
 
 #[cfg(not(windows))]
 pub fn putty_sessions() -> anyhow::Result<Vec<ImportedHost>> {
-    anyhow::bail!(hexa_i18n::t("PuTTY sessions can only be imported on Windows", "Sesi PuTTY hanya bisa diimpor di Windows"))
+    anyhow::bail!(hexa_i18n::t(
+        "PuTTY sessions can only be imported on Windows",
+        "Sesi PuTTY hanya bisa diimpor di Windows"
+    ))
 }
 
 /// Parses `reg query ...\PuTTY\Sessions /s` output. Sessions that are not
@@ -185,15 +188,18 @@ pub fn parse_csv(text: &str) -> Result<Vec<ImportedHost>, String> {
         };
         let line = ix + if address_col.is_some() { 2 } else { 1 };
         let Some(address) = cell(Some(columns.address)) else {
-            return Err(hexa_i18n::tf!("Line {line}: address is empty", "Baris {line}: alamat kosong"));
+            return Err(hexa_i18n::tf!(
+                "Line {line}: address is empty",
+                "Baris {line}: alamat kosong"
+            ));
         };
         let port = match cell(columns.port) {
-            Some(port) => Some(
-                port.parse::<u16>()
-                    .ok()
-                    .filter(|p| *p > 0)
-                    .ok_or_else(|| hexa_i18n::tf!("Line {line}: port \"{port}\" is not valid", "Baris {line}: port \"{port}\" tidak valid"))?,
-            ),
+            Some(port) => Some(port.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| {
+                hexa_i18n::tf!(
+                    "Line {line}: port \"{port}\" is not valid",
+                    "Baris {line}: port \"{port}\" tidak valid"
+                )
+            })?),
             None => None,
         };
         hosts.push(ImportedHost {

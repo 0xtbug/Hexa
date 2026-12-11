@@ -27,11 +27,13 @@ impl<'a> Palette<'a> {
     }
 
     pub fn foreground(&self) -> Hsla {
-        self.scheme.map_or(self.theme.foreground, Scheme::foreground)
+        self.scheme
+            .map_or(self.theme.foreground, Scheme::foreground)
     }
 
     pub fn background(&self) -> Hsla {
-        self.scheme.map_or(self.theme.background, Scheme::background)
+        self.scheme
+            .map_or(self.theme.background, Scheme::background)
     }
 
     pub fn cursor(&self) -> Hsla {
@@ -166,7 +168,9 @@ fn nearest_console(rgb: Rgb) -> u8 {
         let d = |a: u8, b: u8| (a as i32 - b as i32).pow(2);
         d(r, rgb.r) + d(g, rgb.g) + d(b, rgb.b)
     };
-    (0..16u8).min_by_key(|&i| distance(&CONSOLE[i as usize])).unwrap_or(0)
+    (0..16u8)
+        .min_by_key(|&i| distance(&CONSOLE[i as usize]))
+        .unwrap_or(0)
 }
 
 /// A 256-color index as RGB.
@@ -179,7 +183,11 @@ fn indexed_rgb(index: u8) -> Rgb {
         16..=231 => {
             let i = index - 16;
             let step = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
-            Rgb { r: step(i / 36), g: step((i / 6) % 6), b: step(i % 6) }
+            Rgb {
+                r: step(i / 36),
+                g: step((i / 6) % 6),
+                b: step(i % 6),
+            }
         }
         _ => {
             let v = 8 + (index - 232) * 10;

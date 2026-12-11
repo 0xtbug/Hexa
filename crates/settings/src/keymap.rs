@@ -78,7 +78,11 @@ pub(crate) fn set_shortcut(command: &KeyCommand, shortcut: Option<&str>, store: 
 }
 
 pub(crate) fn is_overridden(command: &KeyCommand, store: &Store) -> bool {
-    store.setting(&command.setting_key()).ok().flatten().is_some()
+    store
+        .setting(&command.setting_key())
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// Rebinds every command to its current shortcut, keeping all other
@@ -98,9 +102,19 @@ pub fn apply_keymap(commands: &[KeyCommand], store: &Store, cx: &mut App) {
         if shortcut.is_empty() {
             continue;
         }
-        match KeyBinding::load(&shortcut, command.action.boxed_clone(), None, false, None, cx) {
+        match KeyBinding::load(
+            &shortcut,
+            command.action.boxed_clone(),
+            None,
+            false,
+            None,
+            cx,
+        ) {
             Ok(binding) => bindings.push(binding),
-            Err(err) => eprintln!("hexa: ignoring shortcut {shortcut:?} for {}: {err}", command.name()),
+            Err(err) => eprintln!(
+                "hexa: ignoring shortcut {shortcut:?} for {}: {err}",
+                command.name()
+            ),
         }
     }
     cx.clear_key_bindings();

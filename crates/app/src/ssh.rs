@@ -17,7 +17,9 @@ use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_session::{
@@ -124,7 +126,13 @@ struct Fill {
 
 impl Fill {
     fn new() -> Self {
-        Self { from: 0., to: 0., start: Instant::now(), duration: Duration::ZERO, generation: 0 }
+        Self {
+            from: 0.,
+            to: 0.,
+            start: Instant::now(),
+            duration: Duration::ZERO,
+            generation: 0,
+        }
     }
 
     fn at(&self, delta: f32) -> f32 {
@@ -330,7 +338,16 @@ impl SshPanel {
             let (handle, events) = hexa_session::connect(params.clone());
             (Some(handle), events)
         });
-        let session = Session { kind: "ssh", subtitle, host, port, target, started, params: Some(params), shell: true };
+        let session = Session {
+            kind: "ssh",
+            subtitle,
+            host,
+            port,
+            target,
+            started,
+            params: Some(params),
+            shell: true,
+        };
         let panel = Self::start(host_id, label, session, options, store, window, cx);
         if !start {
             panel.update(cx, |p, cx| p.ask_credentials(window, cx));
@@ -355,9 +372,27 @@ impl SshPanel {
         let port = params.login.port;
         let target = format!("{}@{}", params.login.username, params.login.target());
         let subtitle: SharedString = format!("sftp, {}", params.login.username).into();
-        let started = (!ask).then(|| (None, hexa_session::open_in_background(params.login.clone())));
-        let session = Session { kind: "ssh", subtitle, host, port, target, started, params: Some(params), shell: false };
-        let panel = Self::start(host_id, label, session, HostOptions::default(), store, window, cx);
+        let started =
+            (!ask).then(|| (None, hexa_session::open_in_background(params.login.clone())));
+        let session = Session {
+            kind: "ssh",
+            subtitle,
+            host,
+            port,
+            target,
+            started,
+            params: Some(params),
+            shell: false,
+        };
+        let panel = Self::start(
+            host_id,
+            label,
+            session,
+            HostOptions::default(),
+            store,
+            window,
+            cx,
+        );
         if ask {
             panel.update(cx, |p, cx| p.ask_credentials(window, cx));
         }
@@ -375,10 +410,23 @@ impl SshPanel {
     ) -> Entity<Self> {
         let host = params.host.clone();
         let port = params.port;
-        let target = if port == 23 { host.clone() } else { format!("{host}:{port}") };
+        let target = if port == 23 {
+            host.clone()
+        } else {
+            format!("{host}:{port}")
+        };
         let (handle, events) = hexa_session::connect_telnet(params);
         let started = Some((Some(handle), events));
-        let session = Session { kind: "telnet", subtitle: "telnet".into(), host, port, target, started, params: None, shell: true };
+        let session = Session {
+            kind: "telnet",
+            subtitle: "telnet".into(),
+            host,
+            port,
+            target,
+            started,
+            params: None,
+            shell: true,
+        };
         Self::start(host_id, label, session, options, store, window, cx)
     }
 
@@ -396,7 +444,16 @@ impl SshPanel {
         let subtitle: SharedString = format!("serial, {} baud", params.baud).into();
         let (handle, events) = hexa_session::connect_serial(params);
         let started = Some((Some(handle), events));
-        let session = Session { kind: "serial", subtitle, host, port: 0, target, started, params: None, shell: true };
+        let session = Session {
+            kind: "serial",
+            subtitle,
+            host,
+            port: 0,
+            target,
+            started,
+            params: None,
+            shell: true,
+        };
         Self::start(0, label, session, options, store, window, cx)
     }
 
@@ -409,7 +466,16 @@ impl SshPanel {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let Session { kind, subtitle, host, port, target, started, params, shell } = session;
+        let Session {
+            kind,
+            subtitle,
+            host,
+            port,
+            target,
+            started,
+            params,
+            shell,
+        } = session;
         let encoding = charset(&options.charset);
         let (handle, events) = match started {
             Some((handle, events)) => (handle, Some(events)),
@@ -418,7 +484,11 @@ impl SshPanel {
         let io = Rc::new(RefCell::new(handle));
         let size = Rc::new(Cell::new((100, 30)));
         let terminal = TerminalView::remote(
-            SshIo { handle: io.clone(), encoding, size: size.clone() },
+            SshIo {
+                handle: io.clone(),
+                encoding,
+                size: size.clone(),
+            },
             label.clone(),
             cx,
         );
@@ -433,7 +503,12 @@ impl SshPanel {
                 None => Task::ready(()),
             };
             let subscription = cx.subscribe(&terminal, |_, _, _: &TerminalEvent, cx| cx.notify());
-            let os = store.host(host_id).ok().flatten().map(|h| h.os).unwrap_or_default();
+            let os = store
+                .host(host_id)
+                .ok()
+                .flatten()
+                .map(|h| h.os)
+                .unwrap_or_default();
             Self {
                 host_id,
                 label: label.into(),
@@ -480,14 +555,19 @@ impl SshPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
-            while let Some(event) = events.next().await {
-                let alive = this.update_in(cx, |this, window, cx| this.on_session_event(event, window, cx));
-                if alive.is_err() {
-                    break;
+        cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                while let Some(event) = events.next().await {
+                    let alive = this.update_in(cx, |this, window, cx| {
+                        this.on_session_event(event, window, cx)
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
                 }
-            }
-        })
+            },
+        )
     }
 
     /// Gives the page the Keychain, for logging in with a saved key.
@@ -548,7 +628,12 @@ impl SshPanel {
         !self.shell || (self.paged() && !self.opened)
     }
 
-    fn on_session_event(&mut self, event: SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_session_event(
+        &mut self,
+        event: SessionEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let target = self.target.clone();
         match event {
             SessionEvent::Status(text) => {
@@ -568,7 +653,9 @@ impl SshPanel {
                 }
                 self.step = self.step.max(1);
                 let (host, port) = (self.host.clone(), self.port);
-                self.prompt = HostKeyPrompt::check(&self.label, key, reply, &host, port, self.store.clone()).map(Rc::new);
+                self.prompt =
+                    HostKeyPrompt::check(&self.label, key, reply, &host, port, self.store.clone())
+                        .map(Rc::new);
                 self.asked |= self.prompt.is_some();
                 if self.prompt.is_some() && self.dropped.is_some() {
                     // A reconnect met a new key: ask, and stop retrying.
@@ -585,18 +672,22 @@ impl SshPanel {
                 self.ask_credentials(window, cx);
             }
             SessionEvent::Opened => {
-                let entry = HistoryEntry::now(self.kind, Some(self.host_id), &self.label, &target, None);
+                let entry =
+                    HistoryEntry::now(self.kind, Some(self.host_id), &self.label, &target, None);
                 let _ = self.store.add_history(&entry);
                 self.shell_up(window, cx);
             }
             SessionEvent::Connected(connection) => {
-                let entry = HistoryEntry::now(self.kind, Some(self.host_id), &self.label, &target, None);
+                let entry =
+                    HistoryEntry::now(self.kind, Some(self.host_id), &self.label, &target, None);
                 let _ = self.store.add_history(&entry);
                 if !self.shell {
                     self.state = SshState::Connected;
                     self.step = 2;
                     self.page = Page::Progress;
-                    self.finish(window, cx, move |_, _, cx| cx.emit(SshPanelEvent::Ready(connection)));
+                    self.finish(window, cx, move |_, _, cx| {
+                        cx.emit(SshPanelEvent::Ready(connection))
+                    });
                     return;
                 }
                 self.connection = Some(connection.clone());
@@ -613,7 +704,8 @@ impl SshPanel {
                         .unwrap_or(bytes.len() * 3);
                     let mut text = String::with_capacity(room);
                     let _ = decoder.decode_to_string(&bytes, &mut text, false);
-                    self.terminal.update(cx, |t, cx| t.feed(text.as_bytes(), cx));
+                    self.terminal
+                        .update(cx, |t, cx| t.feed(text.as_bytes(), cx));
                 }
                 None => self.terminal.update(cx, |t, cx| t.feed(&bytes, cx)),
             },
@@ -638,8 +730,13 @@ impl SshPanel {
                     return;
                 }
                 self.state = SshState::Closed;
-                if self.ever_opened && self.reconnects() && (error.is_some() || self.dropped.is_some()) {
-                    let text = error.unwrap_or_else(|| hexa_i18n::t("The connection was lost.", "Koneksi terputus.").into());
+                if self.ever_opened
+                    && self.reconnects()
+                    && (error.is_some() || self.dropped.is_some())
+                {
+                    let text = error.unwrap_or_else(|| {
+                        hexa_i18n::t("The connection was lost.", "Koneksi terputus.").into()
+                    });
                     if self.opened {
                         // The live terminal dropped: it stays, marked.
                         self.terminal.update(cx, |t, cx| {
@@ -658,7 +755,9 @@ impl SshPanel {
                     return;
                 }
                 if self.paged() && !self.opened {
-                    let text = error.unwrap_or_else(|| hexa_i18n::t("The connection closed.", "Koneksi tertutup.").into());
+                    let text = error.unwrap_or_else(|| {
+                        hexa_i18n::t("The connection closed.", "Koneksi tertutup.").into()
+                    });
                     self.logs.push(text.into());
                     self.prompt = None;
                     self.page = Page::Failed;
@@ -706,10 +805,15 @@ impl SshPanel {
         self.finishing = true;
         self.fill.retarget(1., FINISH);
         cx.notify();
-        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
-            cx.background_executor().timer(FINISH + Duration::from_millis(60)).await;
-            _ = this.update_in(cx, |this, window, cx| then(this, window, cx));
-        })
+        cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                cx.background_executor()
+                    .timer(FINISH + Duration::from_millis(60))
+                    .await;
+                _ = this.update_in(cx, |this, window, cx| then(this, window, cx));
+            },
+        )
         .detach();
     }
 
@@ -735,7 +839,11 @@ impl SshPanel {
         self.step = 1;
         self.asked = true;
         if self.credentials.is_none() {
-            let user = self.params.as_ref().map(|p| p.login.username.clone()).unwrap_or_default();
+            let user = self
+                .params
+                .as_ref()
+                .map(|p| p.login.username.clone())
+                .unwrap_or_default();
             let username = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(hexa_i18n::t("Username", "Nama pengguna"))
@@ -752,12 +860,24 @@ impl SshPanel {
             ];
             let focus = password.read(cx).focus_handle(cx);
             window.defer(cx, move |window, cx| focus.focus(window, cx));
-            self.credentials = Some(Credentials { username, password, use_key: false, key: None, _subscriptions: subscriptions });
+            self.credentials = Some(Credentials {
+                username,
+                password,
+                use_key: false,
+                key: None,
+                _subscriptions: subscriptions,
+            });
         }
         cx.notify();
     }
 
-    fn on_login_input(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_login_input(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(event, InputEvent::PressEnter { .. }) {
             // The input is mid-update; log in once it is done.
             let this = cx.entity().downgrade();
@@ -792,7 +912,10 @@ impl SshPanel {
             let Some(id) = form.key else {
                 return;
             };
-            let secret = self.vault.as_ref().map(|v| v.update(cx, |v, _| v.secret(id)));
+            let secret = self
+                .vault
+                .as_ref()
+                .map(|v| v.update(cx, |v, _| v.secret(id)));
             match secret {
                 Some(Ok(Secret::Key(text))) => (Auth::Key(text), SavedLogin::Key(id)),
                 Some(Ok(Secret::Password(p))) => (Auth::Password(p), SavedLogin::Key(id)),
@@ -805,16 +928,28 @@ impl SshPanel {
             }
         } else {
             let password = Zeroizing::new(form.password.read(cx).value().to_string());
-            (Auth::Password(password.clone()), SavedLogin::Password(password))
+            (
+                Auth::Password(password.clone()),
+                SavedLogin::Password(password),
+            )
         };
         if save && self.host_id != 0 {
-            cx.emit(SshPanelEvent::SaveLogin { host_id: self.host_id, username: username.clone(), login: saved });
+            cx.emit(SshPanelEvent::SaveLogin {
+                host_id: self.host_id,
+                username: username.clone(),
+                login: saved,
+            });
         }
         self.restart(Some((username, auth)), window, cx);
     }
 
     /// Connects again, with a new login or the last one.
-    fn restart(&mut self, login: Option<(String, Auth)>, window: &mut Window, cx: &mut Context<Self>) {
+    fn restart(
+        &mut self,
+        login: Option<(String, Auth)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mut params) = self.params.clone() else {
             return;
         };
@@ -859,22 +994,31 @@ impl SshPanel {
     fn schedule_reconnect(&mut self, attempt: usize, window: &mut Window, cx: &mut Context<Self>) {
         let wait = Duration::from_secs(BACKOFF[attempt.min(BACKOFF.len() - 1)]);
         let at = Instant::now() + wait;
-        let task = cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-                let due = this.update(cx, |_, cx| {
-                    cx.notify();
-                    Instant::now() >= at
-                });
-                match due {
-                    Ok(true) => break,
-                    Ok(false) => {}
-                    Err(_) => return,
+        let task = cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    let due = this.update(cx, |_, cx| {
+                        cx.notify();
+                        Instant::now() >= at
+                    });
+                    match due {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(_) => return,
+                    }
                 }
-            }
-            _ = this.update_in(cx, |this, window, cx| this.check_network(window, cx));
+                _ = this.update_in(cx, |this, window, cx| this.check_network(window, cx));
+            },
+        );
+        self.dropped = Some(Dropped {
+            attempt,
+            retry: Retry::At(at),
+            _task: task,
         });
-        self.dropped = Some(Dropped { attempt, retry: Retry::At(at), _task: task });
     }
 
     /// Makes sure the host answers before logging in; waits for the
@@ -888,25 +1032,28 @@ impl SshPanel {
         };
         dropped.retry = Retry::Checking;
         let probe = hexa_session::reachable(&login);
-        dropped._task = cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
-            let mut up = probe.await.unwrap_or(false);
-            if !up {
-                _ = this.update(cx, |this, cx| {
-                    if let Some(d) = &mut this.dropped {
-                        d.retry = Retry::Offline;
-                    }
-                    cx.notify();
-                });
-            }
-            while !up {
-                cx.background_executor().timer(NETWORK_POLL).await;
-                if this.upgrade().is_none() {
-                    return;
+        dropped._task = cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                let mut up = probe.await.unwrap_or(false);
+                if !up {
+                    _ = this.update(cx, |this, cx| {
+                        if let Some(d) = &mut this.dropped {
+                            d.retry = Retry::Offline;
+                        }
+                        cx.notify();
+                    });
                 }
-                up = hexa_session::reachable(&login).await.unwrap_or(false);
-            }
-            _ = this.update_in(cx, |this, window, cx| this.reconnect(window, cx));
-        });
+                while !up {
+                    cx.background_executor().timer(NETWORK_POLL).await;
+                    if this.upgrade().is_none() {
+                        return;
+                    }
+                    up = hexa_session::reachable(&login).await.unwrap_or(false);
+                }
+                _ = this.update_in(cx, |this, window, cx| this.reconnect(window, cx));
+            },
+        );
         cx.notify();
     }
 
@@ -921,7 +1068,11 @@ impl SshPanel {
                 dropped._task = Task::ready(());
             }
             None => {
-                self.dropped = Some(Dropped { attempt: 0, retry: Retry::Connecting, _task: Task::ready(()) });
+                self.dropped = Some(Dropped {
+                    attempt: 0,
+                    retry: Retry::Connecting,
+                    _task: Task::ready(()),
+                });
             }
         }
         // The connection page runs again, as for a new session; the
@@ -935,7 +1086,11 @@ impl SshPanel {
 
     /// Stops reconnecting on its own; the header still offers it.
     fn dismiss_reconnect(&mut self, cx: &mut Context<Self>) {
-        if self.dropped.as_ref().is_some_and(|d| d.retry != Retry::Connecting) {
+        if self
+            .dropped
+            .as_ref()
+            .is_some_and(|d| d.retry != Retry::Connecting)
+        {
             self.dropped = None;
             cx.notify();
         }
@@ -945,14 +1100,29 @@ impl SshPanel {
     /// happening, the countdown, and the way out.
     fn render_dropped(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // While logging in again the connection page says it all.
-        let dropped = self.dropped.as_ref().filter(|d| d.retry != Retry::Connecting)?;
+        let dropped = self
+            .dropped
+            .as_ref()
+            .filter(|d| d.retry != Retry::Connecting)?;
         let theme = cx.theme().clone();
         let (badge, detail): (AnyElement, SharedString) = match dropped.retry {
             Retry::At(at) => {
-                let left = at.saturating_duration_since(Instant::now()).as_secs_f32().ceil().max(1.) as u64;
+                let left = at
+                    .saturating_duration_since(Instant::now())
+                    .as_secs_f32()
+                    .ceil()
+                    .max(1.) as u64;
                 (
-                    div().text_sm().font_weight(FontWeight::SEMIBOLD).child(left.to_string()).into_any_element(),
-                    hexa_i18n::tf!("Reconnecting in {left}s…", "Menyambung ulang dalam {left} dtk…").into(),
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(left.to_string())
+                        .into_any_element(),
+                    hexa_i18n::tf!(
+                        "Reconnecting in {left}s…",
+                        "Menyambung ulang dalam {left} dtk…"
+                    )
+                    .into(),
                 )
             }
             Retry::Checking => (
@@ -960,8 +1130,15 @@ impl SshPanel {
                 hexa_i18n::t("Checking the network…", "Memeriksa jaringan…").into(),
             ),
             Retry::Offline => (
-                Icon::new(IconName::WifiOff).small().text_color(theme.warning).into_any_element(),
-                hexa_i18n::t("No network. Reconnects once it is back.", "Tidak ada jaringan. Tersambung lagi saat kembali.").into(),
+                Icon::new(IconName::WifiOff)
+                    .small()
+                    .text_color(theme.warning)
+                    .into_any_element(),
+                hexa_i18n::t(
+                    "No network. Reconnects once it is back.",
+                    "Tidak ada jaringan. Tersambung lagi saat kembali.",
+                )
+                .into(),
             ),
             Retry::Connecting => (
                 Spinner::new().small().into_any_element(),
@@ -999,7 +1176,11 @@ impl SshPanel {
                                         .justify_center()
                                         .rounded_full()
                                         .border_2()
-                                        .border_color(if dropped.retry == Retry::Offline { theme.warning } else { theme.primary })
+                                        .border_color(if dropped.retry == Retry::Offline {
+                                            theme.warning
+                                        } else {
+                                            theme.primary
+                                        })
                                         .child(badge),
                                 )
                                 .child(
@@ -1007,20 +1188,30 @@ impl SshPanel {
                                         .flex_1()
                                         .min_w_0()
                                         .text_sm()
+                                        .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                                            hexa_i18n::t("Session disconnected", "Sesi terputus"),
+                                        ))
                                         .child(
                                             div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(hexa_i18n::t("Session disconnected", "Sesi terputus")),
-                                        )
-                                        .child(div().text_xs().text_color(theme.muted_foreground).child(detail)),
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(detail),
+                                        ),
                                 )
                                 .child(
                                     Button::new("dropped-dismiss")
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Close)
-                                        .tooltip(hexa_i18n::t("Stop reconnecting", "Berhenti menyambung ulang"))
-                                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_reconnect(cx))),
+                                        .tooltip(hexa_i18n::t(
+                                            "Stop reconnecting",
+                                            "Berhenti menyambung ulang",
+                                        ))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.dismiss_reconnect(cx)
+                                            }),
+                                        ),
                                 ),
                         )
                         .child(
@@ -1032,13 +1223,19 @@ impl SshPanel {
                                         .small()
                                         .icon(IconName::RotateCcw)
                                         .label(hexa_i18n::t("Reconnect", "Sambung ulang"))
-                                        .on_click(cx.listener(|this, _, window, cx| this.reconnect(window, cx))),
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reconnect(window, cx)
+                                        })),
                                 )
                                 .child(
                                     Button::new("dropped-close")
                                         .small()
                                         .label(hexa_i18n::t("Close terminal", "Tutup terminal"))
-                                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SshPanelEvent::Close))),
+                                        .on_click(
+                                            cx.listener(|_, _, _, cx| {
+                                                cx.emit(SshPanelEvent::Close)
+                                            }),
+                                        ),
                                 ),
                         ),
                 )
@@ -1055,7 +1252,12 @@ impl SshPanel {
     }
 
     fn copy_logs(&self, cx: &mut App) {
-        let text = self.logs.iter().map(|l| l.as_ref()).collect::<Vec<_>>().join("\n");
+        let text = self
+            .logs
+            .iter()
+            .map(|l| l.as_ref())
+            .collect::<Vec<_>>()
+            .join("\n");
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 }
@@ -1066,11 +1268,17 @@ impl SshPanel {
         let theme = cx.theme().clone();
         let style = hexa_terminal::TerminalStyle::get(cx);
         let scheme = self.terminal.read(cx).scheme().or(style.scheme);
-        let (bg, fg) = scheme.map_or((theme.background, theme.foreground), |s| (s.background(), s.foreground()));
+        let (bg, fg) = scheme.map_or((theme.background, theme.foreground), |s| {
+            (s.background(), s.foreground())
+        });
         let muted = fg.opacity(0.6);
         let failed = self.page == Page::Failed;
         // The scheme's own blue, as the terminal draws it, with white on it.
-        let accent = if failed { theme.danger } else { scheme.map_or(theme.primary, |s| s.ansi(4)) };
+        let accent = if failed {
+            theme.danger
+        } else {
+            scheme.map_or(theme.primary, |s| s.ansi(4))
+        };
         let on_accent = gpui_kit::white();
         let surface = fg.opacity(0.06);
 
@@ -1088,7 +1296,11 @@ impl SshPanel {
                     .rounded(theme.radius_lg)
                     .bg(accent)
                     .text_color(on_accent)
-                    .child(Icon::new(if self.kind == "telnet" { IconName::Cable } else { IconName::Server }))
+                    .child(Icon::new(if self.kind == "telnet" {
+                        IconName::Cable
+                    } else {
+                        IconName::Server
+                    }))
             } else {
                 hexa_theme::os::host_tile(&self.os, rems(2.75), cx)
             })
@@ -1096,14 +1308,22 @@ impl SshPanel {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(self.label.clone()))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(muted)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .truncate()
-                            .child(format!("{} {}:{}", if self.shell { self.kind.to_uppercase() } else { "SFTP".into() }, self.host, self.port)),
-                    ),
+                            .child(self.label.clone()),
+                    )
+                    .child(div().text_xs().text_color(muted).truncate().child(format!(
+                        "{} {}:{}",
+                        if self.shell {
+                            self.kind.to_uppercase()
+                        } else {
+                            "SFTP".into()
+                        },
+                        self.host,
+                        self.port
+                    ))),
             )
             .child(if failed {
                 Button::new("copy-logs")
@@ -1150,7 +1370,12 @@ impl SshPanel {
                 .text_color(if on { on_accent } else { muted })
                 .map(|this| {
                     if spin {
-                        this.child(Spinner::new().icon(Icon::new(IconName::LoaderCircle)).color(on_accent).xsmall())
+                        this.child(
+                            Spinner::new()
+                                .icon(Icon::new(IconName::LoaderCircle))
+                                .color(on_accent)
+                                .xsmall(),
+                        )
                     } else {
                         this.child(Icon::new(icon).xsmall())
                     }
@@ -1163,7 +1388,14 @@ impl SshPanel {
         } else if asked && reached == 0 {
             (0.4, Duration::from_secs(4))
         } else if asked {
-            (if self.prompt.is_some() || self.page == Page::Credentials { 0.5 } else { 0.85 }, Duration::from_secs(3))
+            (
+                if self.prompt.is_some() || self.page == Page::Credentials {
+                    0.5
+                } else {
+                    0.85
+                },
+                Duration::from_secs(3),
+            )
         } else {
             (0.8, Duration::from_secs(5))
         };
@@ -1172,15 +1404,12 @@ impl SshPanel {
         // The line runs from the first dot's center to the last one's,
         // under the dots, and fills from the left.
         let half = rems(0.875);
-        let bar = div()
-            .h_full()
-            .rounded_full()
-            .bg(accent)
-            .with_animation(
-                ("connection-fill", self.fill.generation),
-                Animation::new(self.fill.duration.max(Duration::from_millis(1))).with_easing(ease_out_quint()),
-                move |bar, delta| bar.w(relative(fill.at(delta))),
-            );
+        let bar = div().h_full().rounded_full().bg(accent).with_animation(
+            ("connection-fill", self.fill.generation),
+            Animation::new(self.fill.duration.max(Duration::from_millis(1)))
+                .with_easing(ease_out_quint()),
+            move |bar, delta| bar.w(relative(fill.at(delta))),
+        );
         let track = div()
             .absolute()
             .left(half)
@@ -1226,7 +1455,10 @@ impl SshPanel {
                         .text_center()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.danger)
-                        .child(hexa_i18n::t("Connection failed with connection log:", "Koneksi gagal, ini lognya:")),
+                        .child(hexa_i18n::t(
+                            "Connection failed with connection log:",
+                            "Koneksi gagal, ini lognya:",
+                        )),
                 )
                 .child(logs)
                 .child(
@@ -1239,7 +1471,9 @@ impl SshPanel {
                             this.child(
                                 Button::new("connection-edit-host")
                                     .label(hexa_i18n::t("Edit host", "Edit host"))
-                                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SshPanelEvent::EditHost(id)))),
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(SshPanelEvent::EditHost(id))
+                                    })),
                             )
                         })
                         .child(div().flex_1())
@@ -1259,9 +1493,13 @@ impl SshPanel {
                         }),
                 )
                 .into_any_element(),
-            Page::Credentials => self.render_credentials(close, surface, fg, cx).into_any_element(),
+            Page::Credentials => self
+                .render_credentials(close, surface, fg, cx)
+                .into_any_element(),
             Page::Progress => match self.prompt.clone().filter(|p| !p.answered()) {
-                Some(prompt) => self.render_host_key(&prompt, close, surface, fg, cx).into_any_element(),
+                Some(prompt) => self
+                    .render_host_key(&prompt, close, surface, fg, cx)
+                    .into_any_element(),
                 None => v_flex()
                     .w_full()
                     .gap_4()
@@ -1293,17 +1531,31 @@ impl SshPanel {
             )
     }
 
-    fn render_credentials(&self, close: Button, surface: Hsla, fg: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_credentials(
+        &self,
+        close: Button,
+        surface: Hsla,
+        fg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(form) = &self.credentials else {
             return v_flex();
         };
         let use_key = form.use_key;
         let chosen = form.key;
-        let ask_username = self.params.as_ref().is_none_or(|p| p.login.username.is_empty());
+        let ask_username = self
+            .params
+            .as_ref()
+            .is_none_or(|p| p.login.username.is_empty());
         let keys = self.keys(cx);
         let ready = !use_key || chosen.is_some();
-        let tab = |id: &'static str, icon: IconName, label: &'static str, on: bool, key: bool, cx: &mut Context<Self>| {
+        let tab = |id: &'static str,
+                   icon: IconName,
+                   label: &'static str,
+                   on: bool,
+                   key: bool,
+                   cx: &mut Context<Self>| {
             Button::new(id)
                 .flex_1()
                 .ghost()
@@ -1324,8 +1576,22 @@ impl SshPanel {
         } else {
             hexa_i18n::t("Continue", "Lanjut")
         };
-        let password_tab = tab("login-password", IconName::Lock, hexa_i18n::t("Password", "Password"), !use_key, false, cx);
-        let key_tab = tab("login-key", IconName::KeyRound, hexa_i18n::t("Public Key", "Public Key"), use_key, true, cx);
+        let password_tab = tab(
+            "login-password",
+            IconName::Lock,
+            hexa_i18n::t("Password", "Password"),
+            !use_key,
+            false,
+            cx,
+        );
+        let key_tab = tab(
+            "login-key",
+            IconName::KeyRound,
+            hexa_i18n::t("Public Key", "Public Key"),
+            use_key,
+            true,
+            cx,
+        );
         let choices: Vec<AnyElement> = keys
             .into_iter()
             .map(|key| {
@@ -1368,7 +1634,12 @@ impl SshPanel {
                     .child(
                         v_flex()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(key.name.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(key.name.clone()),
+                            )
                             .child(div().text_xs().text_color(fg.opacity(0.6)).child(kind)),
                     )
                     .into_any_element()
@@ -1397,7 +1668,10 @@ impl SshPanel {
                         div()
                             .text_sm()
                             .text_color(fg.opacity(0.6))
-                            .child(hexa_i18n::t("No keys in the Keychain yet.", "Belum ada key di Keychain.")),
+                            .child(hexa_i18n::t(
+                                "No keys in the Keychain yet.",
+                                "Belum ada key di Keychain.",
+                            )),
                     )
                 } else {
                     this.child(v_flex().gap_2().children(choices))
@@ -1417,7 +1691,9 @@ impl SshPanel {
                                     .primary()
                                     .disabled(!ready)
                                     .label(save_label)
-                                    .on_click(cx.listener(|this, _, window, cx| this.continue_login(true, window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.continue_login(true, window, cx)
+                                    })),
                             )
                             .when(self.host_id != 0, |this| {
                                 this.child(
@@ -1428,13 +1704,18 @@ impl SshPanel {
                                         .dropdown_menu(move |menu, _, _| {
                                             let panel = panel.clone();
                                             menu.item(
-                                                PopupMenuItem::new(hexa_i18n::t("Continue without saving", "Lanjut tanpa menyimpan"))
-                                                    .on_click(move |_, window, cx| {
-                                                        let panel = panel.clone();
-                                                        window.defer(cx, move |window, cx| {
-                                                            let _ = panel.update(cx, |p, cx| p.continue_login(false, window, cx));
+                                                PopupMenuItem::new(hexa_i18n::t(
+                                                    "Continue without saving",
+                                                    "Lanjut tanpa menyimpan",
+                                                ))
+                                                .on_click(move |_, window, cx| {
+                                                    let panel = panel.clone();
+                                                    window.defer(cx, move |window, cx| {
+                                                        let _ = panel.update(cx, |p, cx| {
+                                                            p.continue_login(false, window, cx)
                                                         });
-                                                    }),
+                                                    });
+                                                }),
                                             )
                                         }),
                                 )
@@ -1462,7 +1743,9 @@ impl SshPanel {
                     .p_4()
                     .rounded(theme.radius_lg)
                     .bg(surface)
-                    .when(prompt.changed, |this| this.border_1().border_color(theme.danger))
+                    .when(prompt.changed, |this| {
+                        this.border_1().border_color(theme.danger)
+                    })
                     .child(
                         h_flex()
                             .gap_2()
@@ -1475,7 +1758,12 @@ impl SshPanel {
                             })
                             .child(prompt.title.clone()),
                     )
-                    .child(div().text_sm().text_color(muted).child(prompt.description.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(prompt.description.clone()),
+                    )
                     .child(
                         div()
                             .p_2()
@@ -1490,7 +1778,9 @@ impl SshPanel {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .child(close.on_click(cx.listener(|this, _, window, cx| this.answer(false, false, window, cx))))
+                    .child(close.on_click(
+                        cx.listener(|this, _, window, cx| this.answer(false, false, window, cx)),
+                    ))
                     .child(div().flex_1())
                     .when(!prompt.changed, |this| {
                         this.child(
@@ -1500,18 +1790,26 @@ impl SshPanel {
                                     "Connect this time without saving the key",
                                     "Sambung kali ini tanpa menyimpan kunci",
                                 ))
-                                .on_click(cx.listener(|this, _, window, cx| this.answer(true, false, window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.answer(true, false, window, cx)
+                                })),
                         )
                     })
                     .child(
                         Button::new("host-key-save")
-                            .with_variant(if prompt.changed { ButtonVariant::Danger } else { ButtonVariant::Primary })
+                            .with_variant(if prompt.changed {
+                                ButtonVariant::Danger
+                            } else {
+                                ButtonVariant::Primary
+                            })
                             .label(if prompt.changed {
                                 hexa_i18n::t("Replace saved key", "Ganti kunci tersimpan")
                             } else {
                                 hexa_i18n::t("Add and continue", "Simpan dan lanjut")
                             })
-                            .on_click(cx.listener(|this, _, window, cx| this.answer(true, true, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.answer(true, true, window, cx)
+                            })),
                     ),
             )
     }
@@ -1566,7 +1864,12 @@ impl Render for SshPanel {
         if self.shows_connection_page() {
             let page = self.render_page(cx).into_any_element();
             return match notice {
-                Some(notice) => div().relative().size_full().child(page).child(notice).into_any_element(),
+                Some(notice) => div()
+                    .relative()
+                    .size_full()
+                    .child(page)
+                    .child(notice)
+                    .into_any_element(),
                 None => page,
             };
         }
@@ -1579,13 +1882,21 @@ impl Render for SshPanel {
                 .with_animation(
                     "terminal-open",
                     Animation::new(REVEAL).with_easing(ease_out_quint()),
-                    |this, delta| this.opacity(0.35 + 0.65 * delta).top(rems(0.75 * (1. - delta))),
+                    |this, delta| {
+                        this.opacity(0.35 + 0.65 * delta)
+                            .top(rems(0.75 * (1. - delta)))
+                    },
                 )
                 .into_any_element(),
             None => self.terminal.clone().into_any_element(),
         };
         match notice {
-            Some(notice) => div().relative().size_full().child(body).child(notice).into_any_element(),
+            Some(notice) => div()
+                .relative()
+                .size_full()
+                .child(body)
+                .child(notice)
+                .into_any_element(),
             None => body,
         }
     }

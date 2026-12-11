@@ -17,7 +17,11 @@ const CLOSED_KEEP: usize = 10;
 pub enum Plan {
     Host(i64),
     Local,
-    Split { row: bool, sizes: Vec<f32>, children: Vec<Plan> },
+    Split {
+        row: bool,
+        sizes: Vec<f32>,
+        children: Vec<Plan>,
+    },
 }
 
 impl Plan {
@@ -33,7 +37,11 @@ impl Plan {
         match self {
             Plan::Host(id) => format!("h{id}"),
             Plan::Local => "l".into(),
-            Plan::Split { row, sizes, children } => {
+            Plan::Split {
+                row,
+                sizes,
+                children,
+            } => {
                 let items: Vec<String> = sizes
                     .iter()
                     .zip(children)
@@ -53,7 +61,11 @@ impl Plan {
     /// becomes that child, and the shares are spread again.
     pub fn prune(self, keep: &mut impl FnMut(&Plan) -> bool) -> Option<Plan> {
         match self {
-            Plan::Split { row, sizes, children } => {
+            Plan::Split {
+                row,
+                sizes,
+                children,
+            } => {
                 let kept: Vec<(f32, Plan)> = sizes
                     .into_iter()
                     .zip(children)
@@ -68,7 +80,11 @@ impl Plan {
                             .into_iter()
                             .map(|(s, c)| (if total > 0. { s / total } else { 0. }, c))
                             .unzip();
-                        Some(Plan::Split { row, sizes, children })
+                        Some(Plan::Split {
+                            row,
+                            sizes,
+                            children,
+                        })
                     }
                 }
             }
@@ -82,7 +98,9 @@ fn parse(text: &str) -> Option<(Plan, &str)> {
         return Some((Plan::Local, rest));
     }
     if let Some(rest) = text.strip_prefix('h') {
-        let end = rest.find(|c: char| !c.is_ascii_digit() && c != '-').unwrap_or(rest.len());
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '-')
+            .unwrap_or(rest.len());
         let id = rest[..end].parse().ok()?;
         return Some((Plan::Host(id), &rest[end..]));
     }
@@ -109,7 +127,14 @@ fn parse(text: &str) -> Option<(Plan, &str)> {
     if children.len() < 2 {
         return None;
     }
-    Some((Plan::Split { row, sizes, children }, rest))
+    Some((
+        Plan::Split {
+            row,
+            sizes,
+            children,
+        },
+        rest,
+    ))
 }
 
 /// A saved workspace.
@@ -152,7 +177,12 @@ pub fn save_template(store: &Store, name: &str, plan: &Plan) -> anyhow::Result<(
 
 /// Gives a saved template a new name; its place in the list stays.
 pub fn rename_template(store: &Store, key: &str, name: &str) -> anyhow::Result<()> {
-    let Some(plan) = store.setting(key)?.as_deref().and_then(split_entry).map(|(_, plan)| plan) else {
+    let Some(plan) = store
+        .setting(key)?
+        .as_deref()
+        .and_then(split_entry)
+        .map(|(_, plan)| plan)
+    else {
         anyhow::bail!("this template no longer exists");
     };
     let name = name.replace(['\t', '\n'], " ");
@@ -193,7 +223,10 @@ pub fn pop_closed(store: &Store) -> Option<(String, Plan)> {
         }
     }
     let rest: Vec<&str> = lines.collect();
-    let _ = store.set_setting(CLOSED_KEY, (!rest.is_empty()).then(|| rest.join("\n")).as_deref());
+    let _ = store.set_setting(
+        CLOSED_KEY,
+        (!rest.is_empty()).then(|| rest.join("\n")).as_deref(),
+    );
     found
 }
 
@@ -208,7 +241,11 @@ mod tests {
             sizes: vec![0.5, 0.5],
             children: vec![
                 Plan::Host(12),
-                Plan::Split { row: false, sizes: vec![0.25, 0.75], children: vec![Plan::Local, Plan::Host(3)] },
+                Plan::Split {
+                    row: false,
+                    sizes: vec![0.25, 0.75],
+                    children: vec![Plan::Local, Plan::Host(3)],
+                },
             ],
         };
         let text = plan.encode();
@@ -224,7 +261,9 @@ mod tests {
         let plan = Plan::decode("r[0.5:h1,0.25:h2,0.25:h3]").unwrap();
         let pruned = plan.prune(&mut |p| *p != Plan::Host(1)).unwrap();
         assert_eq!(pruned, Plan::decode("r[0.5:h2,0.5:h3]").unwrap());
-        let one = Plan::decode("c[0.5:h1,0.5:h2]").unwrap().prune(&mut |p| *p == Plan::Host(2));
+        let one = Plan::decode("c[0.5:h1,0.5:h2]")
+            .unwrap()
+            .prune(&mut |p| *p == Plan::Host(2));
         assert_eq!(one, Some(Plan::Host(2)));
     }
 }

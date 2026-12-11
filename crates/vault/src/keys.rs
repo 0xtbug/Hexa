@@ -28,9 +28,15 @@ pub(crate) fn import(text: &str, passphrase: Option<&str>) -> Result<ParsedKey> 
     let passphrase = passphrase.filter(|p| !p.is_empty());
     let key = decode_secret_key(text.trim(), passphrase).map_err(|e| {
         if passphrase.is_none() {
-            anyhow::anyhow!(hexa_i18n::tf!("The key could not be read. If it has a passphrase, enter it. ({e})", "Kunci tidak terbaca. Kalau kunci ini berpassphrase, isi passphrase-nya. ({e})"))
+            anyhow::anyhow!(hexa_i18n::tf!(
+                "The key could not be read. If it has a passphrase, enter it. ({e})",
+                "Kunci tidak terbaca. Kalau kunci ini berpassphrase, isi passphrase-nya. ({e})"
+            ))
         } else {
-            anyhow::anyhow!(hexa_i18n::tf!("Wrong key or passphrase. ({e})", "Kunci atau passphrase salah. ({e})"))
+            anyhow::anyhow!(hexa_i18n::tf!(
+                "Wrong key or passphrase. ({e})",
+                "Kunci atau passphrase salah. ({e})"
+            ))
         }
     })?;
     describe(&key)

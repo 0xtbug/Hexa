@@ -3,25 +3,27 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
-use hexa_terminal::TerminalStyle;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use hexa_store::Store;
 use hexa_i18n::Language;
+use hexa_store::Store;
+use hexa_terminal::TerminalStyle;
 use hexa_theme::Appearance;
 
-use crate::keymap::{KeyCommand, apply_keymap, binding_text, is_overridden, set_shortcut, shortcut_of};
+use crate::keymap::{
+    KeyCommand, apply_keymap, binding_text, is_overridden, set_shortcut, shortcut_of,
+};
 
 /// The keymap changed; views showing shortcut hints may want to redraw.
 pub struct SettingsEvent;
@@ -57,7 +59,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Search commands or keys…", "Cari perintah atau tombol…")));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(hexa_i18n::t(
+                "Search commands or keys…",
+                "Cari perintah atau tombol…",
+            ))
+        });
         let subscriptions = vec![cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -98,37 +105,51 @@ impl SettingsView {
         let store = self.store.clone();
         let capture = cx.new(|cx| ShortcutCapture::new(ix, commands, store, cx));
         let focus = capture.read(cx).focus_handle.clone();
-        let title: SharedString = hexa_i18n::tf!("Shortcut for \"{}\"", "Shortcut untuk \"{}\"", self.commands[ix].label()).into();
+        let title: SharedString = hexa_i18n::tf!(
+            "Shortcut for \"{}\"",
+            "Shortcut untuk \"{}\"",
+            self.commands[ix].label()
+        )
+        .into();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let save = capture.clone();
             let this_save = this.clone();
             let this_clear = this.clone();
-            dialog.title(title.clone()).close_button(false).child(capture.clone()).footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("clear-shortcut")
-                            .label(hexa_i18n::t("No shortcut", "Tanpa shortcut"))
-                            .on_click(move |_, window, cx| {
-                                _ = this_clear.update(cx, |this, cx| this.set(ix, Some(""), cx));
-                                window.close_dialog(cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .label(hexa_i18n::t("Cancel", "Batal"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(Button::new("save").primary().label(hexa_i18n::t("Save", "Simpan")).on_click(
-                        move |_, window, cx| {
-                            let Some(shortcut) = save.read(cx).shortcut(cx) else {
-                                return;
-                            };
-                            _ = this_save.update(cx, |this, cx| this.set(ix, Some(&shortcut), cx));
-                            window.close_dialog(cx);
-                        },
-                    )),
-            )
+            dialog
+                .title(title.clone())
+                .close_button(false)
+                .child(capture.clone())
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("clear-shortcut")
+                                .label(hexa_i18n::t("No shortcut", "Tanpa shortcut"))
+                                .on_click(move |_, window, cx| {
+                                    _ = this_clear
+                                        .update(cx, |this, cx| this.set(ix, Some(""), cx));
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("cancel")
+                                .label(hexa_i18n::t("Cancel", "Batal"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("save")
+                                .primary()
+                                .label(hexa_i18n::t("Save", "Simpan"))
+                                .on_click(move |_, window, cx| {
+                                    let Some(shortcut) = save.read(cx).shortcut(cx) else {
+                                        return;
+                                    };
+                                    _ = this_save
+                                        .update(cx, |this, cx| this.set(ix, Some(&shortcut), cx));
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                )
         });
         window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
@@ -195,7 +216,10 @@ impl SettingsView {
                                 .ghost()
                                 .icon(IconName::Pencil)
                                 .tooltip(hexa_i18n::t("Change shortcut", "Ubah shortcut"))
-                                .accessibility_label(hexa_i18n::t("Change shortcut", "Ubah shortcut"))
+                                .accessibility_label(hexa_i18n::t(
+                                    "Change shortcut",
+                                    "Ubah shortcut",
+                                ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.edit_shortcut(ix, window, cx)
                                 })),
@@ -206,9 +230,14 @@ impl SettingsView {
                                 .ghost()
                                 .icon(IconName::RotateCcw)
                                 .tooltip(hexa_i18n::t("Reset to default", "Kembalikan ke bawaan"))
-                                .accessibility_label(hexa_i18n::t("Reset to default", "Kembalikan ke bawaan"))
+                                .accessibility_label(hexa_i18n::t(
+                                    "Reset to default",
+                                    "Kembalikan ke bawaan",
+                                ))
                                 .disabled(!overridden)
-                                .on_click(cx.listener(move |this, _, _, cx| this.set(ix, None, cx))),
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.set(ix, None, cx)),
+                                ),
                         )
                         .into_any_element(),
                 )
@@ -230,7 +259,10 @@ impl SettingsView {
                         .p_2()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(hexa_i18n::tf!("No commands match \"{query}\"", "Tidak ada perintah yang cocok dengan \"{query}\"")),
+                        .child(hexa_i18n::tf!(
+                            "No commands match \"{query}\"",
+                            "Tidak ada perintah yang cocok dengan \"{query}\""
+                        )),
                 )
             })
             .children(rows)
@@ -238,7 +270,10 @@ impl SettingsView {
 }
 
 fn heading(text: &'static str) -> impl IntoElement {
-    div().text_sm().font_weight(FontWeight::SEMIBOLD).child(text)
+    div()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
 }
 
 impl Render for SettingsView {
@@ -422,7 +457,12 @@ struct ShortcutCapture {
 }
 
 impl ShortcutCapture {
-    fn new(ix: usize, commands: Rc<Vec<KeyCommand>>, store: Rc<Store>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        ix: usize,
+        commands: Rc<Vec<KeyCommand>>,
+        store: Rc<Store>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             ix,
             commands,

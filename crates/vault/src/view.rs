@@ -8,8 +8,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    scroll::ScrollableElement as _, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, scroll::ScrollableElement as _, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -51,7 +51,8 @@ impl VaultView {
                 .masked(true)
                 .placeholder(hexa_i18n::t("Old master password", "Master password lama"))
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Search", "Cari")));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Search", "Cari")));
         let subscriptions = vec![
             cx.subscribe(&vault, |_, _, _: &VaultEvent, cx| cx.notify()),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -81,7 +82,8 @@ impl VaultView {
         match self.vault.update(cx, |v, cx| v.unlock(&password, cx)) {
             Ok(()) => {
                 self.error = None;
-                self.password.update(cx, |s, cx| s.set_value("", window, cx));
+                self.password
+                    .update(cx, |s, cx| s.set_value("", window, cx));
             }
             Err(err) => self.error = Some(err.to_string().into()),
         }
@@ -92,7 +94,11 @@ impl VaultView {
     /// password: after it is given, the vault opens on its own.
     fn render_gate(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let problem = self.vault.read(cx).problem().map(|p| SharedString::from(p.to_string()));
+        let problem = self
+            .vault
+            .read(cx)
+            .problem()
+            .map(|p| SharedString::from(p.to_string()));
         v_flex()
             .size_full()
             .items_center()
@@ -150,12 +156,16 @@ impl VaultView {
     fn confirm_delete(&self, identity: &Identity, window: &mut Window, cx: &mut Context<Self>) {
         let vault = self.vault.clone();
         let id = identity.id;
-        let title: SharedString = hexa_i18n::tf!("Delete \"{}\"?", "Hapus \"{}\"?", identity.name).into();
+        let title: SharedString =
+            hexa_i18n::tf!("Delete \"{}\"?", "Hapus \"{}\"?", identity.name).into();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let vault = vault.clone();
             alert
                 .title(title.clone())
-                .description(hexa_i18n::t("Hosts that use this identity will need another one.", "Host yang memakai identitas ini harus diberi identitas lain."))
+                .description(hexa_i18n::t(
+                    "Hosts that use this identity will need another one.",
+                    "Host yang memakai identitas ini harus diberi identitas lain.",
+                ))
                 .confirm()
                 .cancel_text(hexa_i18n::t("Cancel", "Batal"))
                 .ok_text(hexa_i18n::t("Delete", "Hapus"))
@@ -219,11 +229,17 @@ impl VaultView {
                             .ghost()
                             .icon(IconName::Copy)
                             .tooltip(hexa_i18n::t("Copy public key", "Salin public key"))
-                            .accessibility_label(hexa_i18n::t("Copy public key", "Salin public key"))
+                            .accessibility_label(hexa_i18n::t(
+                                "Copy public key",
+                                "Salin public key",
+                            ))
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
-                                window.push_notification(hexa_i18n::t("Public key copied", "Public key disalin"), cx);
+                                window.push_notification(
+                                    hexa_i18n::t("Public key copied", "Public key disalin"),
+                                    cx,
+                                );
                             }),
                     ),
             )
@@ -233,18 +249,29 @@ impl VaultView {
             let key = identity.public_key.clone();
             let this = this.clone();
             menu.when_some(key, |menu, key| {
-                menu.item(PopupMenuItem::new(hexa_i18n::t("Copy public key", "Salin public key")).on_click(move |_, window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
-                    window.push_notification(hexa_i18n::t("Public key copied", "Public key disalin"), cx);
-                }))
+                menu.item(
+                    PopupMenuItem::new(hexa_i18n::t("Copy public key", "Salin public key"))
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
+                            window.push_notification(
+                                hexa_i18n::t("Public key copied", "Public key disalin"),
+                                cx,
+                            );
+                        }),
+                )
             })
-            .item(PopupMenuItem::new(hexa_i18n::t("Delete", "Hapus")).on_click(move |_, window, cx| {
-                let identity = identity.clone();
-                let this = this.clone();
-                window.defer(cx, move |window, cx| {
-                    _ = this.update(cx, |this, cx| this.confirm_delete(&identity, window, cx));
-                });
-            }))
+            .item(
+                PopupMenuItem::new(hexa_i18n::t("Delete", "Hapus")).on_click(
+                    move |_, window, cx| {
+                        let identity = identity.clone();
+                        let this = this.clone();
+                        window.defer(cx, move |window, cx| {
+                            _ = this
+                                .update(cx, |this, cx| this.confirm_delete(&identity, window, cx));
+                        });
+                    },
+                ),
+            )
         })
         .into_any_element()
     }
@@ -258,18 +285,27 @@ impl VaultView {
             .filter(|i| {
                 query.is_empty()
                     || i.name.to_lowercase().contains(&query)
-                    || i.username.as_deref().is_some_and(|u| u.to_lowercase().contains(&query))
+                    || i.username
+                        .as_deref()
+                        .is_some_and(|u| u.to_lowercase().contains(&query))
             })
             .collect();
         let (keys, passwords): (Vec<_>, Vec<_>) = identities
             .into_iter()
             .partition(|i| i.kind == IdentityKind::Key);
-        let keys: Vec<_> = keys.into_iter().map(|i| self.render_identity(i, cx)).collect();
+        let keys: Vec<_> = keys
+            .into_iter()
+            .map(|i| self.render_identity(i, cx))
+            .collect();
         let passwords: Vec<_> = passwords
             .into_iter()
             .map(|i| self.render_identity(i, cx))
             .collect();
-        let columns = if self.as_list { 1 } else { ui::columns(ui::page_width(window), window) };
+        let columns = if self.as_list {
+            1
+        } else {
+            ui::columns(ui::page_width(window), window)
+        };
         let this = cx.entity().downgrade();
         let theme = cx.theme().clone();
 
@@ -396,7 +432,13 @@ impl Render for VaultView {
                         .size_full()
                         .flex()
                         .flex_row()
-                        .child(div().flex_1().min_w_0().h_full().child(self.render_list(window, cx)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(self.render_list(window, cx)),
+                        )
                         .children(self.render_panel(cx)),
                 )
             } else {
@@ -430,7 +472,12 @@ impl VaultView {
                         .h(rems(3.25))
                         .px_4()
                         .items_center()
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(mode.title()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(mode.title()),
+                        )
                         .child(
                             Button::new("close-identity-panel")
                                 .ghost()
@@ -524,7 +571,8 @@ impl IdentityForm {
         Self {
             mode,
             vault,
-            name: cx.new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Label", "Label"))),
+            name: cx
+                .new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Label", "Label"))),
             username: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(match mode {
                     FormMode::Password => hexa_i18n::t("Username", "Nama pengguna"),
@@ -535,7 +583,10 @@ impl IdentityForm {
                 InputState::new(window, cx)
                     .masked(true)
                     .placeholder(match mode {
-                        FormMode::ImportKey => hexa_i18n::t("Passphrase, if the key has one", "Passphrase, kalau kuncinya punya"),
+                        FormMode::ImportKey => hexa_i18n::t(
+                            "Passphrase, if the key has one",
+                            "Passphrase, kalau kuncinya punya",
+                        ),
                         _ => "Password",
                     })
             }),
@@ -576,21 +627,32 @@ impl IdentityForm {
         match self.mode {
             FormMode::Password => {
                 if username.is_none() {
-                    return self.fail(hexa_i18n::t("Username is required", "Nama pengguna wajib diisi"), cx);
+                    return self.fail(
+                        hexa_i18n::t("Username is required", "Nama pengguna wajib diisi"),
+                        cx,
+                    );
                 }
-                match self.vault.update(cx, |v, cx| v.add_password(&name, username, &secret, cx)) {
+                match self
+                    .vault
+                    .update(cx, |v, cx| v.add_password(&name, username, &secret, cx))
+                {
                     Ok(_) => self.saved(saved_message, window, cx),
                     Err(err) => self.fail(err, cx),
                 }
             }
             FormMode::ImportKey => {
                 if key_text.trim().is_empty() {
-                    return self.fail(hexa_i18n::t("Paste a private key or import a key file", "Tempel private key atau impor file key"), cx);
+                    return self.fail(
+                        hexa_i18n::t(
+                            "Paste a private key or import a key file",
+                            "Tempel private key atau impor file key",
+                        ),
+                        cx,
+                    );
                 }
-                match self
-                    .vault
-                    .update(cx, |v, cx| v.add_key(&name, username, &key_text, Some(&secret), cx))
-                {
+                match self.vault.update(cx, |v, cx| {
+                    v.add_key(&name, username, &key_text, Some(&secret), cx)
+                }) {
                     Ok(_) => self.saved(saved_message, window, cx),
                     Err(err) => self.fail(err, cx),
                 }
@@ -602,7 +664,8 @@ impl IdentityForm {
                 cx.notify();
                 let key_type = self.key_type;
                 let comment = format!("hexa:{name}");
-                let task = cx.background_spawn(async move { crate::keys::generate(key_type, &comment) });
+                let task =
+                    cx.background_spawn(async move { crate::keys::generate(key_type, &comment) });
                 let message = hexa_i18n::tf!("Key \"{}\" created", "Key \"{}\" dibuat", name);
                 cx.spawn_in(window, async move |this, cx| {
                     let parsed = task.await;
@@ -622,7 +685,12 @@ impl IdentityForm {
         }
     }
 
-    fn load_key_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_key_file(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match std::fs::read_to_string(path) {
             Ok(text) => {
                 self.key_text
@@ -630,13 +698,18 @@ impl IdentityForm {
                 let empty = self.name.read(cx).value().trim().is_empty();
                 if empty && let Some(stem) = path.file_stem() {
                     let stem = stem.to_string_lossy().into_owned();
-                    self.name.update(cx, |state, cx| state.set_value(stem, window, cx));
+                    self.name
+                        .update(cx, |state, cx| state.set_value(stem, window, cx));
                 }
                 self.error = None;
                 cx.notify();
             }
             Err(err) => self.fail(
-                hexa_i18n::tf!("Could not read {}: {err}", "{} tidak bisa dibaca: {err}", path.display()),
+                hexa_i18n::tf!(
+                    "Could not read {}: {err}",
+                    "{} tidak bisa dibaca: {err}",
+                    path.display()
+                ),
                 cx,
             ),
         }

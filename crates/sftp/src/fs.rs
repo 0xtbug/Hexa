@@ -59,11 +59,15 @@ pub fn list_local(dir: &Path) -> Result<Vec<Entry>> {
             .collect());
     }
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(dir).with_context(|| hexa_i18n::tf!("reading {}", "membaca {}", dir.display()))? {
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| hexa_i18n::tf!("reading {}", "membaca {}", dir.display()))?
+    {
         let entry = entry?;
         let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
         // Follows a link, so a linked folder opens like a folder.
-        let Ok(meta) = std::fs::metadata(entry.path()).or_else(|_| entry.metadata()) else { continue };
+        let Ok(meta) = std::fs::metadata(entry.path()).or_else(|_| entry.metadata()) else {
+            continue;
+        };
         entries.push(Entry {
             name: entry.file_name().to_string_lossy().into_owned(),
             is_dir: meta.is_dir(),
@@ -104,9 +108,9 @@ fn local_mode(meta: &std::fs::Metadata) -> u32 {
 /// The parent of a local folder. Above a Windows drive root is "This PC"
 /// (an empty path); above that, nothing.
 pub fn local_parent(dir: &Path) -> Option<PathBuf> {
-    dir.parent().map(Path::to_path_buf).or_else(|| {
-        (cfg!(windows) && !dir.as_os_str().is_empty()).then(PathBuf::new)
-    })
+    dir.parent()
+        .map(Path::to_path_buf)
+        .or_else(|| (cfg!(windows) && !dir.as_os_str().is_empty()).then(PathBuf::new))
 }
 
 /// Joins remote POSIX paths.
@@ -153,10 +157,16 @@ impl Remote {
         channel
             .request_subsystem(true, "sftp")
             .await
-            .context(hexa_i18n::t("opening the SFTP subsystem", "membuka subsistem SFTP"))?;
+            .context(hexa_i18n::t(
+                "opening the SFTP subsystem",
+                "membuka subsistem SFTP",
+            ))?;
         let sftp = SftpSession::new(channel.into_stream())
             .await
-            .context(hexa_i18n::t("the server does not support SFTP", "server tidak mendukung SFTP"))?;
+            .context(hexa_i18n::t(
+                "the server does not support SFTP",
+                "server tidak mendukung SFTP",
+            ))?;
         Ok(Self {
             sftp: Arc::new(sftp),
             _connection: connection,

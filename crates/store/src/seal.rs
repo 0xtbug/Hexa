@@ -50,7 +50,10 @@ pub(crate) fn open(key: Option<&FieldKey>, text: String) -> String {
     };
     let bytes: Option<Vec<u8>> = (0..hex.len())
         .step_by(2)
-        .map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|b| u8::from_str_radix(b, 16).ok())
+        })
         .collect();
     let Some(bytes) = bytes.filter(|b| b.len() > NONCE_LEN) else {
         return LOCKED.to_string();

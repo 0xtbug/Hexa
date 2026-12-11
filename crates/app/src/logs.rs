@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_i18n::{t, tf};
@@ -52,10 +54,19 @@ impl LogsView {
         });
     }
 
-    fn render_row(&self, ix: usize, entry: HistoryEntry, now: i64, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &self,
+        ix: usize,
+        entry: HistoryEntry,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let (icon, kind) = match entry.kind.as_str() {
-            "local" => (IconName::SquareTerminal, t("Local terminal", "Terminal lokal")),
+            "local" => (
+                IconName::SquareTerminal,
+                t("Local terminal", "Terminal lokal"),
+            ),
             "sftp" => (IconName::Folder, "SFTP"),
             "forward" => (IconName::Forward, "Port Forwarding"),
             _ => (IconName::Server, "SSH"),
@@ -74,12 +85,23 @@ impl LogsView {
             format!("{kind}, {}", entry.target)
         };
         let failed = entry.error.is_some();
-        let (status_icon, status_color, status_text): (IconName, Hsla, SharedString) = match &entry.error {
-            None if local => (IconName::CircleCheck, theme.success, t("Opened", "Dibuka").into()),
-            None => (IconName::CircleCheck, theme.success, t("Connected", "Tersambung").into()),
-            Some(e) if e.is_empty() => (IconName::CircleX, theme.danger, t("Failed", "Gagal").into()),
-            Some(e) => (IconName::CircleX, theme.danger, e.clone().into()),
-        };
+        let (status_icon, status_color, status_text): (IconName, Hsla, SharedString) =
+            match &entry.error {
+                None if local => (
+                    IconName::CircleCheck,
+                    theme.success,
+                    t("Opened", "Dibuka").into(),
+                ),
+                None => (
+                    IconName::CircleCheck,
+                    theme.success,
+                    t("Connected", "Tersambung").into(),
+                ),
+                Some(e) if e.is_empty() => {
+                    (IconName::CircleX, theme.danger, t("Failed", "Gagal").into())
+                }
+                Some(e) => (IconName::CircleX, theme.danger, e.clone().into()),
+            };
         let reconnect = entry.host_id.filter(|_| entry.kind != "local");
         let sftp = entry.kind == "sftp";
         ui::card(
@@ -92,9 +114,9 @@ impl LogsView {
         )
         .when(reconnect.is_none(), |this| this.cursor_default())
         .when_some(reconnect, |this, host_id| {
-            this.on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(LogsEvent::Reconnect { host_id, sftp })
-            }))
+            this.on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(LogsEvent::Reconnect { host_id, sftp })),
+            )
         })
         .child(
             h_flex()
@@ -109,12 +131,19 @@ impl LogsView {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(if failed { theme.danger } else { theme.muted_foreground })
+                        .text_color(if failed {
+                            theme.danger
+                        } else {
+                            theme.muted_foreground
+                        })
                         .child(status_text.clone()),
                 )
                 .child(Icon::new(status_icon).small().text_color(status_color))
                 .child(div().flex_shrink_0().child(ago(now - entry.at)))
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(status_text.clone()).build(window, cx)),
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(status_text.clone())
+                        .build(window, cx)
+                }),
         )
         .into_any_element()
     }
@@ -151,7 +180,9 @@ impl Render for LogsView {
                         .icon(IconName::Trash)
                         .label(t("Clear logs", "Hapus log"))
                         .disabled(empty)
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm_clear(window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.confirm_clear(window, cx)),
+                        ),
                 ),
             )
             .child(if empty {
@@ -167,7 +198,10 @@ impl Render for LogsView {
                 .into_any_element()
             } else {
                 ui::page_body("logs")
-                    .child(ui::section(t("Logs", "Log"), v_flex().gap_2().children(rows)))
+                    .child(ui::section(
+                        t("Logs", "Log"),
+                        v_flex().gap_2().children(rows),
+                    ))
                     .into_any_element()
             })
     }

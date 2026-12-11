@@ -28,7 +28,13 @@ pub fn render(cx: &mut App) -> AnyElement {
             .py_3()
             .items_center()
             .child(Icon::new(icon).small().text_color(theme.muted_foreground))
-            .child(div().w(rems(8.)).text_sm().text_color(theme.muted_foreground).child(label))
+            .child(
+                div()
+                    .w(rems(8.))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            )
             .child(div().flex_1().min_w_0().text_sm().truncate().child(value))
     };
     let divider = || div().h_px().bg(theme.border);
@@ -46,13 +52,29 @@ pub fn render(cx: &mut App) -> AnyElement {
         .border_1()
         .border_color(theme.border)
         .bg(theme.secondary)
-        .child(row(IconName::Info, hexa_i18n::t("Version", "Versi"), env!("CARGO_PKG_VERSION").into()))
+        .child(row(
+            IconName::Info,
+            hexa_i18n::t("Version", "Versi"),
+            env!("CARGO_PKG_VERSION").into(),
+        ))
         .child(divider())
-        .child(row(IconName::Cpu, hexa_i18n::t("Platform", "Platform"), platform))
+        .child(row(
+            IconName::Cpu,
+            hexa_i18n::t("Platform", "Platform"),
+            platform,
+        ))
         .child(divider())
-        .child(row(IconName::Scale, hexa_i18n::t("License", "Lisensi"), "Apache-2.0".into()))
+        .child(row(
+            IconName::Scale,
+            hexa_i18n::t("License", "Lisensi"),
+            "Apache-2.0".into(),
+        ))
         .child(divider())
-        .child(row(IconName::FolderOpen, hexa_i18n::t("Data folder", "Folder data"), folder))
+        .child(row(
+            IconName::FolderOpen,
+            hexa_i18n::t("Data folder", "Folder data"),
+            folder,
+        ))
         .child(divider())
         .child(update_row(cx));
 
@@ -114,35 +136,69 @@ fn update_row(cx: &mut App) -> impl IntoElement {
     let (text, failed): (SharedString, bool) = match &status {
         Status::Idle => (hexa_i18n::t("Not checked yet", "Belum dicek").into(), false),
         Status::Checking => (hexa_i18n::t("Checking…", "Mengecek…").into(), false),
-        Status::UpToDate => (hexa_i18n::t("Up to date", "Sudah versi terbaru").into(), false),
-        Status::Available(release) => (
-            hexa_i18n::tf!("Version {} is available", "Versi {} sudah tersedia", release.version).into(),
+        Status::UpToDate => (
+            hexa_i18n::t("Up to date", "Sudah versi terbaru").into(),
             false,
         ),
-        Status::Downloading { release, done, total } => {
+        Status::Available(release) => (
+            hexa_i18n::tf!(
+                "Version {} is available",
+                "Versi {} sudah tersedia",
+                release.version
+            )
+            .into(),
+            false,
+        ),
+        Status::Downloading {
+            release,
+            done,
+            total,
+        } => {
             let percent = (*done * 100).checked_div(*total).unwrap_or(0).min(100);
             (
-                hexa_i18n::tf!("Downloading {}… {percent}%", "Mengunduh {}… {percent}%", release.version).into(),
+                hexa_i18n::tf!(
+                    "Downloading {}… {percent}%",
+                    "Mengunduh {}… {percent}%",
+                    release.version
+                )
+                .into(),
                 false,
             )
         }
         Status::Ready(release) if updater::package(cx) == Package::WindowsSetup => (
-            hexa_i18n::tf!("Version {} is ready to install", "Versi {} siap dipasang", release.version).into(),
+            hexa_i18n::tf!(
+                "Version {} is ready to install",
+                "Versi {} siap dipasang",
+                release.version
+            )
+            .into(),
             false,
         ),
         Status::Ready(release) => (
-            hexa_i18n::tf!("Version {} is installed", "Versi {} sudah terpasang", release.version).into(),
+            hexa_i18n::tf!(
+                "Version {} is installed",
+                "Versi {} sudah terpasang",
+                release.version
+            )
+            .into(),
             false,
         ),
         Status::Downloaded(release, _) => (
-            hexa_i18n::tf!("Version {} is downloaded", "Versi {} sudah diunduh", release.version).into(),
+            hexa_i18n::tf!(
+                "Version {} is downloaded",
+                "Versi {} sudah diunduh",
+                release.version
+            )
+            .into(),
             false,
         ),
         Status::Failed(err) => (err.clone().into(), true),
     };
 
     let button = match &status {
-        Status::Available(release) if release.asset.is_none() || updater::package(cx) == Package::Unknown => {
+        Status::Available(release)
+            if release.asset.is_none() || updater::package(cx) == Package::Unknown =>
+        {
             let page = release.page.clone();
             Button::new("about-update")
                 .small()
@@ -188,7 +244,11 @@ fn update_row(cx: &mut App) -> impl IntoElement {
         .px_4()
         .py_3()
         .items_center()
-        .child(Icon::new(IconName::CircleArrowUp).small().text_color(theme.muted_foreground))
+        .child(
+            Icon::new(IconName::CircleArrowUp)
+                .small()
+                .text_color(theme.muted_foreground),
+        )
         .child(
             div()
                 .w(rems(8.))

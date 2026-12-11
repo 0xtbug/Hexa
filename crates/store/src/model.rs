@@ -203,7 +203,13 @@ pub struct HistoryEntry {
 }
 
 impl HistoryEntry {
-    pub fn now(kind: &str, host_id: Option<i64>, label: &str, target: &str, error: Option<String>) -> Self {
+    pub fn now(
+        kind: &str,
+        host_id: Option<i64>,
+        label: &str,
+        target: &str,
+        error: Option<String>,
+    ) -> Self {
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)

@@ -58,7 +58,9 @@ pub static SCHEMES: LazyLock<Vec<Scheme>> = LazyLock::new(|| {
         Vec::new()
     });
     for path in user_files() {
-        let loaded = std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|text| parse(&text));
+        let loaded = std::fs::read_to_string(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| parse(&text));
         match loaded {
             Ok(found) => {
                 for scheme in found {
@@ -97,7 +99,10 @@ fn user_files() -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
         .collect();
     files.sort();
     files
@@ -124,7 +129,11 @@ fn parse(text: &str) -> anyhow::Result<Vec<Scheme>> {
     file.schemes
         .into_iter()
         .map(|entry| {
-            let ansi: Vec<u32> = entry.ansi.iter().map(|c| color(c)).collect::<anyhow::Result<_>>()?;
+            let ansi: Vec<u32> = entry
+                .ansi
+                .iter()
+                .map(|c| color(c))
+                .collect::<anyhow::Result<_>>()?;
             let ansi: [u32; 16] = ansi
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("{}: \"ansi\" needs 16 colors", entry.name))?;
@@ -134,7 +143,12 @@ fn parse(text: &str) -> anyhow::Result<Vec<Scheme>> {
                 name: Box::leak(entry.name.into_boxed_str()),
                 background: color(&entry.background)?,
                 foreground,
-                cursor: entry.cursor.as_deref().map(color).transpose()?.unwrap_or(foreground),
+                cursor: entry
+                    .cursor
+                    .as_deref()
+                    .map(color)
+                    .transpose()?
+                    .unwrap_or(foreground),
                 ansi,
             })
         })

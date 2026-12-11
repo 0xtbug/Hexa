@@ -147,7 +147,10 @@ pub fn apply(scheme: Option<&Scheme>, cx: &mut App) {
     // Reloads the registered Hexa theme for the current light/dark mode.
     Theme::change(mode, None, cx);
     let t = Theme::global(cx);
-    let base = Base { background: t.background, foreground: t.foreground };
+    let base = Base {
+        background: t.background,
+        foreground: t.foreground,
+    };
     cx.set_global(base);
     if let Some(scheme) = scheme {
         Theme::update(cx, |theme| paint(&mut theme.colors, scheme));

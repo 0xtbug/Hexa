@@ -96,7 +96,11 @@ impl AssetSource for AppAssets {
         if crate::about::LOGO.starts_with(path) {
             paths.push(crate::about::LOGO.into());
         }
-        paths.extend(hexa_theme::os::logo_paths().filter(|p| p.starts_with(path)).map(SharedString::from));
+        paths.extend(
+            hexa_theme::os::logo_paths()
+                .filter(|p| p.starts_with(path))
+                .map(SharedString::from),
+        );
         paths.sort();
         paths.dedup();
         Ok(paths)

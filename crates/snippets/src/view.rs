@@ -56,7 +56,10 @@ impl Focusable for SnippetsView {
 
 impl SnippetsView {
     pub fn new(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(hexa_i18n::t("Search snippets…", "Cari snippet…")));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(hexa_i18n::t("Search snippets…", "Cari snippet…"))
+        });
         let subscriptions = vec![cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -87,7 +90,10 @@ impl SnippetsView {
         });
         let tags = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(hexa_i18n::t("Tags, comma separated", "Tag, pisahkan dengan koma"))
+                .placeholder(hexa_i18n::t(
+                    "Tags, comma separated",
+                    "Tag, pisahkan dengan koma",
+                ))
                 .default_value(snippet.tags.join(", "))
         });
         let package = cx.new(|cx| {
@@ -162,7 +168,10 @@ impl SnippetsView {
             package,
         };
         if let Err(err) = self.store.save_snippet(&mut snippet) {
-            window.push_notification(hexa_i18n::tf!("Snippet not saved: {err}", "Snippet tidak tersimpan: {err}"), cx);
+            window.push_notification(
+                hexa_i18n::tf!("Snippet not saved: {err}", "Snippet tidak tersimpan: {err}"),
+                cx,
+            );
             return None;
         }
         editor.id = snippet.id;
@@ -217,7 +226,10 @@ impl SnippetsView {
                 if snippet.package.is_empty() {
                     continue;
                 }
-                match packages.iter_mut().find(|(name, _)| *name == snippet.package) {
+                match packages
+                    .iter_mut()
+                    .find(|(name, _)| *name == snippet.package)
+                {
                     Some((_, count)) => *count += 1,
                     None => packages.push((snippet.package.clone(), 1)),
                 }
@@ -264,29 +276,38 @@ impl SnippetsView {
                 let open = snippet.clone();
                 let group: SharedString = format!("snippet-card-{id}").into();
                 let ring = cx.theme().ring;
-                ui::card(("snippet", id as u64), group.clone(), (IconName::Braces, None), snippet.name.clone(), first_line, cx)
-                    .aria_selected(active)
-                    .when(active, |this| this.border_color(ring))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open(open.clone(), window, cx)))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .invisible()
-                            .group_hover(group, |this| this.visible())
-                            .child(
-                                Button::new(("run-card", id as u64))
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::Play)
-                                    .tooltip(hexa_i18n::t("Run", "Jalankan"))
-                                    .accessibility_label(hexa_i18n::t("Run", "Jalankan"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(SnippetsEvent::Run(id));
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
+                ui::card(
+                    ("snippet", id as u64),
+                    group.clone(),
+                    (IconName::Braces, None),
+                    snippet.name.clone(),
+                    first_line,
+                    cx,
+                )
+                .aria_selected(active)
+                .when(active, |this| this.border_color(ring))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open(open.clone(), window, cx)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .invisible()
+                        .group_hover(group, |this| this.visible())
+                        .child(
+                            Button::new(("run-card", id as u64))
+                                .small()
+                                .ghost()
+                                .icon(IconName::Play)
+                                .tooltip(hexa_i18n::t("Run", "Jalankan"))
+                                .accessibility_label(hexa_i18n::t("Run", "Jalankan"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(SnippetsEvent::Run(id));
+                                })),
+                        ),
+                )
+                .into_any_element()
             })
             .collect();
         let empty = self.snippets.is_empty();
@@ -305,7 +326,11 @@ impl SnippetsView {
                             cx.notify();
                         })),
                 )
-                .child(Icon::new(IconName::ChevronRight).small().text_color(cx.theme().muted_foreground))
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .small()
+                        .text_color(cx.theme().muted_foreground),
+                )
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(package))
         });
 
@@ -395,12 +420,13 @@ impl SnippetsView {
             .child(
                 h_flex()
                     .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if editor.id == 0 { hexa_i18n::t("New snippet", "Snippet baru") } else { hexa_i18n::t("Edit snippet", "Edit snippet") }),
-                    )
+                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(
+                        if editor.id == 0 {
+                            hexa_i18n::t("New snippet", "Snippet baru")
+                        } else {
+                            hexa_i18n::t("Edit snippet", "Edit snippet")
+                        },
+                    ))
                     .child(
                         Button::new("close-snippet")
                             .ghost()
@@ -414,7 +440,12 @@ impl SnippetsView {
                             })),
                     ),
             )
-            .child(v_flex().gap_1().child(label(hexa_i18n::t("Name", "Nama"))).child(Input::new(&editor.name)))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(label(hexa_i18n::t("Name", "Nama")))
+                    .child(Input::new(&editor.name)),
+            )
             .child(
                 v_flex()
                     .gap_1()
@@ -434,8 +465,18 @@ impl SnippetsView {
                             .map(|v| Tag::secondary().small().child(format!("{{{{{v}}}}}"))),
                     ),
             )
-            .child(v_flex().gap_1().child(label(hexa_i18n::t("Package", "Paket"))).child(Input::new(&editor.package).small()))
-            .child(v_flex().gap_1().child(label("Tag")).child(Input::new(&editor.tags).small()))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(label(hexa_i18n::t("Package", "Paket")))
+                    .child(Input::new(&editor.package).small()),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(label("Tag"))
+                    .child(Input::new(&editor.tags).small()),
+            )
             .when_some(editor.error.clone(), |this, error| {
                 this.child(div().text_sm().text_color(theme.danger).child(error))
             })
@@ -448,8 +489,14 @@ impl SnippetsView {
                             .small()
                             .ghost()
                             .icon(IconName::Trash)
-                            .label(if editor.id == 0 { hexa_i18n::t("Discard", "Buang") } else { hexa_i18n::t("Delete", "Hapus") })
-                            .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx))),
+                            .label(if editor.id == 0 {
+                                hexa_i18n::t("Discard", "Buang")
+                            } else {
+                                hexa_i18n::t("Delete", "Hapus")
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)),
+                            ),
                     )
                     .child(div().flex_1())
                     .child(
@@ -458,7 +505,10 @@ impl SnippetsView {
                             .label(hexa_i18n::t("Save", "Simpan"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.save(window, cx).is_some() {
-                                    window.push_notification(hexa_i18n::t("Snippet saved", "Snippet tersimpan"), cx);
+                                    window.push_notification(
+                                        hexa_i18n::t("Snippet saved", "Snippet tersimpan"),
+                                        cx,
+                                    );
                                 }
                             })),
                     )
@@ -468,7 +518,10 @@ impl SnippetsView {
                             .primary()
                             .icon(IconName::Play)
                             .label(hexa_i18n::t("Run", "Jalankan"))
-                            .tooltip(hexa_i18n::t("Save, then run in open sessions", "Simpan, lalu jalankan di sesi terbuka"))
+                            .tooltip(hexa_i18n::t(
+                                "Save, then run in open sessions",
+                                "Simpan, lalu jalankan di sesi terbuka",
+                            ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(id) = this.save(window, cx) {
                                     cx.emit(SnippetsEvent::Run(id));

@@ -79,7 +79,9 @@ impl QuickConnect {
             None => return None,
         };
         let (address, port) = match (host.rsplit_once(':'), port) {
-            (Some((address, p)), None) if !address.contains(':') => (address, Some(p.parse().ok()?)),
+            (Some((address, p)), None) if !address.contains(':') => {
+                (address, Some(p.parse().ok()?))
+            }
             _ => (host, port),
         };
         if address.is_empty() {
@@ -102,12 +104,20 @@ mod tests {
         let q = |s| QuickConnect::parse(s);
         assert_eq!(
             q("root@10.0.0.5"),
-            Some(QuickConnect { address: "10.0.0.5".into(), port: 22, username: Some("root".into()) })
+            Some(QuickConnect {
+                address: "10.0.0.5".into(),
+                port: 22,
+                username: Some("root".into())
+            })
         );
         assert_eq!(q("deploy@web:2222").map(|c| c.port), Some(2222));
         assert_eq!(
             q("ssh -p 2200 db.local"),
-            Some(QuickConnect { address: "db.local".into(), port: 2200, username: None })
+            Some(QuickConnect {
+                address: "db.local".into(),
+                port: 2200,
+                username: None
+            })
         );
         assert_eq!(q("prod api"), None);
         assert_eq!(q("web"), None);

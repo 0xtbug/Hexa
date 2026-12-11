@@ -5,8 +5,8 @@ use gpui_kit::*;
 use hexa_terminal::{TerminalEvent, TerminalView};
 
 use crate::section::Section;
-use hexa_theme::ui;
 use crate::workspace::Workspace;
+use hexa_theme::ui;
 
 /// A sidebar destination: the section's view, or, until its milestone lands,
 /// a note on what it will hold.
@@ -123,9 +123,18 @@ impl Render for SectionPanel {
         let (title, description) = match self.section {
             Section::History => (
                 hexa_i18n::t("No logs yet", "Belum ada log"),
-                hexa_i18n::t("Session history and connection results will show up here.", "Riwayat sesi dan hasil koneksi akan muncul di sini."),
+                hexa_i18n::t(
+                    "Session history and connection results will show up here.",
+                    "Riwayat sesi dan hasil koneksi akan muncul di sini.",
+                ),
             ),
-            _ => (self.section.label(), hexa_i18n::t("This page is not available yet.", "Halaman ini belum tersedia.")),
+            _ => (
+                self.section.label(),
+                hexa_i18n::t(
+                    "This page is not available yet.",
+                    "Halaman ini belum tersedia.",
+                ),
+            ),
         };
         let _ = &self.workspace;
         div()
@@ -236,11 +245,10 @@ impl Render for TerminalPanel {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(hexa_i18n::t("The terminal could not be opened", "Terminal tidak bisa dibuka")),
-                )
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(hexa_i18n::t(
+                    "The terminal could not be opened",
+                    "Terminal tidak bisa dibuka",
+                )))
                 .child(
                     div()
                         .text_sm()
