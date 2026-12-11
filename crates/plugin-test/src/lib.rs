@@ -24,14 +24,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use hexa_plugin_runtime::{
-    ApiVersion, CallError, CommandSpec, DecorChange, Effect, Engine, Event, HostCtx, Instance,
-    LocalSource, Manifest, Permission, exec_done_event, load_component, session_activated_event,
+    ApiVersion, CallError, CommandSpec, Effect, Engine, Event, HostCtx, Instance, LocalSource,
+    Manifest, Permission, exec_done_event, load_component, session_activated_event,
 };
 use serde_json::{Value, json};
 
 pub use hexa_plugin_runtime::{
-    Level, LocalStats, Panel, RemoteOutput, SessionInfo, SessionKind, StatusItem, TraceEntry,
-    Widget,
+    DecorChange, Level, LocalStats, Panel, RemoteOutput, SessionInfo, SessionKind, StatusItem,
+    TraceEntry, Widget, WorldState,
 };
 
 /// The plugin a crate builds with `cargo hexa build`.
@@ -223,7 +223,9 @@ impl Harness {
             .set_sessions(self.active, self.sessions.clone());
     }
 
-    /// Commands starting with `prefix` print `stdout` and exit 0.
+    /// Commands starting with `prefix` print `stdout` and exit 0. When
+    /// several rules match, the newest wins, so a test can change what a
+    /// server answers from one sample to the next.
     pub fn on_exec(&mut self, prefix: &str, stdout: &str) {
         self.on_exec_output(
             prefix,
@@ -288,6 +290,11 @@ impl Harness {
             }
         }
         self.now = until;
+    }
+
+    /// One frame for a plugin that draws decorations.
+    pub fn tick(&mut self, state: WorldState) {
+        self.call(|i| i.call_tick(state));
     }
 
     pub fn run_command(&mut self, id: &str) {
@@ -448,6 +455,7 @@ impl Harness {
                 } else {
                     self.fakes
                         .iter()
+                        .rev()
                         .find(|f| command.starts_with(&f.prefix))
                         .map_or_else(
                             || Err(format!("no fake output for `{command}` (on_exec)")),

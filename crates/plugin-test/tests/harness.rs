@@ -108,3 +108,17 @@ fn budget_overrun_stops_plugin() {
     let reason = h.stopped().unwrap();
     assert!(reason.contains("200 ms"), "{reason}");
 }
+
+#[test]
+fn newest_exec_rule_wins() {
+    let mut h = monitor();
+    h.session_active(ssh("web-1"));
+    h.on_exec("cat /proc/stat", "ab\n");
+    h.advance(Duration::from_secs(2));
+    h.advance(Duration::ZERO);
+    assert_eq!(h.status_text(0).as_deref(), Some("cpu 2"));
+    h.on_exec("cat /proc/stat", "abcd\n");
+    h.advance(Duration::from_secs(2));
+    h.advance(Duration::ZERO);
+    assert_eq!(h.status_text(0).as_deref(), Some("cpu 4"));
+}
