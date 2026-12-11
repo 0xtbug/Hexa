@@ -139,6 +139,7 @@ Set `HEXA_DATA_DIR` to a scratch folder to try things without touching your own 
 - [Security](docs/security.md): what is encrypted and how.
 - [Architecture](docs/architecture.md): how the crates fit together.
 - [Releases](docs/release.md): branches, CI, and packages.
+- [Plugins](docs/plugins.md): design draft for the plugin API.
 
 ## Contributing
 

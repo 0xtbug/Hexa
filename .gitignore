@@ -1,2 +1,4 @@
 /target
 /.cache
+/plugins/*/target
+/plugins/examples/*/target

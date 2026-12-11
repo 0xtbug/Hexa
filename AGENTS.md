@@ -13,6 +13,7 @@ Before changing code, read the files in `docs/` that cover the area you're touch
 - `docs/features.md`: what each feature does, terminal themes, and default shortcuts.
 - `docs/getting-started.md`: data folders, portable mode, and the test SSH server.
 - `docs/release.md`: branches, CI, and packaging.
+- `docs/plugins.md`: design draft for the WebAssembly plugin API. Read it before any plugin work.
 
 When a change alters behavior those docs describe (a feature, shortcut, data location, or security property), update the doc in the same change.
 
