@@ -7,7 +7,10 @@ use super::bindings_v2::hexa::plugin::{
     commands, decorations, events, host, local, remote, sessions, storage, timers, types, ui,
 };
 use super::{Effect, State, WorldState};
-use crate::{Panel, Permission, STATUS_SLOTS, StatusItem, Widget, clip_panel, clip_status};
+use crate::{
+    Panel, Permission, STATUS_SLOTS, SessionInfo, SessionKind, StatusItem, Widget, append_line,
+    clip_panel, clip_status,
+};
 
 fn level(level: types::Level) -> v1::types::Level {
     match level {
@@ -121,8 +124,6 @@ impl decorations::Host for State {
     }
 }
 
-const NOT_YET: &str = "not available yet";
-
 impl timers::Host for State {
     fn set_interval(&mut self, ms: u32) -> u32 {
         self.timers.set(self.now, ms, true)
@@ -137,13 +138,35 @@ impl timers::Host for State {
     }
 }
 
+pub(crate) fn session(s: &SessionInfo) -> sessions::Session {
+    sessions::Session {
+        id: s.id,
+        kind: match s.kind {
+            SessionKind::Ssh => sessions::Kind::Ssh,
+            SessionKind::Telnet => sessions::Kind::Telnet,
+            SessionKind::Serial => sessions::Kind::Serial,
+            SessionKind::Local => sessions::Kind::Local,
+        },
+        host_id: s.host_id,
+        label: s.label.clone(),
+        connected: s.connected,
+    }
+}
+
+// Without the `sessions` permission a plugin sees no sessions at all, the
+// same as when none are open.
 impl sessions::Host for State {
     fn active(&mut self) -> Option<sessions::Session> {
-        None
+        self.allowed(Permission::Sessions).ok()?;
+        let id = self.active_session?;
+        self.sessions.iter().find(|s| s.id == id).map(session)
     }
 
     fn all(&mut self) -> Vec<sessions::Session> {
-        Vec::new()
+        if self.allowed(Permission::Sessions).is_err() {
+            return Vec::new();
+        }
+        self.sessions.iter().map(session).collect()
     }
 }
 
@@ -180,8 +203,30 @@ impl local::Host for State {
 }
 
 impl remote::Host for State {
-    fn exec(&mut self, _session: u64, _command: String, _timeout_ms: u32) -> Result<u32, String> {
-        Err(NOT_YET.into())
+    fn exec(&mut self, session: u64, command: String, timeout_ms: u32) -> Result<u32, String> {
+        self.allowed(Permission::RemoteExec)?;
+        let target = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .ok_or_else(|| format!("no open session {session}"))?;
+        if target.kind != SessionKind::Ssh {
+            return Err("commands run only on SSH sessions".into());
+        }
+        // Every command is logged, so the user can see what a plugin ran.
+        append_line(
+            &self.ctx.log_path,
+            &format!("exec {}: {command}", target.label),
+        );
+        self.next_exec += 1;
+        let request = self.next_exec;
+        self.effects.push(Effect::Exec {
+            request,
+            session,
+            command,
+            timeout_ms,
+        });
+        Ok(request)
     }
 }
 

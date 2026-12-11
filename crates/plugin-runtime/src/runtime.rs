@@ -42,7 +42,7 @@ pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
 use bindings::hexa::plugin::{commands, decorations, host, storage, types};
 pub use bindings_v2::hexa::plugin::events::Event;
 
-use crate::{ApiVersion, LocalSource, Panel, StatusItem, Timers};
+use crate::{ApiVersion, LocalSource, Panel, RemoteOutput, SessionInfo, StatusItem, Timers};
 
 /// Time a call may run before it is stopped.
 pub const INIT_BUDGET: Duration = Duration::from_secs(1);
@@ -158,6 +158,36 @@ pub enum Effect {
         label: String,
         default: String,
     },
+    /// Run a command on an SSH session; answered with `Event::ExecDone`
+    /// (see [`exec_done_event`]).
+    Exec {
+        request: u32,
+        session: u64,
+        command: String,
+        timeout_ms: u32,
+    },
+}
+
+/// `session-activated`: the active session changed (`None`: none is).
+pub fn session_activated_event(session: Option<&SessionInfo>) -> Event {
+    Event::SessionActivated(session.map(v2::session))
+}
+
+pub fn session_opened_event(session: &SessionInfo) -> Event {
+    Event::SessionOpened(v2::session(session))
+}
+
+/// The event that tells a plugin how its `remote.exec` request ended.
+pub fn exec_done_event(request: u32, result: Result<RemoteOutput, String>) -> Event {
+    use bindings_v2::hexa::plugin::remote::Output;
+    Event::ExecDone((
+        request,
+        result.map(|o| Output {
+            exit_code: o.exit_code,
+            stdout: o.stdout,
+            stderr: o.stderr,
+        }),
+    ))
 }
 
 /// Why a call into a plugin failed.
@@ -226,6 +256,11 @@ pub(crate) struct State {
     /// The caller's clock at the start of the current call: real time in
     /// the worker, fake time in the test harness.
     pub(crate) now: Instant,
+    /// The open sessions as the host last told us.
+    pub(crate) sessions: Vec<SessionInfo>,
+    pub(crate) active_session: Option<u64>,
+    /// The last id handed out for an exec request.
+    pub(crate) next_exec: u32,
 }
 
 impl State {
@@ -429,6 +464,9 @@ impl Instance {
             timers: Timers::default(),
             next_dialog: 0,
             now: Instant::now(),
+            sessions: Vec::new(),
+            active_session: None,
+            next_exec: 0,
         };
         let mut store = Store::new(&engine.inner, state);
         store.limiter(|s| &mut s.limits);
@@ -523,6 +561,13 @@ impl Instance {
     }
 
     /// The time the next calls see, for timers.
+    /// The open sessions for `sessions.active()` and `sessions.all()`.
+    pub fn set_sessions(&mut self, active: Option<u64>, list: Vec<SessionInfo>) {
+        let state = self.store.data_mut();
+        state.active_session = active;
+        state.sessions = list;
+    }
+
     pub fn set_now(&mut self, now: Instant) {
         self.store.data_mut().now = now;
     }

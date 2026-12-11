@@ -5,6 +5,7 @@
 mod log;
 mod manifest;
 mod permission;
+mod sessions;
 #[cfg(feature = "engine")]
 mod timers;
 mod ui;
@@ -27,8 +28,10 @@ pub use permission::{Permission, Risk, new_permissions};
 pub use runtime::{
     COMMAND_BUDGET, CallError, CommandSpec, DecorChange, Effect, Engine, Event, HostCtx,
     INIT_BUDGET, Instance, KV_LIMIT, Level, MEMORY_LIMIT, Particles, Sprite, TICK_BUDGET,
-    WorldState, load_component,
+    WorldState, exec_done_event, load_component, session_activated_event, session_opened_event,
 };
+#[cfg(feature = "engine")]
+pub use sessions::{RemoteOutput, SessionInfo, SessionKind};
 #[cfg(feature = "engine")]
 pub use timers::{MIN_INTERVAL, Timers};
 pub use ui::{

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use hexa_plugin_runtime::{
     ApiVersion, Effect, Engine, Event, HostCtx, Instance, Level, LocalSource, LocalStats, Manifest,
-    Permission, Risk, load_component,
+    Permission, RemoteOutput, Risk, SessionInfo, SessionKind, exec_done_event, load_component,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -189,6 +189,113 @@ fn local_stats_come_from_the_source() {
         notes
             .iter()
             .any(|n| n.starts_with("local Ok") && n.contains("cores: 8")),
+        "{notes:?}"
+    );
+}
+
+fn web1(kind: SessionKind) -> SessionInfo {
+    SessionInfo {
+        id: 5,
+        kind,
+        host_id: Some(7),
+        label: "web-1".into(),
+        connected: true,
+    }
+}
+
+#[test]
+fn sessions_come_from_the_snapshot() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::Sessions]);
+    plugin.call_init().unwrap();
+    plugin.set_sessions(Some(5), vec![web1(SessionKind::Ssh)]);
+    plugin.call_event(Event::Click("sessions".into())).unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("sessions Some") && n.contains("web-1")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn exec_on_ssh_session_is_an_effect_and_logged() {
+    let (mut plugin, dir) = instance(
+        "events",
+        ApiVersion::V0_2,
+        &[Permission::Sessions, Permission::RemoteExec],
+    );
+    plugin.call_init().unwrap();
+    plugin.take_effects();
+    plugin.set_sessions(Some(5), vec![web1(SessionKind::Ssh)]);
+    plugin
+        .call_event(Event::Click("exec:5:echo hi".into()))
+        .unwrap();
+    let effects = plugin.take_effects();
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Exec { request: 1, session: 5, command, timeout_ms: 5000 } if command == "echo hi"
+        )),
+        "{effects:?}"
+    );
+    let log = std::fs::read_to_string(dir.path().join("plugin-test.log")).unwrap();
+    assert!(log.contains("exec web-1: echo hi"), "{log}");
+}
+
+#[test]
+fn local_session_cannot_exec() {
+    let (mut plugin, _dir) = instance(
+        "events",
+        ApiVersion::V0_2,
+        &[Permission::Sessions, Permission::RemoteExec],
+    );
+    plugin.call_init().unwrap();
+    plugin.set_sessions(Some(5), vec![web1(SessionKind::Local)]);
+    plugin
+        .call_event(Event::Click("exec:5:echo hi".into()))
+        .unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("exec Err") && n.contains("SSH")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn exec_without_permission_fails() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::Sessions]);
+    plugin.call_init().unwrap();
+    plugin.set_sessions(Some(5), vec![web1(SessionKind::Ssh)]);
+    plugin
+        .call_event(Event::Click("exec:5:echo hi".into()))
+        .unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("exec Err") && n.contains("remote.exec")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn exec_done_event_reaches_plugin() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+    plugin.call_init().unwrap();
+    let output = RemoteOutput {
+        exit_code: Some(0),
+        stdout: b"hi".to_vec(),
+        stderr: Vec::new(),
+    };
+    plugin.call_event(exec_done_event(1, Ok(output))).unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("Event::ExecDone((1, Ok")),
         "{notes:?}"
     );
 }

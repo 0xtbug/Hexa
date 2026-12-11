@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -16,10 +16,15 @@ use hexa_store::Store;
 
 use crate::Permission;
 use crate::decor::DecorState;
+use crate::exec::{Approval, ExecGate, GateDecision, GrantKey, Pending as ExecPending};
 use crate::registry::{Installed, Pending, Registry};
 use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
-use hexa_plugin_runtime::{Effect, Event, HostCtx, Level, LocalSource, SystemSource, WorldState};
+use hexa_plugin_runtime::{
+    Effect, Event, HostCtx, Level, LocalSource, RemoteOutput, SessionInfo, SystemSource,
+    WorldState, exec_done_event, session_activated_event, session_opened_event,
+};
+use hexa_session::WeakConnection;
 
 /// How often the host collects what plugins produced.
 const POLL: Duration = Duration::from_millis(50);
@@ -90,7 +95,18 @@ pub enum PluginHostEvent {
         label: String,
         default: String,
     },
+    /// Ask whether the plugin may run commands on a server; answer with
+    /// [`PluginHost::answer_exec`].
+    ApproveExec {
+        plugin_id: String,
+        plugin_name: String,
+        host_label: String,
+        key: GrantKey,
+    },
 }
+
+/// A finished command: plugin id, request id, result.
+type ExecResult = (String, u32, Result<RemoteOutput, String>);
 
 /// Every installed plugin and the threads of the enabled ones.
 pub struct PluginHost {
@@ -107,6 +123,13 @@ pub struct PluginHost {
     /// Whether stored values were already handed to the plugins.
     kv_sent: bool,
     animations: bool,
+    gate: ExecGate,
+    /// The open sessions as the app last reported them.
+    sessions: Vec<SessionInfo>,
+    active_session: Option<u64>,
+    connections: HashMap<u64, WeakConnection>,
+    /// Commands run on the session runtime and report back here.
+    exec_done: (mpsc::Sender<ExecResult>, mpsc::Receiver<ExecResult>),
 }
 
 impl EventEmitter<PluginHostEvent> for PluginHost {}
@@ -125,6 +148,11 @@ impl PluginHost {
             problems: Vec::new(),
             kv_sent: false,
             animations: true,
+            gate: ExecGate::default(),
+            sessions: Vec::new(),
+            active_session: None,
+            connections: HashMap::new(),
+            exec_done: mpsc::channel(),
         };
         host.rescan();
         host.kv_sent = host.store.can_read_sealed();
@@ -196,6 +224,14 @@ impl PluginHost {
             ctx,
             self.registry.cache_dir(),
         );
+        if plugin.granted().contains(&Permission::Sessions) {
+            worker.send(Request::Sessions {
+                active: self.active_session,
+                list: self.sessions.clone(),
+            });
+        }
+        let saved = self.store.host_grants(id).unwrap_or_default();
+        self.gate.set_saved(id, saved);
         self.workers.insert(id.to_string(), worker);
         self.seen.remove(id);
     }
@@ -205,6 +241,7 @@ impl PluginHost {
         self.book.remove_plugin(id);
         self.decor.remove_plugin(id);
         self.ui.remove_plugin(id);
+        self.gate.forget_plugin(id);
     }
 
     fn name_of(&self, id: &str) -> String {
@@ -267,6 +304,12 @@ impl PluginHost {
                         label,
                         default,
                     }),
+                    Effect::Exec {
+                        request,
+                        session,
+                        command,
+                        timeout_ms,
+                    } => self.request_exec(&id, &name, request, session, &command, timeout_ms, cx),
                 }
             }
             if self.seen.get(&id) != Some(&status) {
@@ -275,6 +318,7 @@ impl PluginHost {
                     self.book.remove_plugin(&id);
                     self.decor.remove_plugin(&id);
                     self.ui.remove_plugin(&id);
+                    self.gate.forget_plugin(&id);
                     cx.emit(PluginHostEvent::Notify(
                         Level::Error,
                         hexa_i18n::tf!("{} stopped: {}", "{} berhenti: {}", name, reason),
@@ -283,12 +327,158 @@ impl PluginHost {
                 self.seen.insert(id.clone(), status);
             }
         }
+        let finished: Vec<ExecResult> = self.exec_done.1.try_iter().collect();
+        for (plugin_id, request, result) in finished {
+            self.send_event(&plugin_id, exec_done_event(request, result));
+            if let Some(next) = self.gate.finished(&plugin_id) {
+                self.spawn_exec(next);
+            }
+        }
         if self.ui.take_ready_panels(Instant::now()) > 0 {
             changed = true;
         }
         if changed {
             cx.notify();
         }
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one effect's fields")]
+    fn request_exec(
+        &mut self,
+        plugin_id: &str,
+        plugin_name: &str,
+        request: u32,
+        session: u64,
+        command: &str,
+        timeout_ms: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(info) = self.sessions.iter().find(|s| s.id == session).cloned() else {
+            self.send_event(
+                plugin_id,
+                exec_done_event(request, Err("the session is closed".into())),
+            );
+            return;
+        };
+        match self
+            .gate
+            .request(plugin_id, request, &info, command, timeout_ms)
+        {
+            GateDecision::Run => self.spawn_exec(ExecPending {
+                plugin_id: plugin_id.to_string(),
+                request,
+                session,
+                command: command.to_string(),
+                timeout_ms,
+            }),
+            GateDecision::Ask { host_label } => cx.emit(PluginHostEvent::ApproveExec {
+                plugin_id: plugin_id.to_string(),
+                plugin_name: plugin_name.to_string(),
+                host_label,
+                key: GrantKey::of(&info),
+            }),
+            GateDecision::Queue => {}
+        }
+    }
+
+    fn spawn_exec(&self, pending: ExecPending) {
+        let connection = self.connections.get(&pending.session).cloned();
+        let done = self.exec_done.0.clone();
+        hexa_session::runtime().spawn(async move {
+            let result = crate::exec::run(connection, pending.command, pending.timeout_ms).await;
+            let _ = done.send((pending.plugin_id, pending.request, result));
+        });
+    }
+
+    /// The user answered an [`PluginHostEvent::ApproveExec`] dialog.
+    pub fn answer_exec(&mut self, plugin_id: &str, key: GrantKey, approval: Approval) {
+        if let (Approval::Always, GrantKey::Host(host)) = (approval, key)
+            && self.workers.contains_key(plugin_id)
+        {
+            let _ = self.store.grant_host(plugin_id, host);
+        }
+        let answered = self.gate.answer(plugin_id, key, approval);
+        for pending in answered.denied {
+            self.send_event(
+                plugin_id,
+                exec_done_event(pending.request, Err("denied by the user".into())),
+            );
+        }
+        for pending in answered.run {
+            self.spawn_exec(pending);
+        }
+    }
+
+    /// The app's open sessions changed (or the active one did). Plugins
+    /// with the `sessions` permission get the new list and events.
+    pub fn set_sessions(
+        &mut self,
+        active: Option<u64>,
+        list: Vec<SessionInfo>,
+        connections: HashMap<u64, WeakConnection>,
+    ) {
+        let mut events = Vec::new();
+        for session in &list {
+            if !self.sessions.iter().any(|s| s.id == session.id) {
+                events.push(session_opened_event(session));
+            }
+        }
+        for session in &self.sessions {
+            if !list.iter().any(|s| s.id == session.id) {
+                events.push(Event::SessionClosed(session.id));
+            }
+        }
+        if active != self.active_session {
+            events.push(session_activated_event(
+                active.and_then(|id| list.iter().find(|s| s.id == id)),
+            ));
+        }
+        let changed = !events.is_empty() || list != self.sessions;
+        self.sessions = list;
+        self.active_session = active;
+        self.connections = connections;
+        if !changed {
+            return;
+        }
+        for (id, worker) in &self.workers {
+            let allowed = self
+                .registry
+                .get(id)
+                .is_some_and(|p| p.granted().contains(&Permission::Sessions));
+            if !allowed {
+                continue;
+            }
+            worker.send(Request::Sessions {
+                active: self.active_session,
+                list: self.sessions.clone(),
+            });
+            for event in &events {
+                worker.send(Request::Event(event.clone()));
+            }
+        }
+    }
+
+    /// Saved hosts the plugin may run commands on, with their names.
+    pub fn host_grants(&self, plugin_id: &str) -> Vec<(i64, String)> {
+        let hosts = self.store.hosts().unwrap_or_default();
+        self.store
+            .host_grants(plugin_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| {
+                let name = hosts
+                    .iter()
+                    .find(|h| h.id == id)
+                    .map_or_else(|| format!("#{id}"), |h| h.label.clone());
+                (id, name)
+            })
+            .collect()
+    }
+
+    pub fn revoke_host(&mut self, plugin_id: &str, host_id: i64) -> Result<()> {
+        self.store.revoke_host(plugin_id, host_id)?;
+        self.gate.revoke(plugin_id, host_id);
+        Ok(())
     }
 
     /// Status items and panels the plugins show.

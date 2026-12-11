@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use hexa_plugin_runtime::append_line;
 use hexa_plugin_runtime::{
-    CallError, Effect, Engine, Event, HostCtx, Instance, Level, WorldState, load_component,
+    CallError, Effect, Engine, Event, HostCtx, Instance, Level, SessionInfo, WorldState,
+    load_component,
 };
 
 /// A message for a plugin's thread.
@@ -26,6 +27,11 @@ pub enum Request {
     KvUnlocked(BTreeMap<String, Vec<u8>>),
     /// Something for a 0.2 plugin's `on-event` (ignored by 0.1 plugins).
     Event(Event),
+    /// The open sessions now, for `sessions.active()` and `sessions.all()`.
+    Sessions {
+        active: Option<u64>,
+        list: Vec<SessionInfo>,
+    },
     Shutdown,
 }
 
@@ -203,6 +209,10 @@ impl Run {
                     Ok(())
                 }
                 Request::Event(event) => instance.call_event(event),
+                Request::Sessions { active, list } => {
+                    instance.set_sessions(active, list);
+                    Ok(())
+                }
                 Request::Shutdown => break,
             };
             if !self.finish(&mut instance, result, &log_path) {

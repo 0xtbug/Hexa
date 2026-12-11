@@ -143,6 +143,15 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (plugin_id, key)
     );
 "#,
+    // Hosts a plugin may run commands on ("Allow always"). Host ids alone
+    // don't name a server, so nothing here is sealed.
+    r#"
+    CREATE TABLE plugin_host_grants (
+        plugin_id TEXT NOT NULL,
+        host_id INTEGER NOT NULL,
+        PRIMARY KEY (plugin_id, host_id)
+    );
+"#,
 ];
 
 pub struct Store {
@@ -916,8 +925,37 @@ impl Store {
     pub fn remove_plugin(&self, id: &str) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM plugin_kv WHERE plugin_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM plugin_host_grants WHERE plugin_id = ?1",
+            params![id],
+        )?;
         tx.execute("DELETE FROM plugins WHERE id = ?1", params![id])?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Hosts the plugin may run commands on, by id, ascending.
+    pub fn host_grants(&self, plugin_id: &str) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT host_id FROM plugin_host_grants WHERE plugin_id = ?1 ORDER BY host_id",
+        )?;
+        let rows = stmt.query_map(params![plugin_id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn grant_host(&self, plugin_id: &str, host_id: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO plugin_host_grants (plugin_id, host_id) VALUES (?1, ?2)",
+            params![plugin_id, host_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn revoke_host(&self, plugin_id: &str, host_id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM plugin_host_grants WHERE plugin_id = ?1 AND host_id = ?2",
+            params![plugin_id, host_id],
+        )?;
         Ok(())
     }
 
@@ -1097,6 +1135,20 @@ mod tests {
         store.remove_plugin("a").unwrap();
         assert!(store.plugins().unwrap().is_empty());
         assert!(store.plugin_kv("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn host_grants_round_trip_and_removed_with_plugin() {
+        let store = Store::open_in_memory().unwrap();
+        store.save_plugin(&record("a")).unwrap();
+        store.grant_host("a", 7).unwrap();
+        store.grant_host("a", 3).unwrap();
+        store.grant_host("a", 7).unwrap();
+        assert_eq!(store.host_grants("a").unwrap(), vec![3, 7]);
+        store.revoke_host("a", 3).unwrap();
+        assert_eq!(store.host_grants("a").unwrap(), vec![7]);
+        store.remove_plugin("a").unwrap();
+        assert!(store.host_grants("a").unwrap().is_empty());
     }
 
     #[test]

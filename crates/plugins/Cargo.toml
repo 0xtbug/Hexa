@@ -12,6 +12,7 @@ base64 = "0.22"
 gpui-kit.workspace = true
 hexa-i18n.workspace = true
 hexa-plugin-runtime.workspace = true
+hexa-session.workspace = true
 hexa-theme.workspace = true
 serde.workspace = true
 toml.workspace = true
@@ -19,6 +20,9 @@ hexa-store.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+hexa-session = { workspace = true, features = ["test-server"] }
+tokio.workspace = true
+zeroize.workspace = true
 tempfile = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
