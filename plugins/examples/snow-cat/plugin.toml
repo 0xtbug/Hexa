@@ -1,7 +1,7 @@
 id = "dev.hexa.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.1"
+api = "0.2"
 description = "Falling snow and a pixel cat that wanders along the bottom of the window."
 author = "Hexa"
 

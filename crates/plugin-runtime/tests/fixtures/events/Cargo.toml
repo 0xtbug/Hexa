@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.64"
+hexa-plugin-sdk = { path = "../../../../plugin-sdk" }
 
 [profile.release]
 opt-level = "s"

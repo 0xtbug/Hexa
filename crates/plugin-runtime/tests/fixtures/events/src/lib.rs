@@ -2,13 +2,9 @@
 //! (`{event:?}`); some clicks call a host API and notify its result, so
 //! tests can drive each API through `on-event`.
 
-wit_bindgen::generate!({
-    path: "../../../wit/v0.2",
-    world: "plugin",
-});
-
-use hexa::plugin::types::Level;
-use hexa::plugin::{host, local, remote, sessions, timers, ui};
+use hexa_plugin_sdk::{
+    Event, Level, Plugin, export_plugin, host, local, remote, sessions, timers, ui,
+};
 
 struct Fixture;
 
@@ -16,7 +12,7 @@ fn say(text: String) {
     host::notify(Level::Info, &text);
 }
 
-impl Guest for Fixture {
+impl Plugin for Fixture {
     fn init() -> Result<(), String> {
         timers::set_interval(250);
         Ok(())
@@ -26,13 +22,11 @@ impl Guest for Fixture {
         Ok(())
     }
 
-    fn tick(_state: WorldState) {}
-
-    fn on_event(event: Event) {
+    fn on_any_event(event: &Event) {
         say(format!("{event:?}"));
-        let Event::Click(id) = event else {
-            return;
-        };
+    }
+
+    fn on_click(id: String) {
         match id.as_str() {
             "local" => say(format!("local {:?}", local::stats())),
             "sessions" => say(format!("sessions {:?}", sessions::active())),
@@ -63,4 +57,4 @@ impl Guest for Fixture {
     }
 }
 
-export!(Fixture);
+export_plugin!(Fixture);

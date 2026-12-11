@@ -1,12 +1,13 @@
-//! The Rust SDK for Hexa plugins. Implement [`Plugin`] for a type and pass
-//! it to [`export_plugin!`]; the host APIs are in [`host`], [`commands`],
-//! [`storage`] and [`decorations`]. Build with
+//! The Rust SDK for Hexa plugins (plugin API 0.2). Implement [`Plugin`] for
+//! a type and pass it to [`export_plugin!`]; the host APIs are in [`host`],
+//! [`commands`], [`storage`], [`decorations`], [`timers`], [`sessions`],
+//! [`local`], [`remote`] and [`ui`]. Build with `cargo hexa build`, or
 //! `cargo build --release --target wasm32-wasip2`.
 
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../plugin-runtime/wit/v0.1",
+        path: "../plugin-runtime/wit/v0.2",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "__hexa_export_bindings",
@@ -14,14 +15,21 @@ pub mod bindings {
     });
 }
 
+pub mod requests;
+pub mod ui;
+
 pub use bindings::WorldState;
-pub use bindings::hexa::plugin::{commands, decorations, host, storage, types};
+pub use bindings::hexa::plugin::events::Event;
+pub use bindings::hexa::plugin::{
+    commands, decorations, host, local, remote, sessions, storage, timers, types,
+};
 pub use types::Level;
 
 /// A plugin's entry points. Every method has a default, so a plugin only
 /// writes the ones it needs.
 pub trait Plugin {
-    /// Runs once after Hexa loads the plugin: register commands here.
+    /// Runs once after Hexa loads the plugin: register commands, start
+    /// timers and set status items here.
     fn init() -> Result<(), String> {
         Ok(())
     }
@@ -34,6 +42,82 @@ pub trait Plugin {
     /// About 10 times a second, only while the plugin has decorations.
     fn tick(state: WorldState) {
         let _ = state;
+    }
+
+    /// Every event, before the method for its kind; for logging.
+    fn on_any_event(event: &Event) {
+        let _ = event;
+    }
+
+    /// A timer from [`timers`] fired.
+    fn on_timer(id: u32) {
+        let _ = id;
+    }
+
+    /// The session in front changed; `None` when no session is.
+    fn on_session_activated(session: Option<sessions::Session>) {
+        let _ = session;
+    }
+
+    fn on_session_opened(session: sessions::Session) {
+        let _ = session;
+    }
+
+    fn on_session_closed(id: u64) {
+        let _ = id;
+    }
+
+    /// A [`remote::exec`] request ended. Match `request` to what you asked
+    /// with [`requests::Pending`].
+    fn on_exec_done(request: u32, result: Result<remote::Output, String>) {
+        let _ = (request, result);
+    }
+
+    /// A panel button was clicked.
+    fn on_click(id: String) {
+        let _ = id;
+    }
+
+    /// A panel input's text changed.
+    fn on_input(id: String, value: String) {
+        let _ = (id, value);
+    }
+
+    fn on_toggle(id: String, on: bool) {
+        let _ = (id, on);
+    }
+
+    fn on_status_clicked(slot: u8) {
+        let _ = slot;
+    }
+
+    /// The answer to [`ui::confirm`].
+    fn on_confirmed(id: u32, yes: bool) {
+        let _ = (id, yes);
+    }
+
+    /// The answer to [`ui::prompt`]; `None` when it was cancelled.
+    fn on_prompted(id: u32, value: Option<String>) {
+        let _ = (id, value);
+    }
+}
+
+/// Calls the [`Plugin`] method for `event`. Used by [`export_plugin!`].
+#[doc(hidden)]
+pub fn dispatch<P: Plugin>(event: Event) {
+    P::on_any_event(&event);
+    match event {
+        Event::Timer(id) => P::on_timer(id),
+        Event::SessionActivated(session) => P::on_session_activated(session),
+        Event::SessionOpened(session) => P::on_session_opened(session),
+        Event::SessionClosed(id) => P::on_session_closed(id),
+        Event::ExecDone((request, result)) => P::on_exec_done(request, result),
+        Event::Click(id) => P::on_click(id),
+        Event::InputChanged((id, value)) => P::on_input(id, value),
+        Event::Toggled((id, on)) => P::on_toggle(id, on),
+        Event::StatusClicked(slot) => P::on_status_clicked(slot),
+        Event::Confirmed((id, yes)) => P::on_confirmed(id, yes),
+        Event::Prompted((id, value)) => P::on_prompted(id, value),
     }
 }
 
@@ -69,6 +153,10 @@ macro_rules! export_plugin {
 
             fn tick(state: $crate::WorldState) {
                 <$ty as $crate::Plugin>::tick(state)
+            }
+
+            fn on_event(event: $crate::Event) {
+                $crate::dispatch::<$ty>(event)
             }
         }
 
