@@ -1,9 +1,9 @@
 #!/bin/sh
-# Rebuilds the test plugins in crates/plugins/tests/fixtures and copies each
+# Rebuilds the test plugins in crates/plugin-runtime/tests/fixtures and copies each
 # .wasm next to its folder. Needs: rustup target add wasm32-wasip2
 set -e
 cd "$(dirname "$0")/.."
-fixtures=crates/plugins/tests/fixtures
+fixtures=crates/plugin-runtime/tests/fixtures
 target="$PWD/target/plugin-fixtures"
 for dir in "$fixtures"/*/; do
     name=$(basename "$dir")

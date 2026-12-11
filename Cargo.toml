@@ -8,6 +8,7 @@ members = [
     "crates/snippets",
     "crates/settings",
     "crates/i18n",
+    "crates/plugin-runtime",
     "crates/plugins",
     "crates/forwarding",
     "crates/store",
@@ -16,7 +17,7 @@ members = [
     "crates/theme",
     "crates/vault",
 ]
-exclude = ["crates/plugin-sdk", "crates/plugins/tests/fixtures", "plugins"]
+exclude = ["crates/plugin-sdk", "crates/plugin-runtime/tests/fixtures", "plugins"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -39,6 +40,7 @@ hexa-sftp = { path = "crates/sftp" }
 hexa-forwarding = { path = "crates/forwarding" }
 hexa-snippets = { path = "crates/snippets" }
 hexa-settings = { path = "crates/settings" }
+hexa-plugin-runtime = { path = "crates/plugin-runtime" }
 hexa-plugins = { path = "crates/plugins" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

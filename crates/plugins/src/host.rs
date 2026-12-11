@@ -16,8 +16,8 @@ use hexa_store::Store;
 use crate::Permission;
 use crate::decor::DecorState;
 use crate::registry::{Installed, Pending, Registry};
-use crate::runtime::{Effect, HostCtx, Level, WorldState};
 use crate::worker::{Request, Stats, Status, Worker};
+use hexa_plugin_runtime::{Effect, HostCtx, Level, WorldState};
 
 /// How often the host collects what plugins produced.
 const POLL: Duration = Duration::from_millis(50);
@@ -379,7 +379,7 @@ impl PluginHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::CommandSpec;
+    use hexa_plugin_runtime::CommandSpec;
 
     fn register(id: &str, title: &str) -> Effect {
         Effect::Command(CommandSpec {

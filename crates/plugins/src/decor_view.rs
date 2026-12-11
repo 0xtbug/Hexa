@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::*;
 
 use crate::host::PluginHost;
-use crate::runtime::WorldState;
+use hexa_plugin_runtime::WorldState;
 
 /// Frames per second for decorations, whatever the display rate.
 const FPS: u64 = 30;

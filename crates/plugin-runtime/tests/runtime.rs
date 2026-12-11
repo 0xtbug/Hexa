@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hexa_plugins::{
+use hexa_plugin_runtime::{
     CallError, Effect, Engine, HostCtx, Instance, Level, Permission, load_component,
 };
 

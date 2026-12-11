@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::{Bounds, Hsla, Pixels, point, px, rgba, size};
 
-use crate::runtime::{DecorChange, Particles, Sprite};
+use hexa_plugin_runtime::{DecorChange, Particles, Sprite};
 
 /// Particles one plugin may have at once.
 pub const MAX_PARTICLES: u32 = 500;

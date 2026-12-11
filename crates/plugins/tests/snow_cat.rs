@@ -38,7 +38,8 @@ struct Rig {
 impl Rig {
     fn new() -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        let wasm = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/snow-cat.wasm");
+        let wasm = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../plugin-runtime/tests/fixtures/snow-cat.wasm");
         let engine = Engine::shared().unwrap();
         let (component, _) = load_component(engine, &wasm, &dir.path().join("cache")).unwrap();
         let ctx = HostCtx {

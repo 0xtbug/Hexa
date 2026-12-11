@@ -172,7 +172,7 @@ impl Registry {
             version: pending.manifest.version.clone(),
             enabled: true,
             granted,
-            wasm_hash: crate::cache::sha256_hex(&wasm),
+            wasm_hash: hexa_plugin_runtime::sha256_hex(&wasm),
         };
         store.save_plugin(&record)?;
         self.installed.retain(|p| p.manifest.id != id);
@@ -240,7 +240,7 @@ impl Registry {
         change(&mut record);
         if record.wasm_hash.is_empty() {
             let wasm = std::fs::read(plugin.dir.join("plugin.wasm"))?;
-            record.wasm_hash = crate::cache::sha256_hex(&wasm);
+            record.wasm_hash = hexa_plugin_runtime::sha256_hex(&wasm);
         }
         store.save_plugin(&record)?;
         plugin.record = record;

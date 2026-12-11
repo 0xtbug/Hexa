@@ -4141,6 +4141,20 @@ name = "hexa-i18n"
 version = "0.3.0"
 
 [[package]]
+name = "hexa-plugin-runtime"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "hexa-i18n",
+ "serde",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "wasmtime",
+ "wasmtime-wasi",
+]
+
+[[package]]
 name = "hexa-plugins"
 version = "0.3.0"
 dependencies = [
@@ -4148,14 +4162,12 @@ dependencies = [
  "base64 0.22.1",
  "gpui-kit",
  "hexa-i18n",
+ "hexa-plugin-runtime",
  "hexa-store",
  "hexa-theme",
  "serde",
- "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
- "wasmtime",
- "wasmtime-wasi",
  "zip",
 ]
 

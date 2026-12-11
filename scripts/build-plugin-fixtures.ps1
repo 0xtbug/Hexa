@@ -1,8 +1,8 @@
-# Rebuilds the test plugins in crates/plugins/tests/fixtures and copies each
+# Rebuilds the test plugins in crates/plugin-runtime/tests/fixtures and copies each
 # .wasm next to its folder. Needs: rustup target add wasm32-wasip2
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
-$fixtures = Join-Path $root "crates/plugins/tests/fixtures"
+$fixtures = Join-Path $root "crates/plugin-runtime/tests/fixtures"
 $target = Join-Path $root "target/plugin-fixtures"
 foreach ($dir in Get-ChildItem $fixtures -Directory) {
     cargo build --quiet --release --target wasm32-wasip2 `

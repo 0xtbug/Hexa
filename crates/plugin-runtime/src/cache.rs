@@ -18,7 +18,7 @@ fn cache_file(engine: &wasmtime::Engine, cache_dir: &Path, wasm_hash: &str) -> P
 }
 
 /// SHA-256 of the bytes, as lowercase hex.
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))

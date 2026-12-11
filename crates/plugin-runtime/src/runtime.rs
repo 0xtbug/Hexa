@@ -18,7 +18,7 @@ use crate::log::append_line;
 
 mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit",
+        path: "wit/v0.1",
         world: "plugin",
         additional_derives: [PartialEq],
     });

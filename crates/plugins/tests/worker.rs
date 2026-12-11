@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use hexa_plugins::{Effect, HostCtx, Level, Permission, Request, Status, Worker};
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}.wasm"))
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../plugin-runtime/tests/fixtures/{name}.wasm"))
 }
 
 fn spawn(name: &str, dir: &tempfile::TempDir, kv: Option<BTreeMap<String, Vec<u8>>>) -> Worker {

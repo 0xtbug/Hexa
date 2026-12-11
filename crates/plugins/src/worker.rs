@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::log::append_line;
-use crate::runtime::{
+use hexa_plugin_runtime::append_line;
+use hexa_plugin_runtime::{
     CallError, Effect, Engine, HostCtx, Instance, Level, WorldState, load_component,
 };
 

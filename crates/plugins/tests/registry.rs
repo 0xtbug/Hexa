@@ -15,7 +15,7 @@ use hexa_plugins::{Permission, Registry};
 use hexa_store::Store;
 
 fn hello_wasm() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello.wasm")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugin-runtime/tests/fixtures/hello.wasm")
 }
 
 /// A plugin folder with the given version and permissions.

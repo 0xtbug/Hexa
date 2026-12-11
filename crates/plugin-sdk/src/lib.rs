@@ -6,7 +6,7 @@
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../plugins/wit",
+        path: "../plugin-runtime/wit/v0.1",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "__hexa_export_bindings",
