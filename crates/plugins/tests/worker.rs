@@ -157,6 +157,12 @@ fn interval_timer_delivers_events() {
         ctx,
         dir.path().join("cache"),
     );
+    // Count from when init has run: compiling the plugin first can take
+    // most of a second on a busy machine.
+    assert_eq!(
+        wait_status(&worker, |s| *s == Status::Running),
+        Status::Running
+    );
     std::thread::sleep(Duration::from_millis(1200));
     let timers = worker
         .drain()
