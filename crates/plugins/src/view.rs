@@ -20,7 +20,7 @@ use hexa_theme::ui;
 use crate::host::PluginHost;
 use crate::registry::{Installed, Pending};
 use crate::worker::Status;
-use crate::{Manifest, Permission};
+use crate::{Manifest, Permission, Risk};
 
 /// How often CPU and memory figures refresh while the page shows.
 const REFRESH: Duration = Duration::from_secs(2);
@@ -180,6 +180,11 @@ impl PluginsView {
         let byline = byline(m);
         let permissions: Vec<&'static str> =
             plugin.granted().iter().map(|p| p.describe()).collect();
+        let grants = if plugin.granted().contains(&Permission::RemoteExec) {
+            host.host_grants(&id)
+        } else {
+            Vec::new()
+        };
         let state_line = match (&status, stats) {
             (None, _) => t("Off", "Mati").to_string(),
             (Some(Status::Starting), _) => t("Starting…", "Memulai…").to_string(),
@@ -257,6 +262,43 @@ impl PluginsView {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .children(permissions.iter().map(|p| div().child(format!("• {p}")))),
+                )
+            })
+            .when(!grants.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(t("Runs commands on:", "Menjalankan perintah di:")),
+                        )
+                        .children(grants.into_iter().map(|(host_id, label)| {
+                            let id = id.clone();
+                            h_flex().gap_2().child(div().flex_1().child(label)).child(
+                                Button::new(ElementId::Name(
+                                    format!("plugin-revoke-{ix}-{host_id}").into(),
+                                ))
+                                .xsmall()
+                                .ghost()
+                                .label(t("Revoke", "Cabut"))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        let result = this
+                                            .host
+                                            .update(cx, |host, _| host.revoke_host(&id, host_id));
+                                        if let Err(err) = result {
+                                            window.push_notification(
+                                                Notification::error(format!("{err:#}")),
+                                                cx,
+                                            );
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        })),
                 )
             })
             .child(
@@ -412,7 +454,8 @@ fn ask_permissions(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let permissions: Vec<&'static str> = asked.iter().map(|p| p.describe()).collect();
+    let permissions: Vec<(&'static str, Risk)> =
+        asked.iter().map(|p| (p.describe(), p.risk())).collect();
     let on_allow = Rc::new(on_allow);
     let on_close = Rc::new(on_close);
     window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -430,7 +473,16 @@ fn ask_permissions(
             })
             .when(!permissions.is_empty(), |this| {
                 this.child(t("It asks to:", "Plugin ini meminta izin untuk:"))
-                    .children(permissions.iter().map(|p| div().child(format!("• {p}"))))
+                    .children(permissions.iter().map(|(p, risk)| match risk {
+                        Risk::Normal => div().child(format!("• {p}")),
+                        Risk::High => div().text_color(theme.danger).child(format!(
+                            "• {p}: {}",
+                            t(
+                                "can run any command on servers you approve",
+                                "bisa menjalankan perintah apa pun di server yang kamu setujui",
+                            )
+                        )),
+                    }))
             })
             .child(div().text_color(theme.muted_foreground).child(t(
                 "Hexa can't verify who made this plugin. Only install plugins you trust.",

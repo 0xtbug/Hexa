@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::logs::{LogsEvent, LogsView};
+use crate::status_bar::{StatusBar, StatusBarEvent};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Selectable as _;
@@ -18,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_forwarding::{Forwarder, ForwardingEvent, ForwardingView};
 use hexa_hosts::{HostsEvent, HostsView, ImportSource};
-use hexa_plugins::{DecorLayer, Level, PluginHost, PluginHostEvent, PluginsView};
+use hexa_plugins::{DecorLayer, Level, PluginHost, PluginHostEvent, PluginsView, SessionInfo};
 use hexa_session::{Auth, ConnectParams, Connection, Login, SessionEvent, WeakConnection};
 use hexa_settings::{BackupRequest, KeyCommand, SettingsEvent, SettingsView};
 use hexa_sftp::{ConnectHost, PickHost, PickerHost, SftpPanel};
@@ -293,6 +294,8 @@ pub fn key_commands() -> Vec<KeyCommand> {
     ]
 }
 
+mod plugin_ui;
+
 /// What a connection to a host is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -520,6 +523,8 @@ enum SideTab {
     Find,
     Snippets,
     Themes,
+    /// Plugin panels; offered only while a plugin shows one.
+    Plugins,
 }
 
 const SCHEME_KEY: &str = "terminal.scheme";
@@ -625,6 +630,15 @@ pub struct Workspace {
     plugins: Entity<PluginHost>,
     /// Plugin decorations drawn over this window.
     decor_layer: Entity<DecorLayer>,
+    status_bar: Entity<StatusBar>,
+    /// The plugin whose panel the Plugins side tab shows; `None` shows the
+    /// first.
+    plugin_panel: Option<String>,
+    /// Text fields of plugin `input` widgets, by plugin and widget id.
+    plugin_inputs: HashMap<(String, String), (Entity<InputState>, Subscription)>,
+    /// What this window last told the plugins about its sessions; cleared
+    /// when the window becomes active so it tells them again.
+    plugin_sessions_sent: Option<(Option<u64>, Vec<SessionInfo>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -679,6 +693,7 @@ impl Workspace {
         let commands = Rc::new(key_commands());
         let plugins = plugin_host(&store, cx);
         let decor_layer = cx.new(|cx| DecorLayer::new(plugins.clone(), cx));
+        let status_bar = cx.new(|cx| StatusBar::new(plugins.clone(), cx));
         hexa_settings::apply_keymap(&commands, &store, cx);
         crate::menus::sync(cx);
         hexa_theme::apply(hexa_settings::appearance(&store), Some(window), cx);
@@ -737,18 +752,28 @@ impl Workspace {
                 }
                 cx.notify();
             }),
-            // Plugin notifications show in the window the user is looking at.
+            // Plugin notifications and dialogs show in the window the user
+            // is looking at.
             cx.subscribe_in(
                 &plugins,
                 window,
-                |_, _, event: &PluginHostEvent, window, cx| {
-                    if let PluginHostEvent::Notify(level, text) = event
-                        && window.is_window_active()
-                    {
-                        window.push_notification(notification(*level, text.clone()), cx);
-                    }
+                |this, _, event: &PluginHostEvent, window, cx| {
+                    this.on_plugin_event(event, window, cx)
                 },
             ),
+            cx.observe(&plugins, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &status_bar,
+                |this, _, event: &StatusBarEvent, cx| match event {
+                    StatusBarEvent::OpenPanel(id) => this.open_plugin_panel(id.clone(), cx),
+                },
+            ),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.plugin_sessions_sent = None;
+                    cx.notify();
+                }
+            }),
             cx.observe(&forwarder, |_, _, cx| cx.notify()),
             // "Ikuti sistem" follows the OS while the app runs.
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -834,6 +859,10 @@ impl Workspace {
             pending_connect: None,
             plugins,
             decor_layer,
+            status_bar,
+            plugin_panel: None,
+            plugin_inputs: HashMap::new(),
+            plugin_sessions_sent: None,
             _subscriptions: subscriptions,
         }
     }
@@ -3435,7 +3464,12 @@ impl Workspace {
     /// Tools, snippets and themes beside a session, as Termius has them.
     fn render_side_panel(&self, tab: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let side_tab = self.side_tab;
+        let has_plugin_panel = !self.plugins.read(cx).ui().panels().is_empty();
+        // The plugin tab goes away with the last panel.
+        let side_tab = match self.side_tab {
+            SideTab::Plugins if !has_plugin_panel => SideTab::Snippets,
+            other => other,
+        };
         let tab_button = |id: &'static str, icon: IconName, label: &'static str, value: SideTab| {
             Button::new(id)
                 .ghost()
@@ -3486,12 +3520,21 @@ impl Workspace {
                         IconName::Palette,
                         hexa_i18n::t("Themes", "Tema"),
                         SideTab::Themes,
-                    )),
+                    ))
+                    .when(has_plugin_panel, |this| {
+                        this.child(tab_button(
+                            "side-plugins-tab",
+                            IconName::Puzzle,
+                            "Plugins",
+                            SideTab::Plugins,
+                        ))
+                    }),
             )
             .map(|this| match side_tab {
                 SideTab::Find => this.child(self.render_side_find(cx)),
                 SideTab::Snippets => this.child(self.render_side_snippets(tab, cx)),
                 SideTab::Themes => this.child(self.render_side_themes(cx)),
+                SideTab::Plugins => this.child(self.render_side_plugins(cx)),
             })
     }
 
@@ -4805,6 +4848,8 @@ impl Render for Workspace {
             self.dragging = None;
         }
         self.sync_chrome(window, cx);
+        self.sync_plugin_sessions(window, cx);
+        self.sync_plugin_inputs(window, cx);
         v_flex()
             .id("hexa-workspace")
             .track_focus(&self.focus_handle)
@@ -4885,6 +4930,7 @@ impl Render for Workspace {
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(window, cx))
             .child(div().flex_1().min_h_0().child(self.render_content(cx)))
+            .child(self.status_bar.clone())
             .relative()
             .child(self.decor_layer.clone())
     }

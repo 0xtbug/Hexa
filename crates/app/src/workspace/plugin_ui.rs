@@ -1,0 +1,586 @@
+//! What plugins add to a window: the sessions they're told about, their
+//! panels in the side panel, and the dialogs they open.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use hexa_plugins::{
+    Approval, GrantKey, Panel, PluginHost, PluginHostEvent, SessionInfo, SessionKind, Widget,
+};
+
+use super::{ActiveTab, SessionTab, Workspace};
+use crate::ssh::SshState;
+
+/// A plugin's panel, with the plugin's id.
+type PluginPanel = (String, Panel);
+
+/// Height of a panel chart.
+const CHART_HEIGHT: f32 = 48.;
+
+impl Workspace {
+    /// Tells the plugins which sessions are open and which is in front. Only
+    /// the active window speaks for the app; it sends again whenever what it
+    /// would send changes, or when it becomes active.
+    pub(super) fn sync_plugin_sessions(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
+        let active = match self.active_tab {
+            ActiveTab::Session(id) => {
+                Some(self.group_of(id).map(|g| g.focused).unwrap_or(id).as_u64())
+            }
+            _ => None,
+        };
+        let mut list = Vec::new();
+        let mut connections = HashMap::new();
+        for tab in &self.tabs {
+            let id = tab.id().as_u64();
+            let (kind, host_id) = match tab {
+                SessionTab::Ssh(panel) => {
+                    let panel = panel.read(cx);
+                    if let Some(connection) = panel.connection() {
+                        connections.insert(id, connection.downgrade());
+                    }
+                    let kind = if panel.kind() == "telnet" {
+                        SessionKind::Telnet
+                    } else {
+                        SessionKind::Ssh
+                    };
+                    (kind, Some(panel.host_id()).filter(|h| *h > 0))
+                }
+                SessionTab::Local(_) => (SessionKind::Local, None),
+                SessionTab::Serial(_) => (SessionKind::Serial, None),
+            };
+            list.push(SessionInfo {
+                id,
+                kind,
+                host_id,
+                label: tab.label(cx).to_string(),
+                connected: tab.state(cx) == SshState::Connected,
+            });
+        }
+        let snapshot = (active, list);
+        if self.plugin_sessions_sent.as_ref() == Some(&snapshot) {
+            return;
+        }
+        self.plugin_sessions_sent = Some(snapshot.clone());
+        let (active, list) = snapshot;
+        self.plugins
+            .update(cx, |host, _| host.set_sessions(active, list, connections));
+    }
+
+    /// Makes one text field per `input` widget in the plugins' panels, and
+    /// drops those whose widget is gone. A field keeps what the user typed
+    /// even if the plugin sends a new value.
+    pub(super) fn sync_plugin_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut wanted = Vec::new();
+        for (plugin, panel) in self.plugins.read(cx).ui().panels() {
+            for widget in panel.widgets {
+                if let Widget::Input { id, value, .. } = widget {
+                    wanted.push(((plugin.clone(), id), value));
+                }
+            }
+        }
+        self.plugin_inputs
+            .retain(|key, _| wanted.iter().any(|(k, _)| k == key));
+        for (key, value) in wanted {
+            if self.plugin_inputs.contains_key(&key) {
+                continue;
+            }
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            let (plugin, id) = key.clone();
+            let subscription = cx.subscribe_in(
+                &state,
+                window,
+                move |this, state, event: &InputEvent, _, cx| {
+                    if let InputEvent::Change = event {
+                        let value = state.read(cx).value().to_string();
+                        this.plugins.read(cx).input_changed(&plugin, &id, &value);
+                    }
+                },
+            );
+            self.plugin_inputs.insert(key, (state, subscription));
+        }
+    }
+
+    /// Opens the plugin's panel in the side panel.
+    pub(super) fn open_plugin_panel(&mut self, plugin_id: String, cx: &mut Context<Self>) {
+        self.side_panel = true;
+        self.side_tab = super::SideTab::Plugins;
+        self.plugin_panel = Some(plugin_id);
+        cx.notify();
+    }
+
+    /// The plugin panel shown, and every panel there is.
+    pub(super) fn plugin_panels(&self, cx: &App) -> (Option<PluginPanel>, Vec<PluginPanel>) {
+        let panels = self.plugins.read(cx).ui().panels();
+        let shown = self
+            .plugin_panel
+            .as_ref()
+            .and_then(|id| panels.iter().find(|(p, _)| p == id))
+            .or_else(|| panels.first())
+            .cloned();
+        (shown, panels)
+    }
+
+    pub(super) fn render_side_plugins(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let (shown, panels) = self.plugin_panels(cx);
+        let Some((plugin, panel)) = shown else {
+            return div().into_any_element();
+        };
+        let picker = (panels.len() > 1).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(panels.iter().enumerate().map(|(ix, (id, p))| {
+                    let id = id.clone();
+                    Button::new(("plugin-panel-pick", ix))
+                        .ghost()
+                        .xsmall()
+                        .label(p.title.clone())
+                        .selected(id == plugin)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.plugin_panel = Some(id.clone());
+                            cx.notify();
+                        }))
+                }))
+        });
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .children(picker)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(panel.title.clone()),
+            )
+            .child(
+                v_flex()
+                    .id("plugin-panel-body")
+                    .flex_1()
+                    .min_h_0()
+                    .gap_2()
+                    .overflow_y_scroll()
+                    .children(
+                        panel
+                            .widgets
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ix, w)| self.render_plugin_widget(&plugin, ix, w, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_plugin_widget(
+        &self,
+        plugin: &str,
+        ix: usize,
+        widget: Widget,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let element_id = |kind: &str| -> ElementId {
+            ElementId::Name(format!("plugin-{plugin}-{kind}-{ix}").into())
+        };
+        let label_row = |label: String, value: String| {
+            h_flex()
+                .justify_between()
+                .gap_2()
+                .text_sm()
+                .child(div().text_color(theme.muted_foreground).child(label))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child(value),
+                )
+        };
+        match widget {
+            Widget::Heading(text) => div()
+                .pt_1()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(text)
+                .into_any_element(),
+            Widget::Text(text) => div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .into_any_element(),
+            Widget::Stat { label, value } => label_row(label, value).into_any_element(),
+            Widget::Bar {
+                label,
+                value,
+                fraction,
+            } => v_flex()
+                .gap_1()
+                .child(label_row(label, value))
+                .child(
+                    div()
+                        .h(px(6.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(theme.muted)
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(theme.primary)
+                                .w(relative(fraction.clamp(0., 1.))),
+                        ),
+                )
+                .into_any_element(),
+            Widget::Chart { label, points } => {
+                let last = points.last().map(|v| format!("{v:.1}")).unwrap_or_default();
+                let color = theme.chart_1;
+                v_flex()
+                    .gap_1()
+                    .child(label_row(label, last))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| paint_chart(&points, bounds, color, window),
+                        )
+                        .w_full()
+                        .h(px(CHART_HEIGHT))
+                        .rounded(theme.radius)
+                        .bg(theme.muted),
+                    )
+                    .into_any_element()
+            }
+            Widget::Button { id, label } => {
+                let host = self.plugins.clone();
+                let plugin = plugin.to_string();
+                Button::new(element_id("button"))
+                    .small()
+                    .label(label)
+                    .on_click(move |_, _, cx| host.read(cx).click(&plugin, &id))
+                    .into_any_element()
+            }
+            Widget::Input { id, label, .. } => {
+                let field = self
+                    .plugin_inputs
+                    .get(&(plugin.to_string(), id))
+                    .map(|(state, _)| Input::new(state).small());
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(label),
+                    )
+                    .children(field)
+                    .into_any_element()
+            }
+            Widget::Toggle { id, label, on } => {
+                let host = self.plugins.clone();
+                let plugin = plugin.to_string();
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().text_color(theme.foreground).child(label.clone()))
+                    .child(
+                        Switch::new(element_id("toggle"))
+                            .checked(on)
+                            .accessibility_label(label)
+                            .on_click(move |on: &bool, _, cx| {
+                                host.read(cx).toggled(&plugin, &id, *on);
+                            }),
+                    )
+                    .into_any_element()
+            }
+            Widget::Separator => div().h(px(1.)).w_full().bg(theme.border).into_any_element(),
+        }
+    }
+
+    /// A plugin wants something from the user. Only the window they are
+    /// looking at asks.
+    pub(super) fn on_plugin_event(
+        &mut self,
+        event: &PluginHostEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active() {
+            return;
+        }
+        let host = self.plugins.downgrade();
+        match event {
+            PluginHostEvent::Notify(level, text) => {
+                window.push_notification(super::notification(*level, text.clone()), cx);
+            }
+            PluginHostEvent::Confirm {
+                plugin_id,
+                plugin_name,
+                id,
+                title,
+                text,
+            } => confirm(
+                host,
+                plugin_id.clone(),
+                plugin_name,
+                *id,
+                title,
+                text,
+                window,
+                cx,
+            ),
+            PluginHostEvent::Prompt {
+                plugin_id,
+                plugin_name,
+                id,
+                title,
+                label,
+                default,
+            } => {
+                let field = cx.new(|cx| InputState::new(window, cx).default_value(default.clone()));
+                prompt(
+                    host,
+                    plugin_id.clone(),
+                    format!("{plugin_name}: {title}"),
+                    *id,
+                    label.clone(),
+                    field,
+                    window,
+                    cx,
+                );
+            }
+            PluginHostEvent::ApproveExec {
+                plugin_id,
+                plugin_name,
+                host_label,
+                key,
+            } => approve_exec(
+                host,
+                plugin_id.clone(),
+                plugin_name,
+                host_label,
+                *key,
+                window,
+                cx,
+            ),
+        }
+    }
+}
+
+/// Draws the points as a line, the largest value at the top.
+fn paint_chart(points: &[f32], bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    if points.len() < 2 {
+        return;
+    }
+    let max = points.iter().copied().fold(0f32, f32::max);
+    let max = if max > 0. { max } else { 1. };
+    let step = bounds.size.width / (points.len() - 1) as f32;
+    let inset = px(3.);
+    let height = bounds.size.height - inset * 2.;
+    let mut path = PathBuilder::stroke(px(1.5));
+    for (ix, value) in points.iter().enumerate() {
+        let x = bounds.origin.x + step * ix as f32;
+        let y = bounds.origin.y + inset + height * (1. - (value / max).clamp(0., 1.));
+        if ix == 0 {
+            path.move_to(point(x, y));
+        } else {
+            path.line_to(point(x, y));
+        }
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// Answers once: by a button, or as "no" when the dialog closes otherwise.
+#[derive(Clone, Default)]
+struct Once(Rc<Cell<bool>>);
+
+impl Once {
+    /// True the first time only.
+    fn take(&self) -> bool {
+        !self.0.replace(true)
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "one dialog's inputs")]
+fn confirm(
+    host: WeakEntity<PluginHost>,
+    plugin_id: String,
+    plugin_name: &str,
+    id: u32,
+    title: &str,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title: SharedString = format!("{plugin_name}: {title}").into();
+    let text: SharedString = text.to_string().into();
+    let once = Once::default();
+    let answer = move |yes: bool, cx: &mut App| {
+        if once.take() {
+            let _ = host.update(cx, |host, _| host.answer_confirm(&plugin_id, id, yes));
+        }
+    };
+    let answer = Rc::new(answer);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
+        alert
+            .title(title.clone())
+            .description(text.clone())
+            .confirm()
+            .ok_text(hexa_i18n::t("Yes", "Ya"))
+            .cancel_text(hexa_i18n::t("No", "Tidak"))
+            .on_ok(move |_, _, cx| {
+                ok(true, cx);
+                true
+            })
+            .on_cancel(move |_, _, cx| {
+                cancel(false, cx);
+                true
+            })
+            .on_close(move |_, _, cx| close(false, cx))
+    });
+}
+
+#[allow(clippy::too_many_arguments, reason = "one dialog's inputs")]
+fn prompt(
+    host: WeakEntity<PluginHost>,
+    plugin_id: String,
+    title: String,
+    id: u32,
+    label: String,
+    field: Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let once = Once::default();
+    let answer = Rc::new(move |value: Option<String>, cx: &mut App| {
+        if once.take() {
+            let _ = host.update(cx, |host, _| host.answer_prompt(&plugin_id, id, value));
+        }
+    });
+    let title: SharedString = title.into();
+    let label: SharedString = label.into();
+    let focus = field.read(cx).focus_handle(cx);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
+        let read = field.clone();
+        dialog
+            .title(title.clone())
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(label.clone()))
+                    .child(Input::new(&field)),
+            )
+            .on_close(move |_, _, cx| close(None, cx))
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("plugin-prompt-cancel")
+                            .label(hexa_i18n::t("Cancel", "Batal"))
+                            .on_click(move |_, window, cx| {
+                                cancel(None, cx);
+                                window.close_dialog(cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("plugin-prompt-ok")
+                            .primary()
+                            .label("OK")
+                            .on_click(move |_, window, cx| {
+                                let value = read.read(cx).value().to_string();
+                                ok(Some(value), cx);
+                                window.close_dialog(cx);
+                            }),
+                    ),
+            )
+    });
+    window.defer(cx, move |window, cx| focus.focus(window, cx));
+}
+
+fn approve_exec(
+    host: WeakEntity<PluginHost>,
+    plugin_id: String,
+    plugin_name: &str,
+    host_label: &str,
+    key: GrantKey,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (plugin, server) = (plugin_name, host_label);
+    let title: SharedString = hexa_i18n::tf!(
+        "{plugin} wants to run commands on {server}",
+        "{plugin} ingin menjalankan perintah di {server}"
+    )
+    .into();
+    let once = Once::default();
+    let answer = Rc::new(move |approval: Approval, cx: &mut App| {
+        if once.take() {
+            let _ = host.update(cx, |host, _| host.answer_exec(&plugin_id, key, approval));
+        }
+    });
+    // A quick connection has no saved host to remember.
+    let can_save = matches!(key, GrantKey::Host(_));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let danger = cx.theme().danger;
+        let (always, once, deny, close) = (
+            answer.clone(),
+            answer.clone(),
+            answer.clone(),
+            answer.clone(),
+        );
+        dialog
+            .title(title.clone())
+            .child(div().text_sm().text_color(danger).child(hexa_i18n::t(
+                "The plugin can run any command there, with your login's rights. Every command is written to the plugin's log.",
+                "Plugin bisa menjalankan perintah apa pun di sana, dengan hak akses login Anda. Setiap perintah dicatat di log plugin.",
+            )))
+            .on_close(move |_, _, cx| close(Approval::Deny, cx))
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("plugin-exec-deny")
+                            .label(hexa_i18n::t("Deny", "Tolak"))
+                            .on_click(move |_, window, cx| {
+                                deny(Approval::Deny, cx);
+                                window.close_dialog(cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("plugin-exec-once")
+                            .label(hexa_i18n::t("Allow this time", "Izinkan kali ini"))
+                            .on_click(move |_, window, cx| {
+                                once(Approval::Once, cx);
+                                window.close_dialog(cx);
+                            }),
+                    )
+                    .when(can_save, |footer| {
+                        footer.child(
+                            Button::new("plugin-exec-always")
+                                .primary()
+                                .label(hexa_i18n::t("Allow always", "Selalu izinkan"))
+                                .on_click(move |_, window, cx| {
+                                    always(Approval::Always, cx);
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                    }),
+            )
+    });
+}

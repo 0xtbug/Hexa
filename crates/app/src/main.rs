@@ -14,6 +14,7 @@ mod panels;
 mod section;
 mod serial;
 mod ssh;
+mod status_bar;
 mod templates;
 mod updater;
 mod workspace;
