@@ -1,0 +1,453 @@
+//! The sandbox: one wasmtime store per plugin, with time and memory
+//! limits, minimal WASI, and host functions that check permissions and
+//! record what the plugin asked for as [`Effect`]s.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result};
+use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
+use wasmtime::{Store, Trap, UpdateDeadline};
+use wasmtime_wasi::cli::OutputFile;
+use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
+
+use crate::Permission;
+use crate::log::append_line;
+
+mod bindings {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "plugin",
+        additional_derives: [PartialEq],
+    });
+}
+
+pub use bindings::WorldState;
+pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
+use bindings::hexa::plugin::{commands, decorations, host, storage, types};
+
+/// Time a call may run before it is stopped.
+pub const INIT_BUDGET: Duration = Duration::from_secs(1);
+pub const COMMAND_BUDGET: Duration = Duration::from_millis(200);
+pub const TICK_BUDGET: Duration = Duration::from_millis(5);
+/// Linear memory a plugin may hold.
+pub const MEMORY_LIMIT: usize = 64 << 20;
+/// Total bytes of keys and values a plugin may keep in storage.
+pub const KV_LIMIT: usize = 1 << 20;
+
+/// The shared wasmtime engine, created when the first plugin loads.
+pub struct Engine {
+    inner: wasmtime::Engine,
+}
+
+impl Engine {
+    /// The engine, started on first use along with the thread that
+    /// advances its epoch every millisecond (the clock behind time limits).
+    pub fn shared() -> Result<&'static Engine> {
+        static ENGINE: OnceLock<std::result::Result<Engine, String>> = OnceLock::new();
+        ENGINE
+            .get_or_init(|| {
+                let mut config = wasmtime::Config::new();
+                config.epoch_interruption(true);
+                let inner = wasmtime::Engine::new(&config).map_err(|e| e.to_string())?;
+                let ticker = inner.weak();
+                std::thread::Builder::new()
+                    .name("plugin-epoch".into())
+                    .spawn(move || {
+                        while let Some(engine) = ticker.upgrade() {
+                            engine.increment_epoch();
+                            drop(engine);
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(Engine { inner })
+            })
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("starting the plugin engine: {e}"))
+    }
+}
+
+/// What a plugin is allowed and given when it starts.
+pub struct HostCtx {
+    pub plugin_id: String,
+    pub granted: BTreeSet<Permission>,
+    /// The plugin's stored values; `None` while the vault is locked.
+    pub kv: Option<BTreeMap<String, Vec<u8>>>,
+    /// Where `host.log` lines and the plugin's stdout/stderr go.
+    pub log_path: PathBuf,
+}
+
+/// A palette command a plugin registered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandSpec {
+    pub id: String,
+    pub title: String,
+    pub keywords: Vec<String>,
+}
+
+/// A decorations call, applied by the UI's decoration layer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DecorChange {
+    StartParticles(Particles),
+    Spawn {
+        id: u32,
+        sprite: Sprite,
+        x: f32,
+        y: f32,
+    },
+    Play {
+        id: u32,
+        frames: Vec<u32>,
+        fps: u32,
+    },
+    MoveTo {
+        id: u32,
+        x: f32,
+        y: f32,
+        speed: f32,
+    },
+    Remove(u32),
+    Clear,
+}
+
+/// Something a plugin asked the host to do, collected during a call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Notify(Level, String),
+    Command(CommandSpec),
+    /// Store (or with `None`, remove) a value; the UI persists it.
+    KvSet(String, Option<Vec<u8>>),
+    Decor(DecorChange),
+}
+
+/// Why a call into a plugin failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallError {
+    /// The plugin returned an error; it keeps running.
+    Plugin(String),
+    /// The plugin trapped, ran out of time or memory, or panicked; it can't
+    /// be called again.
+    Trap(String),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plugin(msg) | Self::Trap(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for CallError {}
+
+/// Caps linear memory and remembers how much is in use.
+struct Limits {
+    memory: usize,
+}
+
+impl wasmtime::ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if desired > MEMORY_LIMIT {
+            return Ok(false);
+        }
+        self.memory = desired;
+        Ok(true)
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(desired <= 100_000)
+    }
+}
+
+struct State {
+    wasi: WasiCtx,
+    table: ResourceTable,
+    limits: Limits,
+    ctx: HostCtx,
+    effects: Vec<Effect>,
+    /// When the running call must stop.
+    deadline: Instant,
+    next_sprite: u32,
+    /// Sprite positions as the UI last drew them, for `position`.
+    positions: HashMap<u32, (f32, f32)>,
+}
+
+impl State {
+    fn allowed(&self, permission: Permission) -> Result<(), String> {
+        if self.ctx.granted.contains(&permission) {
+            Ok(())
+        } else {
+            Err(format!("permission '{}' not granted", permission.as_str()))
+        }
+    }
+
+    fn decor(&mut self, change: DecorChange) {
+        if self.allowed(Permission::Decorations).is_ok() {
+            self.effects.push(Effect::Decor(change));
+        }
+    }
+}
+
+impl WasiView for State {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl types::Host for State {}
+
+impl host::Host for State {
+    fn log(&mut self, level: Level, text: String) {
+        append_line(&self.ctx.log_path, &format!("{level:?}: {text}"));
+    }
+
+    fn notify(&mut self, level: Level, text: String) {
+        self.effects.push(Effect::Notify(level, text));
+    }
+}
+
+impl commands::Host for State {
+    fn register(&mut self, cmd: commands::Command) -> Result<(), String> {
+        self.allowed(Permission::Commands)?;
+        self.effects.push(Effect::Command(CommandSpec {
+            id: cmd.id,
+            title: cmd.title,
+            keywords: cmd.keywords,
+        }));
+        Ok(())
+    }
+}
+
+impl storage::Host for State {
+    fn get(&mut self, key: String) -> Option<Vec<u8>> {
+        self.allowed(Permission::Storage).ok()?;
+        self.ctx.kv.as_ref()?.get(&key).cloned()
+    }
+
+    fn set(&mut self, key: String, value: Vec<u8>) -> Result<(), String> {
+        self.allowed(Permission::Storage)?;
+        let kv = self
+            .ctx
+            .kv
+            .as_mut()
+            .ok_or_else(|| "storage is unavailable while the vault is locked".to_string())?;
+        let used: usize = kv
+            .iter()
+            .filter(|(k, _)| **k != key)
+            .map(|(k, v)| k.len() + v.len())
+            .sum();
+        if used + key.len() + value.len() > KV_LIMIT {
+            return Err(format!("storage is limited to {KV_LIMIT} bytes per plugin"));
+        }
+        kv.insert(key.clone(), value.clone());
+        self.effects.push(Effect::KvSet(key, Some(value)));
+        Ok(())
+    }
+
+    fn remove(&mut self, key: String) {
+        if self.allowed(Permission::Storage).is_err() {
+            return;
+        }
+        if let Some(kv) = self.ctx.kv.as_mut()
+            && kv.remove(&key).is_some()
+        {
+            self.effects.push(Effect::KvSet(key, None));
+        }
+    }
+}
+
+impl decorations::Host for State {
+    fn start_particles(&mut self, p: Particles) {
+        self.decor(DecorChange::StartParticles(p));
+    }
+
+    fn spawn_sprite(&mut self, sprite: Sprite, x: f32, y: f32) -> u32 {
+        let id = self.next_sprite;
+        self.next_sprite += 1;
+        self.positions.insert(id, (x, y));
+        self.decor(DecorChange::Spawn { id, sprite, x, y });
+        id
+    }
+
+    fn play(&mut self, sprite: u32, frames: Vec<u32>, fps: u32) {
+        self.decor(DecorChange::Play {
+            id: sprite,
+            frames,
+            fps,
+        });
+    }
+
+    fn move_to(&mut self, sprite: u32, x: f32, y: f32, speed: f32) {
+        self.decor(DecorChange::MoveTo {
+            id: sprite,
+            x,
+            y,
+            speed,
+        });
+    }
+
+    fn position(&mut self, sprite: u32) -> (f32, f32) {
+        self.positions.get(&sprite).copied().unwrap_or((0.0, 0.0))
+    }
+
+    fn remove(&mut self, sprite: u32) {
+        self.positions.remove(&sprite);
+        self.decor(DecorChange::Remove(sprite));
+    }
+
+    fn clear(&mut self) {
+        self.positions.clear();
+        self.decor(DecorChange::Clear);
+    }
+}
+
+/// Compiles `wasm`, or loads it from `cache_dir` when compiled before.
+/// Returns the component and the SHA-256 of the file, hex.
+pub fn load_component(
+    engine: &Engine,
+    wasm: &Path,
+    cache_dir: &Path,
+) -> Result<(Component, String)> {
+    crate::cache::load(&engine.inner, wasm, cache_dir)
+}
+
+/// A running plugin.
+pub struct Instance {
+    store: Store<State>,
+    plugin: bindings::Plugin,
+    cpu: Duration,
+    /// Set once a call trapped: a component instance can't be re-entered.
+    dead: bool,
+}
+
+impl Instance {
+    pub fn new(engine: &Engine, component: &Component, ctx: HostCtx) -> Result<Instance> {
+        let mut linker = Linker::<State>::new(&engine.inner);
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|e| anyhow::anyhow!("{e}"))?;
+        bindings::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let mut wasi = WasiCtx::builder();
+        if let Some(dir) = ctx.log_path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&ctx.log_path)
+            .with_context(|| format!("opening {}", ctx.log_path.display()))?;
+        let out = OutputFile::new(log);
+        wasi.stdout(out.clone()).stderr(out);
+
+        let state = State {
+            wasi: wasi.build(),
+            table: ResourceTable::new(),
+            limits: Limits { memory: 0 },
+            ctx,
+            effects: Vec::new(),
+            deadline: Instant::now() + INIT_BUDGET,
+            next_sprite: 0,
+            positions: HashMap::new(),
+        };
+        let mut store = Store::new(&engine.inner, state);
+        store.limiter(|s| &mut s.limits);
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_callback(|state| {
+            if Instant::now() >= state.data().deadline {
+                Ok(UpdateDeadline::Interrupt)
+            } else {
+                Ok(UpdateDeadline::Continue(1))
+            }
+        });
+        let plugin = bindings::Plugin::instantiate(&mut store, component, &linker)
+            .map_err(|e| anyhow::anyhow!("starting the plugin: {e}"))?;
+        Ok(Instance {
+            store,
+            plugin,
+            cpu: Duration::ZERO,
+            dead: false,
+        })
+    }
+
+    fn call<R>(
+        &mut self,
+        budget: Duration,
+        f: impl FnOnce(&bindings::Plugin, &mut Store<State>) -> wasmtime::Result<R>,
+    ) -> Result<R, CallError> {
+        if self.dead {
+            return Err(CallError::Trap("the plugin has stopped".into()));
+        }
+        let started = Instant::now();
+        self.store.data_mut().deadline = started + budget;
+        self.store.set_epoch_deadline(1);
+        let result = f(&self.plugin, &mut self.store);
+        self.cpu += started.elapsed();
+        result.map_err(|err| {
+            self.dead = true;
+            let reason = match err.downcast_ref::<Trap>() {
+                Some(Trap::Interrupt) => {
+                    format!("took longer than {} ms", budget.as_millis())
+                }
+                Some(trap) => trap.to_string(),
+                None => format!("{err:#}"),
+            };
+            append_line(
+                &self.store.data().ctx.log_path,
+                &format!("stopped: {reason}"),
+            );
+            CallError::Trap(reason)
+        })
+    }
+
+    pub fn call_init(&mut self) -> Result<(), CallError> {
+        self.call(INIT_BUDGET, |p, s| p.call_init(s))?
+            .map_err(CallError::Plugin)
+    }
+
+    pub fn call_run_command(&mut self, id: &str) -> Result<(), CallError> {
+        self.call(COMMAND_BUDGET, |p, s| p.call_run_command(s, id))?
+            .map_err(CallError::Plugin)
+    }
+
+    pub fn call_tick(&mut self, state: WorldState) -> Result<(), CallError> {
+        self.call(TICK_BUDGET, |p, s| p.call_tick(s, state))
+    }
+
+    /// Where the UI drew each sprite, read back by `decorations.position`.
+    pub fn set_positions(&mut self, positions: HashMap<u32, (f32, f32)>) {
+        self.store.data_mut().positions = positions;
+    }
+
+    /// The stored values, after the vault was unlocked.
+    pub fn set_kv(&mut self, kv: BTreeMap<String, Vec<u8>>) {
+        self.store.data_mut().ctx.kv = Some(kv);
+    }
+
+    pub fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.store.data_mut().effects)
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        self.store.data().limits.memory
+    }
+
+    pub fn cpu_time(&self) -> Duration {
+        self.cpu
+    }
+}
