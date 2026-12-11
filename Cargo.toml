@@ -9,6 +9,7 @@ members = [
     "crates/settings",
     "crates/i18n",
     "crates/plugin-runtime",
+    "crates/plugin-test",
     "crates/plugins",
     "crates/forwarding",
     "crates/store",

@@ -1,0 +1,489 @@
+//! Test Hexa plugins without Hexa: [`Harness`] runs a built plugin with the
+//! same sandbox, budgets and limits, against a fake clock, fake sessions and
+//! fake servers.
+//!
+//! ```ignore
+//! use hexa_plugin_test::{Harness, ssh, wasm_path};
+//!
+//! #[test]
+//! fn shows_cpu() {
+//!     let mut h = Harness::load(wasm_path!()).unwrap();
+//!     h.grant_all();
+//!     h.session_active(ssh("web-1"));
+//!     h.on_exec("cat /proc/stat", "cpu  10 0 5 100\n");
+//!     h.advance(Duration::from_secs(2)); // the plugin's timer asks
+//!     h.advance(Duration::ZERO); // the answer arrives
+//!     assert_eq!(h.status_text(0).as_deref(), Some("CPU 10%"));
+//! }
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result};
+use hexa_plugin_runtime::{
+    ApiVersion, CallError, CommandSpec, DecorChange, Effect, Engine, Event, HostCtx, Instance,
+    LocalSource, Manifest, Permission, exec_done_event, load_component, session_activated_event,
+};
+use serde_json::{Value, json};
+
+pub use hexa_plugin_runtime::{
+    Level, LocalStats, Panel, RemoteOutput, SessionInfo, SessionKind, StatusItem, TraceEntry,
+    Widget,
+};
+
+/// The plugin a crate builds with `cargo hexa build`.
+#[macro_export]
+macro_rules! wasm_path {
+    () => {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/target/hexa/plugin.wasm")
+    };
+}
+
+/// An SSH session to a saved host, named `label`.
+pub fn ssh(label: &str) -> SessionInfo {
+    SessionInfo {
+        id: next_session_id(),
+        kind: SessionKind::Ssh,
+        host_id: Some(1),
+        label: label.to_string(),
+        connected: true,
+    }
+}
+
+/// A local terminal.
+pub fn local_shell() -> SessionInfo {
+    SessionInfo {
+        id: next_session_id(),
+        kind: SessionKind::Local,
+        host_id: None,
+        label: "local".to_string(),
+        connected: true,
+    }
+}
+
+fn next_session_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Local stats the test chose, or an error until it chose some.
+#[derive(Default)]
+struct FakeLocal(Mutex<Option<LocalStats>>);
+
+impl LocalSource for FakeLocal {
+    fn stats(&self) -> Result<LocalStats, String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| "no local stats set in the test (set_local)".to_string())
+    }
+}
+
+/// What a fake server answers to commands starting with `prefix`.
+struct FakeExec {
+    prefix: String,
+    result: Result<RemoteOutput, String>,
+}
+
+/// A plugin running in a fake Hexa. Every call is synchronous; time only
+/// moves with [`Harness::advance`].
+pub struct Harness {
+    instance: Instance,
+    /// Holds the plugin's log and compile cache.
+    dir: tempfile::TempDir,
+    manifest_permissions: BTreeSet<Permission>,
+    now: Instant,
+    local: Arc<FakeLocal>,
+    sessions: Vec<SessionInfo>,
+    active: Option<u64>,
+    fakes: Vec<FakeExec>,
+    approve: bool,
+    /// Exec results waiting for the next `advance`.
+    answers: Vec<(u32, Result<RemoteOutput, String>)>,
+    execs: Vec<(String, String)>,
+    status: BTreeMap<u8, StatusItem>,
+    panel: Option<Panel>,
+    notifications: Vec<(Level, String)>,
+    commands: Vec<CommandSpec>,
+    decor: Vec<DecorChange>,
+    kv: BTreeMap<String, Vec<u8>>,
+    /// The newest confirm and prompt dialogs not answered yet.
+    confirm: Option<u32>,
+    prompt: Option<u32>,
+    stopped: Option<String>,
+}
+
+impl Harness {
+    /// Loads the plugin and runs its `init`. The API version and
+    /// permissions come from the `plugin.toml` in the nearest folder above
+    /// `wasm`; without one it is a 0.2 plugin asking for every permission.
+    /// It starts with only the permissions Hexa grants without asking.
+    pub fn load(wasm: impl AsRef<Path>) -> Result<Harness> {
+        let wasm = wasm.as_ref();
+        let manifest = wasm
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.join("plugin.toml").is_file())
+            .map(Manifest::load)
+            .transpose()?;
+        let (id, api, asked) = match &manifest {
+            Some(m) => (
+                m.id.clone(),
+                m.api,
+                m.permissions.iter().copied().collect::<BTreeSet<_>>(),
+            ),
+            None => (
+                "test.plugin".to_string(),
+                ApiVersion::V0_2,
+                Permission::ALL.iter().copied().collect(),
+            ),
+        };
+        let dir = tempfile::tempdir().context("making a folder for the test")?;
+        let engine = Engine::shared()?;
+        let (component, _) = load_component(engine, wasm, &dir.path().join("cache"))
+            .with_context(|| format!("loading {}", wasm.display()))?;
+        let local = Arc::new(FakeLocal::default());
+        let ctx = HostCtx {
+            plugin_id: id,
+            api,
+            granted: asked
+                .iter()
+                .copied()
+                .filter(|p| p.granted_by_default())
+                .collect(),
+            kv: Some(BTreeMap::new()),
+            log_path: dir.path().join("plugin.log"),
+            local: Some(local.clone()),
+        };
+        let instance = Instance::new(engine, &component, ctx)?;
+        let mut harness = Harness {
+            instance,
+            dir,
+            manifest_permissions: asked,
+            now: Instant::now(),
+            local,
+            sessions: Vec::new(),
+            active: None,
+            fakes: Vec::new(),
+            approve: true,
+            answers: Vec::new(),
+            execs: Vec::new(),
+            status: BTreeMap::new(),
+            panel: None,
+            notifications: Vec::new(),
+            commands: Vec::new(),
+            decor: Vec::new(),
+            kv: BTreeMap::new(),
+            confirm: None,
+            prompt: None,
+            stopped: None,
+        };
+        harness.call(Instance::call_init);
+        Ok(harness)
+    }
+
+    /// Grants every permission the plugin asks for.
+    pub fn grant_all(&mut self) {
+        self.instance.set_granted(self.manifest_permissions.clone());
+    }
+
+    /// Grants exactly these permissions (names as in `plugin.toml`, such as
+    /// `"remote.exec"`); unknown names are ignored.
+    pub fn grant(&mut self, names: &[&str]) {
+        let granted = names.iter().filter_map(|n| Permission::parse(n)).collect();
+        self.instance.set_granted(granted);
+    }
+
+    /// Opens `session` and puts it in front.
+    pub fn session_active(&mut self, session: SessionInfo) {
+        let id = session.id;
+        if !self.sessions.iter().any(|s| s.id == id) {
+            self.sessions.push(session);
+        }
+        self.active = Some(id);
+        self.push_sessions();
+        let active = self.sessions.iter().find(|s| s.id == id).cloned();
+        self.call(|i| i.call_event(session_activated_event(active.as_ref())));
+    }
+
+    /// Replaces the open sessions; none is in front.
+    pub fn sessions(&mut self, list: Vec<SessionInfo>) {
+        self.sessions = list;
+        self.active = None;
+        self.push_sessions();
+    }
+
+    fn push_sessions(&mut self) {
+        self.instance
+            .set_sessions(self.active, self.sessions.clone());
+    }
+
+    /// Commands starting with `prefix` print `stdout` and exit 0.
+    pub fn on_exec(&mut self, prefix: &str, stdout: &str) {
+        self.on_exec_output(
+            prefix,
+            RemoteOutput {
+                exit_code: Some(0),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            },
+        );
+    }
+
+    pub fn on_exec_output(&mut self, prefix: &str, output: RemoteOutput) {
+        self.fakes.push(FakeExec {
+            prefix: prefix.to_string(),
+            result: Ok(output),
+        });
+    }
+
+    /// Commands starting with `prefix` fail to run, with `message`.
+    pub fn on_exec_error(&mut self, prefix: &str, message: &str) {
+        self.fakes.push(FakeExec {
+            prefix: prefix.to_string(),
+            result: Err(message.to_string()),
+        });
+    }
+
+    /// Whether the user allows commands on servers (default yes). With no,
+    /// every request ends with "denied by the user".
+    pub fn approve_hosts(&mut self, approve: bool) {
+        self.approve = approve;
+    }
+
+    pub fn set_local(&mut self, stats: LocalStats) {
+        *self.local.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(stats);
+    }
+
+    /// Locks or unlocks the vault; unlocking hands the plugin what it
+    /// stored so far.
+    pub fn set_vault_locked(&mut self, locked: bool) {
+        if locked {
+            self.instance.lock_kv();
+        } else {
+            self.instance.set_kv(self.kv.clone());
+        }
+    }
+
+    /// Moves the clock on: answers to earlier commands arrive first, then
+    /// timers fire in order up to the new time.
+    pub fn advance(&mut self, by: Duration) {
+        for (request, result) in std::mem::take(&mut self.answers) {
+            self.call(|i| i.call_event(exec_done_event(request, result)));
+        }
+        let until = self.now + by;
+        while let Some(due) = self.instance.next_timer().filter(|due| *due <= until) {
+            self.now = self.now.max(due);
+            let fired = self.instance.due_timers(self.now);
+            for id in fired {
+                self.call(|i| i.call_event(Event::Timer(id)));
+            }
+            if self.stopped.is_some() {
+                break;
+            }
+        }
+        self.now = until;
+    }
+
+    pub fn run_command(&mut self, id: &str) {
+        self.call(|i| i.call_run_command(id));
+    }
+
+    pub fn click(&mut self, id: &str) {
+        self.call(|i| i.call_event(Event::Click(id.to_string())));
+    }
+
+    pub fn toggle(&mut self, id: &str, on: bool) {
+        self.call(|i| i.call_event(Event::Toggled((id.to_string(), on))));
+    }
+
+    pub fn input(&mut self, id: &str, value: &str) {
+        self.call(|i| i.call_event(Event::InputChanged((id.to_string(), value.to_string()))));
+    }
+
+    pub fn status_click(&mut self, slot: u8) {
+        self.call(|i| i.call_event(Event::StatusClicked(slot)));
+    }
+
+    /// Answers the newest open confirm dialog; does nothing without one.
+    pub fn answer_confirm(&mut self, yes: bool) {
+        if let Some(id) = self.confirm.take() {
+            self.call(|i| i.call_event(Event::Confirmed((id, yes))));
+        }
+    }
+
+    /// Answers the newest open prompt; `None` cancels it.
+    pub fn answer_prompt(&mut self, value: Option<&str>) {
+        if let Some(id) = self.prompt.take() {
+            let value = value.map(str::to_string);
+            self.call(|i| i.call_event(Event::Prompted((id, value))));
+        }
+    }
+
+    pub fn status_text(&self, slot: u8) -> Option<String> {
+        self.status.get(&slot).map(|item| item.text.clone())
+    }
+
+    pub fn status(&self, slot: u8) -> Option<StatusItem> {
+        self.status.get(&slot).cloned()
+    }
+
+    pub fn panel(&self) -> Option<Panel> {
+        self.panel.clone()
+    }
+
+    /// The panel as pretty JSON with sorted keys, for snapshot tests;
+    /// `null` without a panel.
+    pub fn panel_json(&self) -> String {
+        let value = self.panel.as_ref().map_or(Value::Null, panel_value);
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    }
+
+    pub fn notifications(&self) -> Vec<(Level, String)> {
+        self.notifications.clone()
+    }
+
+    /// The plugin's log: its `host.log` lines, stdout and stderr, and every
+    /// command it ran.
+    pub fn log_lines(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("plugin.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The commands the plugin ran: session label and command.
+    pub fn execs(&self) -> Vec<(String, String)> {
+        self.execs.clone()
+    }
+
+    /// The palette commands it registered.
+    pub fn commands(&self) -> Vec<CommandSpec> {
+        self.commands.clone()
+    }
+
+    /// Every decoration change, oldest first.
+    pub fn decor(&self) -> Vec<DecorChange> {
+        self.decor.clone()
+    }
+
+    /// The values it stored.
+    pub fn stored(&self) -> BTreeMap<String, Vec<u8>> {
+        self.kv.clone()
+    }
+
+    /// The plugin's recent calls, as the inspector shows them.
+    pub fn trace(&self) -> Vec<TraceEntry> {
+        self.instance
+            .trace()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries()
+    }
+
+    /// Why the plugin was stopped (a trap, or a time or memory limit), if
+    /// it was.
+    pub fn stopped(&self) -> Option<String> {
+        self.stopped.clone()
+    }
+
+    /// Calls into the plugin at the fake time, then takes in what it did.
+    fn call(&mut self, f: impl FnOnce(&mut Instance) -> Result<(), CallError>) {
+        if self.stopped.is_some() {
+            return;
+        }
+        self.instance.set_now(self.now);
+        match f(&mut self.instance) {
+            Ok(()) => {}
+            Err(CallError::Plugin(err)) => self.notifications.push((Level::Error, err)),
+            Err(CallError::Trap(reason)) => self.stopped = Some(reason),
+        }
+        for effect in self.instance.take_effects() {
+            self.apply(effect);
+        }
+    }
+
+    fn apply(&mut self, effect: Effect) {
+        match effect {
+            Effect::Notify(level, text) => self.notifications.push((level, text)),
+            Effect::Command(spec) => {
+                self.commands.retain(|c| c.id != spec.id);
+                self.commands.push(spec);
+            }
+            Effect::KvSet(key, Some(value)) => {
+                self.kv.insert(key, value);
+            }
+            Effect::KvSet(key, None) => {
+                self.kv.remove(&key);
+            }
+            Effect::Decor(change) => self.decor.push(change),
+            Effect::Status(slot, Some(item)) => {
+                self.status.insert(slot, item);
+            }
+            Effect::Status(slot, None) => {
+                self.status.remove(&slot);
+            }
+            Effect::Panel(panel) => self.panel = panel,
+            Effect::Confirm { id, .. } => self.confirm = Some(id),
+            Effect::Prompt { id, .. } => self.prompt = Some(id),
+            Effect::Exec {
+                request,
+                session,
+                command,
+                ..
+            } => {
+                let label = self
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == session)
+                    .map_or_else(String::new, |s| s.label.clone());
+                let result = if !self.approve {
+                    Err("denied by the user".to_string())
+                } else {
+                    self.fakes
+                        .iter()
+                        .find(|f| command.starts_with(&f.prefix))
+                        .map_or_else(
+                            || Err(format!("no fake output for `{command}` (on_exec)")),
+                            |f| f.result.clone(),
+                        )
+                };
+                self.execs.push((label, command));
+                self.answers.push((request, result));
+            }
+        }
+    }
+}
+
+fn panel_value(panel: &Panel) -> Value {
+    let widgets: Vec<Value> = panel.widgets.iter().map(widget_value).collect();
+    json!({ "title": panel.title, "widgets": widgets })
+}
+
+fn widget_value(widget: &Widget) -> Value {
+    match widget {
+        Widget::Heading(text) => json!({ "heading": text }),
+        Widget::Text(text) => json!({ "text": text }),
+        Widget::Stat { label, value } => json!({ "stat": { "label": label, "value": value } }),
+        Widget::Bar {
+            label,
+            value,
+            fraction,
+        } => json!({ "bar": { "label": label, "value": value, "fraction": fraction } }),
+        Widget::Chart { label, points } => json!({ "chart": { "label": label, "points": points } }),
+        Widget::Button { id, label } => json!({ "button": { "id": id, "label": label } }),
+        Widget::Input { id, label, value } => {
+            json!({ "input": { "id": id, "label": label, "value": value } })
+        }
+        Widget::Toggle { id, label, on } => {
+            json!({ "toggle": { "id": id, "label": label, "on": on } })
+        }
+        Widget::Separator => json!("separator"),
+    }
+}

@@ -4156,6 +4156,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hexa-plugin-test"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "hexa-plugin-runtime",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hexa-plugins"
 version = "0.3.0"
 dependencies = [

@@ -682,6 +682,16 @@ impl Instance {
         self.store.data_mut().ctx.kv = Some(kv);
     }
 
+    /// The vault locked: stored values can't be read until [`Self::set_kv`].
+    pub fn lock_kv(&mut self) {
+        self.store.data_mut().ctx.kv = None;
+    }
+
+    /// Changes what the plugin may do from its next call on.
+    pub fn set_granted(&mut self, granted: BTreeSet<Permission>) {
+        self.store.data_mut().ctx.granted = granted;
+    }
+
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.store.data_mut().effects)
     }
