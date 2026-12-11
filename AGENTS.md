@@ -51,7 +51,9 @@ Cargo workspace, one crate per area under `crates/`; crate names are `hexa-<dir>
 - **i18n**: English + Indonesian. Every user-facing string goes through `t("English", "Indonesia")` or `tf!("…{x}", "…{x}", x)`; add both languages.
 - **plugin-runtime**: the plugin sandbox with no UI (manifest, permissions, wasmtime runtime, compile cache), shared by Hexa and the authors' test harness. The API is the WIT in `crates/plugin-runtime/wit/v<version>/` (`v0.1` is package `hexa:plugin@0.1.0`); a released version folder is never edited, and a new capability means a new version folder. Its `engine` feature (default) gates wasmtime, so tools that only read manifests skip it. Tests load the `.wasm` fixtures in `crates/plugin-runtime/tests/fixtures`; the 0.1 fixtures are frozen, and 0.2 fixtures are rebuilt with `scripts/build-plugin-fixtures.ps1` (or `.sh`, needs `rustup target add wasm32-wasip2`), committing the `.wasm` files.
 - **plugins**: the plugin host on the GPUI side, re-exporting `plugin-runtime`. Each plugin runs on its own thread (`worker.rs`); the UI drains its effects in `host.rs`; `registry.rs` installs and scans; `view.rs` is the Plugins page.
-- **plugin-sdk**: the Rust SDK for plugin authors, outside the workspace (built only for `wasm32-wasip2`). Examples are in `plugins/examples`, the starter in `plugins/template`; `scripts/pack-plugin.*` builds and zips one into a `.hexa-plugin`.
+- **plugin-sdk**: the Rust SDK for plugin authors, outside the workspace (built only for `wasm32-wasip2`). The starter is `plugins/template`, which `cargo hexa new` copies.
+- **plugin-cli** (`cargo-hexa`): `cargo hexa new | check | build | pack | dev` for plugin authors. It embeds `plugins/template`, so a template change ships with the tool.
+- **plugin-test** (`hexa-plugin-test`): the harness plugin authors test with: a built plugin in the real sandbox against a fake clock, sessions, servers and local stats.
 - **story**: component gallery, excluded from tests and clippy.
 
 ## Code style

@@ -8,6 +8,6 @@ description = "What the plugin does, in one sentence."
 author = "Your name"
 
 # Ask only for what the plugin uses; Hexa shows these to the user before
-# installing. commands and storage are granted to every plugin.
+# installing. commands, storage, ui and sessions are granted without asking.
 [permissions]
-commands = true
+ui = true

@@ -1,0 +1,99 @@
+//! `cargo hexa`: make, check, build, pack and live-reload Hexa plugins.
+
+mod build;
+mod check;
+mod dev;
+mod new;
+mod pack;
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::Result;
+
+const USAGE: &str = "\
+cargo hexa: make and build Hexa plugins
+
+Usage:
+  cargo hexa new <name> [--id <id>]   make a plugin from the template
+  cargo hexa check                    list every problem in plugin.toml
+  cargo hexa build                    build target/hexa/plugin.wasm
+  cargo hexa pack                     build, then write <id>-<version>.hexa-plugin
+  cargo hexa dev                      rebuild on every save, for Hexa's development mode";
+
+fn main() -> ExitCode {
+    // Run as `cargo hexa ...`, cargo passes "hexa" first.
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("hexa") {
+        args.remove(0);
+    }
+    match run(&args) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<ExitCode> {
+    let here = Path::new(".");
+    match args.first().map(String::as_str) {
+        Some("new") => {
+            let Some(name) = args.get(1) else {
+                anyhow::bail!("usage: cargo hexa new <name> [--id <id>]");
+            };
+            let id = match args.get(2).map(String::as_str) {
+                Some("--id") => Some(
+                    args.get(3)
+                        .map(String::as_str)
+                        .ok_or_else(|| anyhow::anyhow!("--id needs a value"))?,
+                ),
+                Some(other) => anyhow::bail!("unknown option {other}"),
+                None => None,
+            };
+            let dir = new::new_plugin(here, name, id)?;
+            println!("made {}", dir.display());
+            println!("next: cd {name} && cargo hexa build && cargo test");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("check") => {
+            let report = check::check(here);
+            for warning in &report.warnings {
+                println!("warning: {warning}");
+            }
+            for problem in &report.problems {
+                println!("error: {problem}");
+            }
+            if report.problems.is_empty() {
+                println!("plugin.toml is fine");
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::FAILURE)
+            }
+        }
+        Some("build") => {
+            let out = build::build(here)?;
+            println!("built {}", out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("pack") => {
+            build::build(here)?;
+            let out = pack::pack(here, hexa_plugin_runtime::PLUGIN_SIZE_LIMIT)?;
+            println!("packed {}", out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("dev") => {
+            dev::watch(here)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("help" | "--help" | "-h") | None => {
+            println!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(other) => {
+            eprintln!("unknown command {other}\n\n{USAGE}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}

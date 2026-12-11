@@ -1,8 +1,30 @@
-# Hexa plugin template
+# My Plugin
 
-1. Copy this folder and change `id`, `name` and `description` in `plugin.toml`, and `name` in `Cargo.toml`.
-2. Install the target once: `rustup target add wasm32-wasip2`.
-3. Build and pack: `../../scripts/pack-plugin.sh .` (PowerShell: `..\..\scripts\pack-plugin.ps1 .`). This writes `<id>-<version>.hexa-plugin`.
-4. In Hexa, open **Plugins → Install from file…** and pick that file.
+A [Hexa](https://github.com/0xtbug/Hexa) plugin.
 
-Logs from `host::log` and anything the plugin prints go to `plugin-<id>.log` in Hexa's `logs` folder (Plugins → Open log). The full guide is [docs/plugins.md](../../docs/plugins.md).
+## Work on it
+
+You need Rust, the WebAssembly target and `cargo hexa`:
+
+```sh
+rustup target add wasm32-wasip2
+cargo install --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
+```
+
+| Command | What it does |
+|---|---|
+| `cargo hexa check` | Lists every problem in `plugin.toml`. |
+| `cargo hexa build` | Builds `target/hexa/plugin.wasm`. |
+| `cargo test` | Runs the unit tests in `src/logic.rs` and the plugin tests in `tests/`, which load the built plugin in a fake Hexa. Build first. |
+| `cargo hexa dev` | Rebuilds on every save. In Hexa, open **Plugins → Load from folder (development)** and pick this folder: Hexa reloads the plugin after each build. **Inspect** shows its log and calls. |
+| `cargo hexa pack` | Writes `<id>-<version>.hexa-plugin`, the file people install. |
+
+## Layout
+
+- `plugin.toml`: the id, name, version, plugin API and permissions.
+- `src/lib.rs`: wires Hexa's events to your logic.
+- `src/logic.rs`: the logic, as plain functions.
+- `tests/plugin.rs`: tests against the built plugin with `hexa-plugin-test`.
+- `.github/workflows/ci.yml`: checks, builds and tests every push; a `v*` tag publishes the `.hexa-plugin` file as a release.
+
+The authoring guide is in Hexa's [docs/plugins.md](https://github.com/0xtbug/Hexa/blob/dev/docs/plugins.md).

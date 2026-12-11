@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - run: cargo install --locked --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
+      - run: cargo hexa check
+      - run: cargo hexa build
+      - run: cargo test
+
+  # A tag like v1.2.0 publishes the .hexa-plugin file as a release.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - run: cargo install --locked --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
+      - run: cargo hexa pack
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: "*.hexa-plugin"

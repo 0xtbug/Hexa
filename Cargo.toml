@@ -8,6 +8,7 @@ members = [
     "crates/snippets",
     "crates/settings",
     "crates/i18n",
+    "crates/plugin-cli",
     "crates/plugin-runtime",
     "crates/plugin-test",
     "crates/plugins",

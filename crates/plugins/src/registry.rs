@@ -446,9 +446,8 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The most a `.hexa-plugin` file may unpack to, so a small file can't
-/// fill the disk.
-const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
+/// The most a `.hexa-plugin` file may unpack to.
+const MAX_UNPACKED: u64 = hexa_plugin_runtime::PLUGIN_SIZE_LIMIT;
 
 /// Unpacks a zip, refusing entries that would land outside `to`.
 fn unzip(file: &Path, to: &Path) -> Result<()> {

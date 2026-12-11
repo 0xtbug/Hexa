@@ -119,6 +119,36 @@ impl Manifest {
         })
     }
 
+    /// Everything wrong with a `plugin.toml`, each as one line; empty when
+    /// [`Self::parse`] would accept it. A file that isn't valid TOML (or has
+    /// an unknown key) is one problem, since nothing after it can be read.
+    pub fn problems(text: &str) -> Vec<String> {
+        let raw: Raw = match toml::from_str(text) {
+            Ok(raw) => raw,
+            Err(err) => return vec![format!("reading plugin.toml: {}", err.message())],
+        };
+        let mut problems = Vec::new();
+        if !valid_id(&raw.id) {
+            problems.push(format!(
+                "invalid plugin id {:?}: use lowercase letters, digits, dots and dashes",
+                raw.id
+            ));
+        }
+        if ApiVersion::parse(&raw.api).is_none() {
+            problems.push(format!(
+                "built for plugin API {}, this Hexa supports {}",
+                raw.api,
+                SUPPORTED_APIS.join(", ")
+            ));
+        }
+        for name in raw.permissions.keys() {
+            if Permission::parse(name).is_none() {
+                problems.push(format!("unknown permission {name:?}"));
+            }
+        }
+        problems
+    }
+
     /// Reads `plugin.toml` in `dir`.
     pub fn load(dir: &Path) -> Result<Manifest> {
         let path = dir.join("plugin.toml");

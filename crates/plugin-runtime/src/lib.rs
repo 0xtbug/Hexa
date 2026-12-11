@@ -31,7 +31,6 @@ pub use runtime::{
     INIT_BUDGET, Instance, KV_LIMIT, Level, MEMORY_LIMIT, Particles, Sprite, TICK_BUDGET,
     WorldState, exec_done_event, load_component, session_activated_event, session_opened_event,
 };
-#[cfg(feature = "engine")]
 pub use sessions::{RemoteOutput, SessionInfo, SessionKind};
 #[cfg(feature = "engine")]
 pub use timers::{MIN_INTERVAL, Timers};
@@ -40,3 +39,7 @@ pub use ui::{
     CHART_POINTS_MAX, PANEL_UPDATES_PER_SEC, PANEL_WIDGETS_MAX, Panel, STATUS_SLOTS,
     STATUS_TEXT_MAX, StatusItem, Widget, clip_panel, clip_status,
 };
+
+/// The most a `.hexa-plugin` file may unpack to, so a small file can't
+/// fill the disk.
+pub const PLUGIN_SIZE_LIMIT: u64 = 64 * 1024 * 1024;

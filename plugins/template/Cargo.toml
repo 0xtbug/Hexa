@@ -11,9 +11,10 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# Point this at your copy of Hexa's SDK, or use the git dependency:
-# hexa-plugin-sdk = { git = "https://github.com/0xtbug/hexa", branch = "main" }
-hexa-plugin-sdk = { path = "../../crates/plugin-sdk" }
+hexa-plugin-sdk = { git = "https://github.com/0xtbug/Hexa", branch = "dev" }
+
+[dev-dependencies]
+hexa-plugin-test = { git = "https://github.com/0xtbug/Hexa", branch = "dev" }
 
 [profile.release]
 opt-level = "s"

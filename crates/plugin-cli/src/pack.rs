@@ -1,0 +1,98 @@
+//! `cargo hexa pack`: a built plugin as a `.hexa-plugin` file.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use hexa_plugin_runtime::Manifest;
+use zip::write::SimpleFileOptions;
+
+/// Writes `<id>-<version>.hexa-plugin` in `dir` from `plugin.toml`, the
+/// built `plugin.wasm` and `assets/`. Refuses when the files add up to more
+/// than `limit` bytes, the most Hexa unpacks.
+pub fn pack(dir: &Path, limit: u64) -> Result<PathBuf> {
+    let manifest = Manifest::load(dir)?;
+    let mut files: Vec<(String, PathBuf)> = vec![
+        ("plugin.toml".into(), dir.join("plugin.toml")),
+        ("plugin.wasm".into(), crate::build::output(dir)),
+    ];
+    let assets = dir.join("assets");
+    if assets.is_dir() {
+        collect(&assets, "assets", &mut files)?;
+    }
+    let mut total = 0u64;
+    for (_, path) in &files {
+        total += std::fs::metadata(path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .len();
+    }
+    if total > limit {
+        anyhow::bail!("the plugin unpacks to {total} bytes; Hexa installs at most {limit}");
+    }
+    let out = dir.join(format!("{}-{}.hexa-plugin", manifest.id, manifest.version));
+    let file = std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, path) in &files {
+        zip.start_file(name.as_str(), options)?;
+        zip.write_all(&std::fs::read(path)?)?;
+    }
+    zip.finish()?;
+    Ok(out)
+}
+
+/// Every file under `dir`, named with forward slashes under `prefix`.
+fn collect(dir: &Path, prefix: &str, files: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+        let path = entry.path();
+        if path.is_dir() {
+            collect(&path, &name, files)?;
+        } else {
+            files.push((name, path));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn built(dir: &Path) {
+        std::fs::write(
+            dir.join("plugin.toml"),
+            "id = \"dev.me.x\"\nname = \"X\"\nversion = \"1.2.0\"\napi = \"0.2\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("target/hexa")).unwrap();
+        std::fs::write(dir.join("target/hexa/plugin.wasm"), vec![0u8; 1000]).unwrap();
+        std::fs::create_dir_all(dir.join("assets/img")).unwrap();
+        std::fs::write(dir.join("assets/img/cat.png"), vec![1u8; 500]).unwrap();
+    }
+
+    #[test]
+    fn pack_writes_manifest_wasm_and_assets() {
+        let tmp = tempfile::tempdir().unwrap();
+        built(tmp.path());
+        let out = pack(tmp.path(), 1 << 20).unwrap();
+        assert_eq!(out, tmp.path().join("dev.me.x-1.2.0.hexa-plugin"));
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        let mut names: Vec<String> = (0..zip.len())
+            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["assets/img/cat.png", "plugin.toml", "plugin.wasm"]);
+    }
+
+    #[test]
+    fn pack_refuses_over_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        built(tmp.path());
+        let err = pack(tmp.path(), 1200).unwrap_err();
+        assert!(format!("{err:#}").contains("1200"), "{err:#}");
+        assert!(!tmp.path().join("dev.me.x-1.2.0.hexa-plugin").exists());
+    }
+}
