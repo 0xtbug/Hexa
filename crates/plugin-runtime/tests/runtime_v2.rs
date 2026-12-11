@@ -97,3 +97,56 @@ fn remote_exec_is_high_risk() {
     assert!(Permission::Sessions.granted_by_default());
     assert!(!Permission::RemoteExec.granted_by_default());
 }
+
+fn notes(plugin: &mut Instance) -> Vec<String> {
+    plugin
+        .take_effects()
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Notify(_, text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn set_status_without_ui_permission_fails() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+    plugin.call_init().unwrap();
+    plugin.call_event(Event::Click("status".into())).unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("status Err") && n.contains("'ui'")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn set_status_with_ui_permission_is_an_effect() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::Ui]);
+    plugin.call_init().unwrap();
+    plugin.take_effects();
+    plugin.call_event(Event::Click("status".into())).unwrap();
+    let effects = plugin.take_effects();
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Status(0, Some(item)) if item.text == "hello" && item.opens_panel
+        )),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn slot_3_is_rejected() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::Ui]);
+    plugin.call_init().unwrap();
+    plugin.call_event(Event::Click("slot3".into())).unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes.iter().any(|n| n.contains("status slots are 0 to 2")),
+        "{notes:?}"
+    );
+}

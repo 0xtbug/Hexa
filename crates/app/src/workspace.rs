@@ -742,8 +742,9 @@ impl Workspace {
                 &plugins,
                 window,
                 |_, _, event: &PluginHostEvent, window, cx| {
-                    let PluginHostEvent::Notify(level, text) = event;
-                    if window.is_window_active() {
+                    if let PluginHostEvent::Notify(level, text) = event
+                        && window.is_window_active()
+                    {
                         window.push_notification(notification(*level, text.clone()), cx);
                     }
                 },

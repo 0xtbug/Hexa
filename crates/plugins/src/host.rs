@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use base64::Engine as _;
@@ -16,8 +16,9 @@ use hexa_store::Store;
 use crate::Permission;
 use crate::decor::DecorState;
 use crate::registry::{Installed, Pending, Registry};
+use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
-use hexa_plugin_runtime::{Effect, HostCtx, Level, WorldState};
+use hexa_plugin_runtime::{Effect, Event, HostCtx, Level, WorldState};
 
 /// How often the host collects what plugins produced.
 const POLL: Duration = Duration::from_millis(50);
@@ -70,6 +71,24 @@ impl CommandBook {
 pub enum PluginHostEvent {
     /// Show a notification.
     Notify(Level, String),
+    /// Ask the user yes or no; answer with [`PluginHost::answer_confirm`].
+    Confirm {
+        plugin_id: String,
+        plugin_name: String,
+        id: u32,
+        title: String,
+        text: String,
+    },
+    /// Ask the user for a line of text; answer with
+    /// [`PluginHost::answer_prompt`].
+    Prompt {
+        plugin_id: String,
+        plugin_name: String,
+        id: u32,
+        title: String,
+        label: String,
+        default: String,
+    },
 }
 
 /// Every installed plugin and the threads of the enabled ones.
@@ -81,6 +100,7 @@ pub struct PluginHost {
     seen: HashMap<String, Status>,
     book: CommandBook,
     decor: DecorState,
+    ui: UiState,
     /// Plugin folders that couldn't be read, with the reason.
     problems: Vec<(PathBuf, String)>,
     /// Whether stored values were already handed to the plugins.
@@ -100,6 +120,7 @@ impl PluginHost {
             seen: HashMap::new(),
             book: CommandBook::default(),
             decor: DecorState::default(),
+            ui: UiState::default(),
             problems: Vec::new(),
             kv_sent: false,
             animations: true,
@@ -177,6 +198,7 @@ impl PluginHost {
         self.workers.remove(id);
         self.book.remove_plugin(id);
         self.decor.remove_plugin(id);
+        self.ui.remove_plugin(id);
     }
 
     fn name_of(&self, id: &str) -> String {
@@ -212,6 +234,33 @@ impl PluginHost {
                     }
                     Effect::Decor(change) => self.decor.apply(&id, change),
                     Effect::Command(_) => {}
+                    Effect::Status(..) | Effect::Panel(_) => self.ui.apply(&id, &name, &effect),
+                    Effect::Confirm {
+                        id: dialog,
+                        title,
+                        text,
+                    } => {
+                        cx.emit(PluginHostEvent::Confirm {
+                            plugin_id: id.clone(),
+                            plugin_name: name.clone(),
+                            id: dialog,
+                            title,
+                            text,
+                        });
+                    }
+                    Effect::Prompt {
+                        id: dialog,
+                        title,
+                        label,
+                        default,
+                    } => cx.emit(PluginHostEvent::Prompt {
+                        plugin_id: id.clone(),
+                        plugin_name: name.clone(),
+                        id: dialog,
+                        title,
+                        label,
+                        default,
+                    }),
                 }
             }
             if self.seen.get(&id) != Some(&status) {
@@ -219,6 +268,7 @@ impl PluginHost {
                 if let Status::Crashed(reason) = &status {
                     self.book.remove_plugin(&id);
                     self.decor.remove_plugin(&id);
+                    self.ui.remove_plugin(&id);
                     cx.emit(PluginHostEvent::Notify(
                         Level::Error,
                         hexa_i18n::tf!("{} stopped: {}", "{} berhenti: {}", name, reason),
@@ -227,9 +277,51 @@ impl PluginHost {
                 self.seen.insert(id.clone(), status);
             }
         }
+        if self.ui.take_ready_panels(Instant::now()) > 0 {
+            changed = true;
+        }
         if changed {
             cx.notify();
         }
+    }
+
+    /// Status items and panels the plugins show.
+    pub fn ui(&self) -> &UiState {
+        &self.ui
+    }
+
+    fn send_event(&self, plugin_id: &str, event: Event) {
+        if let Some(worker) = self.workers.get(plugin_id) {
+            worker.send(Request::Event(event));
+        }
+    }
+
+    pub fn answer_confirm(&self, plugin_id: &str, id: u32, yes: bool) {
+        self.send_event(plugin_id, Event::Confirmed((id, yes)));
+    }
+
+    /// `None` when the prompt was cancelled.
+    pub fn answer_prompt(&self, plugin_id: &str, id: u32, value: Option<String>) {
+        self.send_event(plugin_id, Event::Prompted((id, value)));
+    }
+
+    pub fn click(&self, plugin_id: &str, widget_id: &str) {
+        self.send_event(plugin_id, Event::Click(widget_id.to_string()));
+    }
+
+    pub fn input_changed(&self, plugin_id: &str, widget_id: &str, value: &str) {
+        self.send_event(
+            plugin_id,
+            Event::InputChanged((widget_id.to_string(), value.to_string())),
+        );
+    }
+
+    pub fn toggled(&self, plugin_id: &str, widget_id: &str, on: bool) {
+        self.send_event(plugin_id, Event::Toggled((widget_id.to_string(), on)));
+    }
+
+    pub fn status_clicked(&self, plugin_id: &str, slot: u8) {
+        self.send_event(plugin_id, Event::StatusClicked(slot));
     }
 
     pub fn commands(&self) -> Vec<PluginCommand> {

@@ -42,7 +42,7 @@ pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
 use bindings::hexa::plugin::{commands, decorations, host, storage, types};
 pub use bindings_v2::hexa::plugin::events::Event;
 
-use crate::{ApiVersion, Timers};
+use crate::{ApiVersion, Panel, StatusItem, Timers};
 
 /// Time a call may run before it is stopped.
 pub const INIT_BUDGET: Duration = Duration::from_secs(1);
@@ -139,6 +139,23 @@ pub enum Effect {
     /// Store (or with `None`, remove) a value; the UI persists it.
     KvSet(String, Option<Vec<u8>>),
     Decor(DecorChange),
+    /// Set (or with `None`, remove) the status item in a slot (0 to 2).
+    Status(u8, Option<StatusItem>),
+    /// Replace (or with `None`, remove) the plugin's panel.
+    Panel(Option<Panel>),
+    /// Ask yes or no; answered with `Event::Confirmed(id, …)`.
+    Confirm {
+        id: u32,
+        title: String,
+        text: String,
+    },
+    /// Ask for a line of text; answered with `Event::Prompted(id, …)`.
+    Prompt {
+        id: u32,
+        title: String,
+        label: String,
+        default: String,
+    },
 }
 
 /// Why a call into a plugin failed.
@@ -202,6 +219,8 @@ pub(crate) struct State {
     /// Sprite positions as the UI last drew them, for `position`.
     positions: HashMap<u32, (f32, f32)>,
     pub(crate) timers: Timers,
+    /// The last id handed out for a dialog.
+    pub(crate) next_dialog: u32,
     /// The caller's clock at the start of the current call: real time in
     /// the worker, fake time in the test harness.
     pub(crate) now: Instant,
@@ -214,6 +233,11 @@ impl State {
         } else {
             Err(format!("permission '{}' not granted", permission.as_str()))
         }
+    }
+
+    /// A line in the plugin's own log.
+    pub(crate) fn warn(&self, text: &str) {
+        append_line(&self.ctx.log_path, &format!("warning: {text}"));
     }
 
     fn decor(&mut self, change: DecorChange) {
@@ -401,6 +425,7 @@ impl Instance {
             next_sprite: 0,
             positions: HashMap::new(),
             timers: Timers::default(),
+            next_dialog: 0,
             now: Instant::now(),
         };
         let mut store = Store::new(&engine.inner, state);

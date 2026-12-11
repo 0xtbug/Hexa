@@ -6,7 +6,8 @@ use super::bindings::hexa::plugin as v1;
 use super::bindings_v2::hexa::plugin::{
     commands, decorations, events, host, local, remote, sessions, storage, timers, types, ui,
 };
-use super::{State, WorldState};
+use super::{Effect, State, WorldState};
+use crate::{Panel, Permission, STATUS_SLOTS, StatusItem, Widget, clip_panel, clip_status};
 
 fn level(level: types::Level) -> v1::types::Level {
     match level {
@@ -158,22 +159,105 @@ impl remote::Host for State {
     }
 }
 
+fn widget(w: ui::Widget) -> Widget {
+    match w {
+        ui::Widget::Heading(text) => Widget::Heading(text),
+        ui::Widget::Text(text) => Widget::Text(text),
+        ui::Widget::Stat((label, value)) => Widget::Stat { label, value },
+        ui::Widget::Bar(b) => Widget::Bar {
+            label: b.label,
+            value: b.value,
+            fraction: b.fraction.clamp(0.0, 1.0),
+        },
+        ui::Widget::Chart(c) => Widget::Chart {
+            label: c.label,
+            points: c.points,
+        },
+        ui::Widget::Button(b) => Widget::Button {
+            id: b.id,
+            label: b.label,
+        },
+        ui::Widget::Input(i) => Widget::Input {
+            id: i.id,
+            label: i.label,
+            value: i.value,
+        },
+        ui::Widget::Toggle(t) => Widget::Toggle {
+            id: t.id,
+            label: t.label,
+            on: t.on,
+        },
+        ui::Widget::Separator => Widget::Separator,
+    }
+}
+
+impl State {
+    fn dialog_id(&mut self) -> u32 {
+        self.next_dialog = self.next_dialog.wrapping_add(1).max(1);
+        self.next_dialog
+    }
+}
+
 impl ui::Host for State {
-    fn set_status(&mut self, _slot: u8, _item: Option<ui::StatusItem>) -> Result<(), String> {
-        Err(NOT_YET.into())
+    fn set_status(&mut self, slot: u8, item: Option<ui::StatusItem>) -> Result<(), String> {
+        self.allowed(Permission::Ui)?;
+        if slot >= STATUS_SLOTS {
+            return Err("status slots are 0 to 2".into());
+        }
+        let item = item.map(|item| {
+            let (text, cut) = clip_status(&item.text);
+            if cut {
+                self.warn("status text cut to one line of 80 characters");
+            }
+            StatusItem {
+                text,
+                tooltip: item.tooltip,
+                opens_panel: item.opens_panel,
+            }
+        });
+        self.effects.push(Effect::Status(slot, item));
+        Ok(())
     }
 
-    fn set_panel(&mut self, _title: String, _widgets: Vec<ui::Widget>) -> Result<(), String> {
-        Err(NOT_YET.into())
+    fn set_panel(&mut self, title: String, widgets: Vec<ui::Widget>) -> Result<(), String> {
+        self.allowed(Permission::Ui)?;
+        let (panel, cut) = clip_panel(Panel {
+            title,
+            widgets: widgets.into_iter().map(widget).collect(),
+        });
+        if cut {
+            self.warn("panel cut to 200 widgets and 120 points per chart");
+        }
+        self.effects.push(Effect::Panel(Some(panel)));
+        Ok(())
     }
 
-    fn clear_panel(&mut self) {}
-
-    fn confirm(&mut self, _title: String, _text: String) -> u32 {
-        0
+    fn clear_panel(&mut self) {
+        if self.allowed(Permission::Ui).is_ok() {
+            self.effects.push(Effect::Panel(None));
+        }
     }
 
-    fn prompt(&mut self, _title: String, _label: String, _default: String) -> u32 {
-        0
+    /// Without the `ui` permission the dialog never opens; the id is still
+    /// returned and no answer will come.
+    fn confirm(&mut self, title: String, text: String) -> u32 {
+        let id = self.dialog_id();
+        if self.allowed(Permission::Ui).is_ok() {
+            self.effects.push(Effect::Confirm { id, title, text });
+        }
+        id
+    }
+
+    fn prompt(&mut self, title: String, label: String, default: String) -> u32 {
+        let id = self.dialog_id();
+        if self.allowed(Permission::Ui).is_ok() {
+            self.effects.push(Effect::Prompt {
+                id,
+                title,
+                label,
+                default,
+            });
+        }
+        id
     }
 }

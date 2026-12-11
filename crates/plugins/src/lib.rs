@@ -6,6 +6,7 @@ mod decor;
 mod decor_view;
 mod host;
 mod registry;
+mod ui_state;
 mod view;
 mod worker;
 
@@ -13,6 +14,7 @@ pub use decor::{DecorState, MAX_PARTICLES, MAX_SPRITES, SpriteView};
 pub use decor_view::DecorLayer;
 pub use host::{CommandBook, PluginCommand, PluginHost, PluginHostEvent};
 pub use registry::{Installed, Pending, Registry};
+pub use ui_state::UiState;
 pub use view::PluginsView;
 pub use worker::{Request, Stats, Status, Worker};
 

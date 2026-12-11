@@ -7,6 +7,7 @@ mod manifest;
 mod permission;
 #[cfg(feature = "engine")]
 mod timers;
+mod ui;
 
 #[cfg(feature = "engine")]
 mod cache;
@@ -26,3 +27,7 @@ pub use runtime::{
 };
 #[cfg(feature = "engine")]
 pub use timers::{MIN_INTERVAL, Timers};
+pub use ui::{
+    CHART_POINTS_MAX, PANEL_UPDATES_PER_SEC, PANEL_WIDGETS_MAX, Panel, STATUS_SLOTS,
+    STATUS_TEXT_MAX, StatusItem, Widget, clip_panel, clip_status,
+};
