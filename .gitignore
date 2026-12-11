@@ -1,5 +1,5 @@
 /target
 /.cache
 /plugins/*/target
-/plugins/examples/*/target
 /plugins/**/*.hexa-plugin
+*.stackdump
