@@ -122,7 +122,8 @@ impl Harness {
     /// Loads the plugin and runs its `init`. The API version and
     /// permissions come from the `plugin.toml` in the nearest folder above
     /// `wasm`; without one it is a 0.2 plugin asking for every permission.
-    /// It starts with only the permissions Hexa grants without asking.
+    /// Like an installed plugin, it starts with every permission it asks
+    /// for; [`Harness::grant`] narrows them.
     pub fn load(wasm: impl AsRef<Path>) -> Result<Harness> {
         let wasm = wasm.as_ref();
         let manifest = wasm
@@ -151,11 +152,7 @@ impl Harness {
         let ctx = HostCtx {
             plugin_id: id,
             api,
-            granted: asked
-                .iter()
-                .copied()
-                .filter(|p| p.granted_by_default())
-                .collect(),
+            granted: asked.clone(),
             kv: Some(BTreeMap::new()),
             log_path: dir.path().join("plugin.log"),
             local: Some(local.clone()),
@@ -187,7 +184,8 @@ impl Harness {
         Ok(harness)
     }
 
-    /// Grants every permission the plugin asks for.
+    /// Grants every permission the plugin asks for again, after
+    /// [`Harness::grant`] narrowed them.
     pub fn grant_all(&mut self) {
         self.instance.set_granted(self.manifest_permissions.clone());
     }

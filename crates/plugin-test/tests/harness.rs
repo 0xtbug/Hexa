@@ -122,3 +122,23 @@ fn newest_exec_rule_wins() {
     h.advance(Duration::ZERO);
     assert_eq!(h.status_text(0).as_deref(), Some("cpu 4"));
 }
+
+#[test]
+fn load_grants_what_the_plugin_asks_for() {
+    // Hexa grants the permissions a plugin asks for when it is installed,
+    // so a plugin starts with them; mini-monitor has no plugin.toml, so it
+    // asks for everything.
+    let mut h = Harness::load(fixture("mini-monitor")).unwrap();
+    h.session_active(local_shell());
+    h.set_local(LocalStats {
+        cores: 2,
+        ..LocalStats::default()
+    });
+    h.advance(Duration::from_secs(2));
+    assert_eq!(
+        h.status_text(0).as_deref(),
+        Some("local 2"),
+        "{:?}",
+        h.notifications()
+    );
+}
