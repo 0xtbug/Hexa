@@ -1,0 +1,18 @@
+[package]
+name = "fixture-events"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+# Built on its own, not part of the Hexa workspace.
+[workspace]

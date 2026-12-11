@@ -16,6 +16,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use crate::Permission;
 use crate::log::append_line;
 
+/// The frozen 0.1 world.
 mod bindings {
     wasmtime::component::bindgen!({
         path: "wit/v0.1",
@@ -24,9 +25,24 @@ mod bindings {
     });
 }
 
+/// The 0.2 world. Its host traits forward to the 0.1 ones where the
+/// interfaces are the same (see `v2.rs`).
+pub(crate) mod bindings_v2 {
+    wasmtime::component::bindgen!({
+        path: "wit/v0.2",
+        world: "plugin",
+        additional_derives: [PartialEq],
+    });
+}
+
+mod v2;
+
 pub use bindings::WorldState;
 pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
 use bindings::hexa::plugin::{commands, decorations, host, storage, types};
+pub use bindings_v2::hexa::plugin::events::Event;
+
+use crate::ApiVersion;
 
 /// Time a call may run before it is stopped.
 pub const INIT_BUDGET: Duration = Duration::from_secs(1);
@@ -73,6 +89,8 @@ impl Engine {
 /// What a plugin is allowed and given when it starts.
 pub struct HostCtx {
     pub plugin_id: String,
+    /// Which world the plugin is instantiated as.
+    pub api: ApiVersion,
     pub granted: BTreeSet<Permission>,
     /// The plugin's stored values; `None` while the vault is locked.
     pub kv: Option<BTreeMap<String, Vec<u8>>>,
@@ -172,7 +190,7 @@ impl wasmtime::ResourceLimiter for Limits {
     }
 }
 
-struct State {
+pub(crate) struct State {
     wasi: WasiCtx,
     table: ResourceTable,
     limits: Limits,
@@ -186,7 +204,7 @@ struct State {
 }
 
 impl State {
-    fn allowed(&self, permission: Permission) -> Result<(), String> {
+    pub(crate) fn allowed(&self, permission: Permission) -> Result<(), String> {
         if self.ctx.granted.contains(&permission) {
             Ok(())
         } else {
@@ -327,10 +345,16 @@ pub fn load_component(
     crate::cache::load(&engine.inner, wasm, cache_dir)
 }
 
+/// The instantiated world.
+enum World {
+    V0_1(bindings::Plugin),
+    V0_2(bindings_v2::Plugin),
+}
+
 /// A running plugin.
 pub struct Instance {
     store: Store<State>,
-    plugin: bindings::Plugin,
+    plugin: World,
     cpu: Duration,
     /// Set once a call trapped: a component instance can't be re-entered.
     dead: bool,
@@ -340,8 +364,16 @@ impl Instance {
     pub fn new(engine: &Engine, component: &Component, ctx: HostCtx) -> Result<Instance> {
         let mut linker = Linker::<State>::new(&engine.inner);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|e| anyhow::anyhow!("{e}"))?;
-        bindings::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let api = ctx.api;
+        match api {
+            ApiVersion::V0_1 => {
+                bindings::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            }
+            ApiVersion::V0_2 => {
+                bindings_v2::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            }
+        }
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let mut wasi = WasiCtx::builder();
         if let Some(dir) = ctx.log_path.parent() {
@@ -375,8 +407,15 @@ impl Instance {
                 Ok(UpdateDeadline::Continue(1))
             }
         });
-        let plugin = bindings::Plugin::instantiate(&mut store, component, &linker)
-            .map_err(|e| anyhow::anyhow!("starting the plugin: {e}"))?;
+        let plugin = match api {
+            ApiVersion::V0_1 => {
+                bindings::Plugin::instantiate(&mut store, component, &linker).map(World::V0_1)
+            }
+            ApiVersion::V0_2 => {
+                bindings_v2::Plugin::instantiate(&mut store, component, &linker).map(World::V0_2)
+            }
+        }
+        .map_err(|e| anyhow::anyhow!("starting the plugin: {e}"))?;
         Ok(Instance {
             store,
             plugin,
@@ -388,7 +427,7 @@ impl Instance {
     fn call<R>(
         &mut self,
         budget: Duration,
-        f: impl FnOnce(&bindings::Plugin, &mut Store<State>) -> wasmtime::Result<R>,
+        f: impl FnOnce(&World, &mut Store<State>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         if self.dead {
             return Err(CallError::Trap("the plugin has stopped".into()));
@@ -416,17 +455,38 @@ impl Instance {
     }
 
     pub fn call_init(&mut self) -> Result<(), CallError> {
-        self.call(INIT_BUDGET, |p, s| p.call_init(s))?
-            .map_err(CallError::Plugin)
+        self.call(INIT_BUDGET, |p, s| match p {
+            World::V0_1(p) => p.call_init(s),
+            World::V0_2(p) => p.call_init(s),
+        })?
+        .map_err(CallError::Plugin)
     }
 
     pub fn call_run_command(&mut self, id: &str) -> Result<(), CallError> {
-        self.call(COMMAND_BUDGET, |p, s| p.call_run_command(s, id))?
-            .map_err(CallError::Plugin)
+        self.call(COMMAND_BUDGET, |p, s| match p {
+            World::V0_1(p) => p.call_run_command(s, id),
+            World::V0_2(p) => p.call_run_command(s, id),
+        })?
+        .map_err(CallError::Plugin)
     }
 
     pub fn call_tick(&mut self, state: WorldState) -> Result<(), CallError> {
-        self.call(TICK_BUDGET, |p, s| p.call_tick(s, state))
+        self.call(TICK_BUDGET, |p, s| match p {
+            World::V0_1(p) => p.call_tick(s, state),
+            World::V0_2(p) => p.call_tick(s, v2::world_state(state)),
+        })
+    }
+
+    /// Delivers an event to a 0.2 plugin; a 0.1 plugin has no `on-event`,
+    /// so this does nothing for it.
+    pub fn call_event(&mut self, event: Event) -> Result<(), CallError> {
+        if matches!(self.plugin, World::V0_1(_)) {
+            return Ok(());
+        }
+        self.call(COMMAND_BUDGET, |p, s| match p {
+            World::V0_1(_) => Ok(()),
+            World::V0_2(p) => p.call_on_event(s, &event),
+        })
     }
 
     /// Where the UI drew each sprite, read back by `decorations.position`.

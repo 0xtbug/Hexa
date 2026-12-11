@@ -8,10 +8,30 @@ pub enum Permission {
     Commands,
     Storage,
     Decorations,
+    Ui,
+    Sessions,
+    LocalStats,
+    RemoteExec,
+}
+
+/// How much a permission lets a plugin do, for the install dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Risk {
+    Normal,
+    /// Shown in red: the plugin can act on the user's servers.
+    High,
 }
 
 impl Permission {
-    pub const ALL: [Self; 3] = [Self::Commands, Self::Storage, Self::Decorations];
+    pub const ALL: [Self; 7] = [
+        Self::Commands,
+        Self::Storage,
+        Self::Decorations,
+        Self::Ui,
+        Self::Sessions,
+        Self::LocalStats,
+        Self::RemoteExec,
+    ];
 
     /// The name used in `plugin.toml` and in the store.
     pub fn as_str(self) -> &'static str {
@@ -19,6 +39,10 @@ impl Permission {
             Self::Commands => "commands",
             Self::Storage => "storage",
             Self::Decorations => "decorations",
+            Self::Ui => "ui",
+            Self::Sessions => "sessions",
+            Self::LocalStats => "local.stats",
+            Self::RemoteExec => "remote.exec",
         }
     }
 
@@ -41,12 +65,38 @@ impl Permission {
                 "Draw animations such as snow or sprites over the window",
                 "Menggambar animasi seperti salju atau sprite di atas jendela",
             ),
+            Self::Ui => hexa_i18n::t(
+                "Show items in the status bar, a panel, and dialogs",
+                "Menampilkan item di status bar, panel, dan dialog",
+            ),
+            Self::Sessions => hexa_i18n::t(
+                "See which sessions are open and which tab is active",
+                "Melihat sesi yang terbuka dan tab yang aktif",
+            ),
+            Self::LocalStats => hexa_i18n::t(
+                "See this PC's CPU, memory, disk and network use",
+                "Melihat pemakaian CPU, memori, disk, dan jaringan PC ini",
+            ),
+            Self::RemoteExec => hexa_i18n::t(
+                "Run any command on servers you approve",
+                "Menjalankan perintah apa pun di server yang kamu izinkan",
+            ),
+        }
+    }
+
+    pub fn risk(self) -> Risk {
+        match self {
+            Self::RemoteExec => Risk::High,
+            _ => Risk::Normal,
         }
     }
 
     /// Low-risk permissions every plugin gets without asking.
     pub fn granted_by_default(self) -> bool {
-        matches!(self, Self::Commands | Self::Storage)
+        matches!(
+            self,
+            Self::Commands | Self::Storage | Self::Ui | Self::Sessions
+        )
     }
 }
 
@@ -74,11 +124,7 @@ mod tests {
 
     #[test]
     fn names_round_trip() {
-        for p in [
-            Permission::Commands,
-            Permission::Storage,
-            Permission::Decorations,
-        ] {
+        for p in Permission::ALL {
             assert_eq!(Permission::parse(p.as_str()), Some(p));
         }
         assert_eq!(Permission::parse("network"), None);

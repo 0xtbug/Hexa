@@ -44,6 +44,7 @@ impl Rig {
         let (component, _) = load_component(engine, &wasm, &dir.path().join("cache")).unwrap();
         let ctx = HostCtx {
             plugin_id: "cat".into(),
+            api: hexa_plugins::ApiVersion::V0_1,
             granted: BTreeSet::from([Permission::Decorations]),
             kv: Some(BTreeMap::new()),
             log_path: dir.path().join("cat.log"),

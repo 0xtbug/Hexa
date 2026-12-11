@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use hexa_plugin_runtime::{
-    CallError, Effect, Engine, HostCtx, Instance, Level, Permission, load_component,
+    ApiVersion, CallError, Effect, Engine, HostCtx, Instance, Level, Permission, load_component,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -26,6 +26,7 @@ fn ctx(
 ) -> HostCtx {
     HostCtx {
         plugin_id: "test".into(),
+        api: ApiVersion::V0_1,
         granted: granted.iter().copied().collect::<BTreeSet<_>>(),
         kv,
         log_path: dir.path().join("plugin-test.log"),

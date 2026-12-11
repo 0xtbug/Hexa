@@ -14,11 +14,11 @@ mod runtime;
 #[cfg(feature = "engine")]
 pub use cache::sha256_hex;
 pub use log::append_line;
-pub use manifest::{API_VERSION, Manifest};
-pub use permission::{Permission, new_permissions};
+pub use manifest::{ApiVersion, Manifest, SUPPORTED_APIS};
+pub use permission::{Permission, Risk, new_permissions};
 #[cfg(feature = "engine")]
 pub use runtime::{
-    COMMAND_BUDGET, CallError, CommandSpec, DecorChange, Effect, Engine, HostCtx, INIT_BUDGET,
-    Instance, KV_LIMIT, Level, MEMORY_LIMIT, Particles, Sprite, TICK_BUDGET, WorldState,
-    load_component,
+    COMMAND_BUDGET, CallError, CommandSpec, DecorChange, Effect, Engine, Event, HostCtx,
+    INIT_BUDGET, Instance, KV_LIMIT, Level, MEMORY_LIMIT, Particles, Sprite, TICK_BUDGET,
+    WorldState, load_component,
 };

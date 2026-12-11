@@ -21,6 +21,7 @@ fn fixture(name: &str) -> PathBuf {
 fn spawn(name: &str, dir: &tempfile::TempDir, kv: Option<BTreeMap<String, Vec<u8>>>) -> Worker {
     let ctx = HostCtx {
         plugin_id: name.into(),
+        api: hexa_plugins::ApiVersion::V0_1,
         granted: BTreeSet::from([Permission::Commands, Permission::Storage]),
         kv,
         log_path: dir.path().join(format!("plugin-{name}.log")),

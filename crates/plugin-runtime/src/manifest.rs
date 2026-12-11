@@ -11,8 +11,32 @@ use serde::Deserialize;
 
 use crate::Permission;
 
-/// The plugin API this Hexa supports, as `api` in the manifest.
-pub const API_VERSION: &str = "0.1";
+/// The plugin API versions this Hexa runs, as `api` in the manifest.
+pub const SUPPORTED_APIS: &[&str] = &["0.1", "0.2"];
+
+/// Which plugin API, and so which WIT world, a plugin was built for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ApiVersion {
+    V0_1,
+    V0_2,
+}
+
+impl ApiVersion {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "0.1" => Some(Self::V0_1),
+            "0.2" => Some(Self::V0_2),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V0_1 => "0.1",
+            Self::V0_2 => "0.2",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -20,7 +44,7 @@ pub struct Manifest {
     pub id: String,
     pub name: String,
     pub version: String,
-    pub api: String,
+    pub api: ApiVersion,
     pub description: String,
     pub author: Option<String>,
     pub homepage: Option<String>,
@@ -65,14 +89,14 @@ impl Manifest {
                 raw.id
             ));
         }
-        if raw.api != API_VERSION {
+        let Some(api) = ApiVersion::parse(&raw.api) else {
             anyhow::bail!(hexa_i18n::tf!(
                 "built for plugin API {}, this Hexa supports {}",
                 "dibuat untuk API plugin {}, Hexa ini mendukung {}",
                 raw.api,
-                API_VERSION
+                SUPPORTED_APIS.join(", ")
             ));
-        }
+        };
         let mut permissions = BTreeSet::new();
         for (name, wanted) in raw.permissions {
             let permission = Permission::parse(&name).with_context(|| {
@@ -86,7 +110,7 @@ impl Manifest {
             id: raw.id,
             name: raw.name,
             version: raw.version,
-            api: raw.api,
+            api,
             description: raw.description,
             author: raw.author,
             homepage: raw.homepage,
@@ -133,7 +157,7 @@ storage = false
         assert_eq!(m.id, "dev.example.snow-cat");
         assert_eq!(m.name, "Snow Cat");
         assert_eq!(m.version, "1.0.0");
-        assert_eq!(m.api, "0.1");
+        assert_eq!(m.api, ApiVersion::V0_1);
         assert_eq!(m.description, "Falling snow and a pixel cat.");
         assert_eq!(m.author.as_deref(), Some("Example"));
         assert_eq!(m.homepage.as_deref(), Some("https://example.dev"));
@@ -143,10 +167,10 @@ storage = false
 
     #[test]
     fn rejects_other_api_version() {
-        let err = Manifest::parse(&FULL.replace("api = \"0.1\"", "api = \"0.2\""))
+        let err = Manifest::parse(&FULL.replace("api = \"0.1\"", "api = \"9.0\""))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("0.2") && err.contains("0.1"), "{err}");
+        assert!(err.contains("9.0") && err.contains("0.1, 0.2"), "{err}");
     }
 
     #[test]

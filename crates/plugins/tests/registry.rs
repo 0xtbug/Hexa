@@ -225,12 +225,12 @@ fn install_refuses_wrong_api() {
     let src = source(tmp.path(), "1.0.0", &[]);
     let manifest = std::fs::read_to_string(src.join("plugin.toml"))
         .unwrap()
-        .replace("api = \"0.1\"", "api = \"0.2\"");
+        .replace("api = \"0.1\"", "api = \"9.0\"");
     std::fs::write(src.join("plugin.toml"), manifest).unwrap();
     let registry = Registry::new(tmp.path().join("data"));
     let err = format!("{:#}", registry.prepare_install(&src).unwrap_err());
     assert!(
-        err.contains("built for plugin API 0.2, this Hexa supports 0.1"),
+        err.contains("built for plugin API 9.0, this Hexa supports 0.1, 0.2"),
         "{err}"
     );
 }

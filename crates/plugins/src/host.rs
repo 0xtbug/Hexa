@@ -157,6 +157,7 @@ impl PluginHost {
         };
         let ctx = HostCtx {
             plugin_id: id.to_string(),
+            api: plugin.manifest.api,
             granted: plugin.granted(),
             kv: self.load_kv(id),
             log_path: self.registry.log_path(id),

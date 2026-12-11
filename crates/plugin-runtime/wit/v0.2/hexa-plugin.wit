@@ -1,0 +1,277 @@
+package hexa:plugin@0.2.0;
+
+/// Shapes shared by the host and plugins.
+interface types {
+  /// What a plugin sees of the window on each tick.
+  record world-state {
+    width: f32,
+    height: f32,
+    /// Mouse position in the window, or none when it is outside.
+    mouse: option<tuple<f32, f32>>,
+    /// Milliseconds since the mouse last moved or a key was pressed.
+    idle-ms: u32,
+  }
+
+  /// How a notification or log line is shown.
+  enum level { info, success, warning, error }
+
+  /// Host-simulated particles, such as snow. No plugin call per frame.
+  record particles {
+    count: u32,
+    /// Fall speed range in pixels per second.
+    min-speed: f32,
+    max-speed: f32,
+    /// Sideways sway in pixels.
+    drift: f32,
+    /// Square size range in pixels.
+    min-size: f32,
+    max-size: f32,
+    /// 0xRRGGBBAA.
+    color: u32,
+  }
+
+  /// Pixel art: frames of palette indices, row by row. Index 0 is clear.
+  record sprite {
+    width: u32,
+    height: u32,
+    /// 0xRRGGBBAA for indices 1.. (index 0 is transparent).
+    palette: list<u32>,
+    frames: list<list<u8>>,
+    /// Integer scale keeps the pixels sharp.
+    scale: u32,
+  }
+}
+
+/// Always available, no permission needed.
+interface host {
+  use types.{level};
+
+  /// A line in the plugin's own log file.
+  log: func(level: level, text: string);
+  /// A notification in Hexa's window.
+  notify: func(level: level, text: string);
+}
+
+/// Permission `commands`: entries in the command palette.
+interface commands {
+  record command {
+    /// Unique within the plugin; passed back to `run-command`.
+    id: string,
+    title: string,
+    /// Extra words the palette search matches.
+    keywords: list<string>,
+  }
+
+  register: func(cmd: command) -> result<_, string>;
+}
+
+/// Permission `storage`: a small key/value store, sealed with the vault
+/// key. While the vault is locked, `get` returns none and `set` fails.
+interface storage {
+  get: func(key: string) -> option<list<u8>>;
+  set: func(key: string, value: list<u8>) -> result<_, string>;
+  remove: func(key: string);
+}
+
+/// Permission `decorations`: particles and sprites drawn by the host.
+interface decorations {
+  use types.{particles, sprite};
+
+  start-particles: func(p: particles);
+  /// Returns a handle for the other calls.
+  spawn-sprite: func(s: sprite, x: f32, y: f32) -> u32;
+  /// Loop these frames at `fps`.
+  play: func(sprite: u32, frames: list<u32>, fps: u32);
+  /// Walk to a point at `speed` pixels per second; the host flips the
+  /// sprite to face the way it moves.
+  move-to: func(sprite: u32, x: f32, y: f32, speed: f32);
+  /// Where the sprite is now.
+  position: func(sprite: u32) -> tuple<f32, f32>;
+  remove: func(sprite: u32);
+  /// Removes all of this plugin's particles and sprites.
+  clear: func();
+}
+
+/// No permission: timers fire `event.timer(id)` through `on-event`.
+interface timers {
+  /// Every `ms` milliseconds (raised to 250 if lower). Returns the timer id.
+  set-interval: func(ms: u32) -> u32;
+  /// Once, after `ms` milliseconds. Returns the timer id.
+  set-timeout: func(ms: u32) -> u32;
+  clear: func(id: u32);
+}
+
+/// Permission `sessions` (granted by default): the open terminal sessions.
+interface sessions {
+  enum kind { ssh, telnet, serial, local }
+
+  record session {
+    /// Stable for as long as the session is open.
+    id: u64,
+    kind: kind,
+    /// The saved host, or none for a quick connection or a local shell.
+    host-id: option<s64>,
+    label: string,
+    connected: bool,
+  }
+
+  /// The active window's active tab; in a split tab, the focused pane.
+  active: func() -> option<session>;
+  /// Every open session.
+  all: func() -> list<session>;
+}
+
+/// Permission `local.stats`: this PC's system use.
+interface local {
+  record disk {
+    mount: string,
+    used: u64,
+    total: u64,
+  }
+
+  record usage {
+    /// Over the last second.
+    cpu-percent: f32,
+    cores: u32,
+    mem-used: u64,
+    mem-total: u64,
+    swap-used: u64,
+    swap-total: u64,
+    /// Bytes since boot over every interface but loopback; rates are the
+    /// plugin's to work out.
+    net-rx-total: u64,
+    net-tx-total: u64,
+    disks: list<disk>,
+    uptime-secs: u64,
+  }
+
+  stats: func() -> result<usage, string>;
+}
+
+/// Permission `remote.exec`: run commands on servers the user approves.
+interface remote {
+  record output {
+    exit-code: option<u32>,
+    /// Each stream is cut at 1 MB.
+    stdout: list<u8>,
+    stderr: list<u8>,
+  }
+
+  /// Starts `command` on the session's server and returns a request id; the
+  /// result arrives as `event.exec-done`. The first command on a host waits
+  /// for the user's approval. Fails right away only when the session
+  /// doesn't exist or isn't SSH.
+  exec: func(session: u64, command: string, timeout-ms: u32) -> result<u32, string>;
+}
+
+/// Permission `ui` (granted by default): status bar items, a panel, and
+/// dialogs, drawn by Hexa in its own style.
+interface ui {
+  record bar {
+    label: string,
+    value: string,
+    /// From 0 to 1.
+    fraction: f32,
+  }
+
+  record chart {
+    label: string,
+    /// Oldest first, at most 120; drawn scaled to their maximum.
+    points: list<f32>,
+  }
+
+  record button {
+    id: string,
+    label: string,
+  }
+
+  record input {
+    id: string,
+    label: string,
+    value: string,
+  }
+
+  record toggle {
+    id: string,
+    label: string,
+    on: bool,
+  }
+
+  variant widget {
+    heading(string),
+    text(string),
+    /// Label and value.
+    stat(tuple<string, string>),
+    bar(bar),
+    chart(chart),
+    button(button),
+    input(input),
+    toggle(toggle),
+    separator,
+  }
+
+  record status-item {
+    /// One line, at most 80 characters.
+    text: string,
+    tooltip: option<string>,
+    /// Clicking opens this plugin's panel (an event is sent either way).
+    opens-panel: bool,
+  }
+
+  /// Slots 0 to 2; none removes the item.
+  set-status: func(slot: u8, item: option<status-item>) -> result<_, string>;
+  /// Replaces the plugin's panel; at most 200 widgets.
+  set-panel: func(title: string, widgets: list<widget>) -> result<_, string>;
+  clear-panel: func();
+  /// Yes/no; the answer arrives as `event.confirmed`.
+  confirm: func(title: string, text: string) -> u32;
+  /// A line of text; the answer arrives as `event.prompted`.
+  prompt: func(title: string, label: string, default: string) -> u32;
+}
+
+/// What Hexa tells a 0.2 plugin through `on-event`.
+interface events {
+  use sessions.{session};
+  use remote.{output};
+
+  variant event {
+    timer(u32),
+    session-activated(option<session>),
+    session-opened(session),
+    session-closed(u64),
+    /// Request id and result.
+    exec-done(tuple<u32, result<output, string>>),
+    /// A button's id.
+    click(string),
+    input-changed(tuple<string, string>),
+    toggled(tuple<string, bool>),
+    status-clicked(u8),
+    confirmed(tuple<u32, bool>),
+    /// None when the prompt was cancelled.
+    prompted(tuple<u32, option<string>>),
+  }
+}
+
+world plugin {
+  use types.{world-state};
+  use events.{event};
+  import host;
+  import commands;
+  import storage;
+  import decorations;
+  import timers;
+  import sessions;
+  import local;
+  import remote;
+  import ui;
+
+  /// Called once after loading.
+  export init: func() -> result<_, string>;
+  /// A command this plugin registered was picked in the palette.
+  export run-command: func(id: string) -> result<_, string>;
+  /// About 10 times a second, only while the plugin has decorations.
+  export tick: func(state: world-state);
+  /// Something happened: a timer, a session change, a command result, a
+  /// click, or a dialog answer.
+  export on-event: func(event: event);
+}
