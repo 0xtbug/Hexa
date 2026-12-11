@@ -5,6 +5,8 @@
 mod log;
 mod manifest;
 mod permission;
+#[cfg(feature = "engine")]
+mod timers;
 
 #[cfg(feature = "engine")]
 mod cache;
@@ -22,3 +24,5 @@ pub use runtime::{
     INIT_BUDGET, Instance, KV_LIMIT, Level, MEMORY_LIMIT, Particles, Sprite, TICK_BUDGET,
     WorldState, load_component,
 };
+#[cfg(feature = "engine")]
+pub use timers::{MIN_INTERVAL, Timers};

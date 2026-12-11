@@ -123,15 +123,17 @@ impl decorations::Host for State {
 const NOT_YET: &str = "not available yet";
 
 impl timers::Host for State {
-    fn set_interval(&mut self, _ms: u32) -> u32 {
-        0
+    fn set_interval(&mut self, ms: u32) -> u32 {
+        self.timers.set(self.now, ms, true)
     }
 
-    fn set_timeout(&mut self, _ms: u32) -> u32 {
-        0
+    fn set_timeout(&mut self, ms: u32) -> u32 {
+        self.timers.set(self.now, ms, false)
     }
 
-    fn clear(&mut self, _id: u32) {}
+    fn clear(&mut self, id: u32) {
+        self.timers.clear(id);
+    }
 }
 
 impl sessions::Host for State {

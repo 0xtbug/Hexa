@@ -139,3 +139,29 @@ fn storage_reloads_after_unlock() {
         *e == Effect::KvSet("count".into(), Some(b"5".to_vec()))
     });
 }
+
+#[test]
+fn interval_timer_delivers_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = HostCtx {
+        plugin_id: "events".into(),
+        api: hexa_plugins::ApiVersion::V0_2,
+        granted: BTreeSet::new(),
+        kv: None,
+        log_path: dir.path().join("plugin-events.log"),
+    };
+    let worker = Worker::spawn(
+        "events".into(),
+        "EVENTS".into(),
+        fixture("events"),
+        ctx,
+        dir.path().join("cache"),
+    );
+    std::thread::sleep(Duration::from_millis(1200));
+    let timers = worker
+        .drain()
+        .into_iter()
+        .filter(|e| matches!(e, Effect::Notify(Level::Info, text) if text.contains("Timer")))
+        .count();
+    assert!(timers >= 3, "only {timers} timer events");
+}

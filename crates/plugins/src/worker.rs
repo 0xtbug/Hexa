@@ -3,14 +3,15 @@
 //! UI thread never waits on plugin code.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::Path;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hexa_plugin_runtime::append_line;
 use hexa_plugin_runtime::{
-    CallError, Effect, Engine, HostCtx, Instance, Level, WorldState, load_component,
+    CallError, Effect, Engine, Event, HostCtx, Instance, Level, WorldState, load_component,
 };
 
 /// A message for a plugin's thread.
@@ -23,6 +24,8 @@ pub enum Request {
     Tick(WorldState, HashMap<u32, (f32, f32)>),
     /// The vault was opened: the plugin's stored values.
     KvUnlocked(BTreeMap<String, Vec<u8>>),
+    /// Something for a 0.2 plugin's `on-event` (ignored by 0.1 plugins).
+    Event(Event),
     Shutdown,
 }
 
@@ -165,7 +168,23 @@ impl Run {
                 return;
             }
         };
-        while let Some(request) = self.next() {
+        loop {
+            let request = match self.next(instance.next_timer()) {
+                Next::Closed => break,
+                Next::Request(request) => request,
+                Next::Timeout => {
+                    let now = Instant::now();
+                    instance.set_now(now);
+                    for id in instance.due_timers(now) {
+                        let result = instance.call_event(Event::Timer(id));
+                        if !self.finish(&mut instance, result, &log_path) {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+            };
+            instance.set_now(Instant::now());
             let result = match request {
                 Request::Init => {
                     let result = instance.call_init();
@@ -183,50 +202,80 @@ impl Run {
                     instance.set_kv(kv);
                     Ok(())
                 }
+                Request::Event(event) => instance.call_event(event),
                 Request::Shutdown => break,
             };
-            for effect in instance.take_effects() {
-                let _ = self.outbox.send(effect);
-            }
-            if let Ok(mut s) = self.shared.lock() {
-                s.stats = Stats {
-                    cpu: instance.cpu_time(),
-                    memory: instance.memory_bytes(),
-                };
-            }
-            match result {
-                Ok(()) => {}
-                Err(CallError::Plugin(msg)) => {
-                    append_line(&log_path, &format!("error: {msg}"));
-                    let _ = self.outbox.send(Effect::Notify(
-                        Level::Error,
-                        format!("{}: {msg}", self.name),
-                    ));
-                }
-                Err(CallError::Trap(reason)) => {
-                    set_status(&self.shared, Status::Crashed(reason));
-                    // Drop the instance; later requests are read and ignored
-                    // until the worker is dropped.
-                    while let Some(request) = self.next() {
-                        if matches!(request, Request::Shutdown) {
-                            break;
-                        }
-                    }
-                    return;
-                }
+            if !self.finish(&mut instance, result, &log_path) {
+                return;
             }
         }
         set_status(&self.shared, Status::Stopped);
     }
 
-    /// The next request, skipping ticks that a newer tick replaces.
-    fn next(&mut self) -> Option<Request> {
+    /// Sends the call's effects and stats on, and reports its error.
+    /// Returns false when the plugin trapped and the thread should end.
+    fn finish(
+        &mut self,
+        instance: &mut Instance,
+        result: Result<(), CallError>,
+        log_path: &Path,
+    ) -> bool {
+        for effect in instance.take_effects() {
+            let _ = self.outbox.send(effect);
+        }
+        if let Ok(mut s) = self.shared.lock() {
+            s.stats = Stats {
+                cpu: instance.cpu_time(),
+                memory: instance.memory_bytes(),
+            };
+        }
+        match result {
+            Ok(()) => true,
+            Err(CallError::Plugin(msg)) => {
+                append_line(log_path, &format!("error: {msg}"));
+                let _ = self.outbox.send(Effect::Notify(
+                    Level::Error,
+                    format!("{}: {msg}", self.name),
+                ));
+                true
+            }
+            Err(CallError::Trap(reason)) => {
+                set_status(&self.shared, Status::Crashed(reason));
+                // Drop the instance; later requests are read and ignored
+                // until the worker is dropped.
+                loop {
+                    match self.next(None) {
+                        Next::Request(Request::Shutdown) | Next::Closed => break,
+                        Next::Request(_) | Next::Timeout => {}
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// The next request, skipping ticks that a newer tick replaces, or
+    /// `Timeout` once `deadline` (the next timer) passes first.
+    fn next(&mut self, deadline: Option<Instant>) -> Next {
         let request = match self.pending.pop_front() {
             Some(request) => request,
-            None => self.inbox.recv().ok()?,
+            None => match deadline {
+                None => match self.inbox.recv() {
+                    Ok(request) => request,
+                    Err(_) => return Next::Closed,
+                },
+                Some(deadline) => {
+                    let wait = deadline.saturating_duration_since(Instant::now());
+                    match self.inbox.recv_timeout(wait) {
+                        Ok(request) => request,
+                        Err(RecvTimeoutError::Timeout) => return Next::Timeout,
+                        Err(RecvTimeoutError::Disconnected) => return Next::Closed,
+                    }
+                }
+            },
         };
         if !matches!(request, Request::Tick(..)) {
-            return Some(request);
+            return Next::Request(request);
         }
         let mut newest = request;
         loop {
@@ -239,6 +288,15 @@ impl Run {
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
-        Some(newest)
+        Next::Request(newest)
     }
+}
+
+/// What the plugin thread waits for.
+enum Next {
+    Request(Request),
+    /// A timer is due.
+    Timeout,
+    /// Every sender is gone.
+    Closed,
 }

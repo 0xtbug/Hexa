@@ -42,7 +42,7 @@ pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
 use bindings::hexa::plugin::{commands, decorations, host, storage, types};
 pub use bindings_v2::hexa::plugin::events::Event;
 
-use crate::ApiVersion;
+use crate::{ApiVersion, Timers};
 
 /// Time a call may run before it is stopped.
 pub const INIT_BUDGET: Duration = Duration::from_secs(1);
@@ -201,6 +201,10 @@ pub(crate) struct State {
     next_sprite: u32,
     /// Sprite positions as the UI last drew them, for `position`.
     positions: HashMap<u32, (f32, f32)>,
+    pub(crate) timers: Timers,
+    /// The caller's clock at the start of the current call: real time in
+    /// the worker, fake time in the test harness.
+    pub(crate) now: Instant,
 }
 
 impl State {
@@ -396,6 +400,8 @@ impl Instance {
             deadline: Instant::now() + INIT_BUDGET,
             next_sprite: 0,
             positions: HashMap::new(),
+            timers: Timers::default(),
+            now: Instant::now(),
         };
         let mut store = Store::new(&engine.inner, state);
         store.limiter(|s| &mut s.limits);
@@ -487,6 +493,21 @@ impl Instance {
             World::V0_1(_) => Ok(()),
             World::V0_2(p) => p.call_on_event(s, &event),
         })
+    }
+
+    /// The time the next calls see, for timers.
+    pub fn set_now(&mut self, now: Instant) {
+        self.store.data_mut().now = now;
+    }
+
+    /// The plugin's timers due at `now`, earliest first.
+    pub fn due_timers(&mut self, now: Instant) -> Vec<u32> {
+        self.store.data_mut().timers.take_due(now)
+    }
+
+    /// When the plugin's next timer is due.
+    pub fn next_timer(&self) -> Option<Instant> {
+        self.store.data().timers.next_due()
     }
 
     /// Where the UI drew each sprite, read back by `decorations.position`.
