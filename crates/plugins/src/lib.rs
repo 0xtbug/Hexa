@@ -7,6 +7,7 @@ mod log;
 mod manifest;
 mod permission;
 mod runtime;
+mod worker;
 
 pub use manifest::{API_VERSION, Manifest};
 pub use permission::{Permission, new_permissions};
@@ -15,3 +16,4 @@ pub use runtime::{
     Instance, KV_LIMIT, Level, MEMORY_LIMIT, Particles, Sprite, TICK_BUDGET, WorldState,
     load_component,
 };
+pub use worker::{Request, Stats, Status, Worker};
