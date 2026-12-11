@@ -30,8 +30,8 @@ use hexa_plugin_runtime::{
 use serde_json::{Value, json};
 
 pub use hexa_plugin_runtime::{
-    DecorChange, Level, LocalStats, Panel, RemoteOutput, SessionInfo, SessionKind, StatusItem,
-    TraceEntry, Widget, WorldState,
+    DecorChange, Disk, Level, LocalStats, Panel, RemoteOutput, SessionInfo, SessionKind,
+    StatusItem, TraceEntry, Widget, WorldState,
 };
 
 /// The plugin a crate builds with `cargo hexa build`.
