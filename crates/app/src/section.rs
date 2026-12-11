@@ -9,19 +9,21 @@ pub enum Section {
     Forwarding,
     KnownHosts,
     History,
+    Plugins,
     Settings,
 }
 
 impl Section {
     // SFTP opens per host (Hosts list or Ctrl+Shift+S in a session), so it
     // has no page of its own.
-    pub const NAVIGATION: [Section; 6] = [
+    pub const NAVIGATION: [Section; 7] = [
         Section::Hosts,
         Section::Vault,
         Section::Forwarding,
         Section::Snippets,
         Section::KnownHosts,
         Section::History,
+        Section::Plugins,
     ];
 
     pub fn label(self) -> &'static str {
@@ -32,6 +34,7 @@ impl Section {
             Section::Forwarding => "Port Forwarding",
             Section::KnownHosts => "Known Hosts",
             Section::History => hexa_i18n::t("Logs", "Log"),
+            Section::Plugins => hexa_i18n::t("Plugins", "Plugin"),
             Section::Settings => hexa_i18n::t("Settings", "Pengaturan"),
         }
     }
@@ -44,6 +47,7 @@ impl Section {
             Section::Forwarding => IconName::Forward,
             Section::KnownHosts => IconName::FingerprintPattern,
             Section::History => IconName::Clock,
+            Section::Plugins => IconName::Puzzle,
             Section::Settings => IconName::Settings,
         }
     }

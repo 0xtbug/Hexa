@@ -243,3 +243,55 @@ fn install_needs_plugin_wasm() {
     let registry = Registry::new(tmp.path().join("data"));
     assert!(registry.prepare_install(&src).is_err());
 }
+
+/// A plugin folder copied in by hand, with no store record yet.
+fn copied_in(tmp: &Path) -> PathBuf {
+    let src = source(tmp, "1.0.0", &["commands", "decorations"]);
+    let dir = tmp.join("data/plugins/dev.test.hello");
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::rename(src, &dir).unwrap();
+    dir
+}
+
+#[test]
+fn enabling_unrecorded_plugin_saves_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    copied_in(tmp.path());
+    let mut registry = Registry::new(tmp.path().join("data"));
+    assert!(registry.scan(&store).is_empty());
+    assert!(!registry.installed()[0].record.enabled);
+    registry
+        .set_enabled("dev.test.hello", true, &store)
+        .unwrap();
+    let records = store.plugins().unwrap();
+    assert_eq!(records.len(), 1);
+    assert!(records[0].enabled);
+    assert_eq!(records[0].wasm_hash.len(), 64);
+}
+
+#[test]
+fn grant_adds_only_wanted_permissions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    copied_in(tmp.path());
+    let mut registry = Registry::new(tmp.path().join("data"));
+    registry.scan(&store);
+    assert_eq!(
+        registry.ungranted("dev.test.hello"),
+        all(&[Permission::Decorations])
+    );
+    registry
+        .grant(
+            "dev.test.hello",
+            all(&[Permission::Decorations, Permission::Storage]),
+            &store,
+        )
+        .unwrap();
+    assert!(registry.ungranted("dev.test.hello").is_empty());
+    let granted = &store.plugins().unwrap()[0].granted;
+    assert_eq!(
+        granted,
+        &vec!["commands".to_string(), "decorations".to_string()]
+    );
+}

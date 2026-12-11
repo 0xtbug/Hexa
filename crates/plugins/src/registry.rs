@@ -198,10 +198,52 @@ impl Registry {
     }
 
     pub fn set_enabled(&mut self, id: &str, enabled: bool, store: &Store) -> Result<()> {
-        store.set_plugin_enabled(id, enabled)?;
-        if let Some(plugin) = self.installed.iter_mut().find(|p| p.manifest.id == id) {
-            plugin.record.enabled = enabled;
+        self.update_record(id, store, |record| record.enabled = enabled)
+    }
+
+    /// Permissions the plugin asks for that the user hasn't approved.
+    pub fn ungranted(&self, id: &str) -> BTreeSet<Permission> {
+        self.get(id)
+            .map(|p| new_permissions(&p.manifest.permissions, &p.granted()))
+            .unwrap_or_default()
+    }
+
+    /// Records the user's approval of `approved`; permissions the plugin
+    /// doesn't ask for are ignored.
+    pub fn grant(&mut self, id: &str, approved: BTreeSet<Permission>, store: &Store) -> Result<()> {
+        let Some(plugin) = self.get(id) else {
+            return Ok(());
+        };
+        let granted = plugin.granted();
+        let names: Vec<String> = plugin
+            .manifest
+            .permissions
+            .iter()
+            .filter(|p| granted.contains(p) || approved.contains(p))
+            .map(|p| p.as_str().to_string())
+            .collect();
+        self.update_record(id, store, |record| record.granted = names)
+    }
+
+    /// Changes the plugin's record and saves all of it, so a plugin copied
+    /// in by hand gets a record the first time it changes.
+    fn update_record(
+        &mut self,
+        id: &str,
+        store: &Store,
+        change: impl FnOnce(&mut PluginRecord),
+    ) -> Result<()> {
+        let Some(plugin) = self.installed.iter_mut().find(|p| p.manifest.id == id) else {
+            return Ok(());
+        };
+        let mut record = plugin.record.clone();
+        change(&mut record);
+        if record.wasm_hash.is_empty() {
+            let wasm = std::fs::read(plugin.dir.join("plugin.wasm"))?;
+            record.wasm_hash = crate::cache::sha256_hex(&wasm);
         }
+        store.save_plugin(&record)?;
+        plugin.record = record;
         Ok(())
     }
 }

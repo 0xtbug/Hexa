@@ -318,6 +318,26 @@ impl PluginHost {
         Ok(())
     }
 
+    /// Permissions the plugin asks for that the user hasn't approved.
+    pub fn ungranted(&self, id: &str) -> BTreeSet<Permission> {
+        self.registry.ungranted(id)
+    }
+
+    /// Records approved permissions; a running plugin restarts with them.
+    pub fn grant(
+        &mut self,
+        id: &str,
+        approved: BTreeSet<Permission>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.registry.grant(id, approved, &self.store)?;
+        if self.workers.contains_key(id) {
+            self.start(id);
+        }
+        cx.notify();
+        Ok(())
+    }
+
     pub fn plugins_dir(&self) -> PathBuf {
         self.registry.plugins_dir()
     }

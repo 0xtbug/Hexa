@@ -18,7 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_forwarding::{Forwarder, ForwardingEvent, ForwardingView};
 use hexa_hosts::{HostsEvent, HostsView, ImportSource};
-use hexa_plugins::{DecorLayer, Level, PluginHost, PluginHostEvent};
+use hexa_plugins::{DecorLayer, Level, PluginHost, PluginHostEvent, PluginsView};
 use hexa_session::{Auth, ConnectParams, Connection, Login, SessionEvent, WeakConnection};
 use hexa_settings::{BackupRequest, KeyCommand, SettingsEvent, SettingsView};
 use hexa_sftp::{ConnectHost, PickHost, PickerHost, SftpPanel};
@@ -894,6 +894,10 @@ impl Workspace {
                 )
                 .detach();
                 Some(view.into())
+            }
+            Section::Plugins => {
+                let host = self.plugins.clone();
+                Some(cx.new(|cx| PluginsView::new(host, cx)).into())
             }
             Section::Settings => {
                 let store = self.store.clone();

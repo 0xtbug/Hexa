@@ -11,6 +11,7 @@ mod manifest;
 mod permission;
 mod registry;
 mod runtime;
+mod view;
 mod worker;
 
 pub use decor::{DecorState, MAX_PARTICLES, MAX_SPRITES, SpriteView};
@@ -24,4 +25,5 @@ pub use runtime::{
     Instance, KV_LIMIT, Level, MEMORY_LIMIT, Particles, Sprite, TICK_BUDGET, WorldState,
     load_component,
 };
+pub use view::PluginsView;
 pub use worker::{Request, Stats, Status, Worker};
