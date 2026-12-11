@@ -1,7 +1,8 @@
 //! A tiny SSH server for tests and manual checks: password `hexa` or any
 //! public key, and a pretend shell that echoes, answers `whoami` and `size`,
-//! and closes on `exit`. It also serves SFTP from a folder and carries local
-//! (-L/-D) and remote (-R) port forwards.
+//! and closes on `exit`. It also serves SFTP from a folder, carries local
+//! (-L/-D) and remote (-R) port forwards, and answers a few exec commands
+//! (see [`exec_answer`]).
 
 #![allow(
     clippy::unwrap_used,
@@ -223,6 +224,37 @@ impl server::Handler for TestServer {
         Ok(())
     }
 
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(mut unread) = self.channels.remove(&channel) {
+            tokio::spawn(async move { while unread.wait().await.is_some() {} });
+        }
+        session.channel_success(channel)?;
+        let answer = exec_answer(&String::from_utf8_lossy(data));
+        let handle = session.handle();
+        // The handle respects the channel window, so large output streams
+        // out instead of overrunning the client.
+        tokio::spawn(async move {
+            if let Some(delay) = answer.delay {
+                tokio::time::sleep(delay).await;
+            }
+            if !answer.stdout.is_empty() {
+                let _ = handle.data(channel, answer.stdout).await;
+            }
+            if !answer.stderr.is_empty() {
+                let _ = handle.extended_data(channel, 1, answer.stderr).await;
+            }
+            let _ = handle.exit_status_request(channel, answer.code).await;
+            let _ = handle.eof(channel).await;
+            let _ = handle.close(channel).await;
+        });
+        Ok(())
+    }
+
     async fn subsystem_request(
         &mut self,
         channel_id: ChannelId,
@@ -289,6 +321,51 @@ impl server::Handler for TestServer {
         }
         session.data(channel, out.into_bytes())?;
         Ok(())
+    }
+}
+
+/// What the test server prints for an exec command.
+pub struct ExecAnswer {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub code: u32,
+    /// Wait this long before answering.
+    pub delay: Option<std::time::Duration>,
+}
+
+/// Canned Linux output for `cat /proc/stat ...; df -kP /`.
+pub const PROC_OUTPUT: &str = include_str!("test_server/proc.txt");
+
+/// The exec commands the test server knows:
+///
+/// - `echo <text>`: `<text>` and a newline, exit 0.
+/// - `exit <n>`: exit n.
+/// - `printf-bytes <n>`: n bytes of 0xFF, exit 0.
+/// - `stderr <text>`: `<text>` on stderr, exit 1.
+/// - `cat /proc/stat ...`: [`PROC_OUTPUT`], exit 0.
+/// - `sleep <ms>`: waits, then exit 0.
+/// - anything else: `unknown command` on stderr, exit 127.
+pub fn exec_answer(command: &str) -> ExecAnswer {
+    let answer = |stdout: Vec<u8>, stderr: &str, code| ExecAnswer {
+        stdout,
+        stderr: stderr.as_bytes().to_vec(),
+        code,
+        delay: None,
+    };
+    let (word, rest) = command.split_once(' ').unwrap_or((command, ""));
+    match word {
+        "echo" => answer(format!("{rest}\n").into_bytes(), "", 0),
+        "exit" => answer(Vec::new(), "", rest.trim().parse().unwrap_or(1)),
+        "printf-bytes" => answer(vec![0xFF; rest.trim().parse().unwrap_or(0)], "", 0),
+        "stderr" => answer(Vec::new(), rest, 1),
+        "cat" if rest.starts_with("/proc/stat") => answer(PROC_OUTPUT.as_bytes().to_vec(), "", 0),
+        "sleep" => ExecAnswer {
+            delay: Some(std::time::Duration::from_millis(
+                rest.trim().parse().unwrap_or(0),
+            )),
+            ..answer(Vec::new(), "", 0)
+        },
+        _ => answer(Vec::new(), "unknown command", 127),
     }
 }
 

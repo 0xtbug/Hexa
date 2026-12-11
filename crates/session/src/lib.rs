@@ -20,8 +20,8 @@ mod telnet;
 pub mod test_server;
 
 pub use connection::{
-    Auth, Connection, HostKey, Login, LoginRejected, VerifyHostKey, WeakConnection, host_key_of,
-    open,
+    Auth, Connection, EXEC_OUTPUT_MAX, ExecOutput, HostKey, Login, LoginRejected, VerifyHostKey,
+    WeakConnection, host_key_of, open,
 };
 pub use net::{Proxy, ProxyKind};
 pub use russh::Channel;
