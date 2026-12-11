@@ -30,6 +30,7 @@ fn ctx(
         granted: granted.iter().copied().collect::<BTreeSet<_>>(),
         kv,
         log_path: dir.path().join("plugin-test.log"),
+        local: None,
     }
 }
 

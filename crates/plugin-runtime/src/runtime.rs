@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -42,7 +42,7 @@ pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
 use bindings::hexa::plugin::{commands, decorations, host, storage, types};
 pub use bindings_v2::hexa::plugin::events::Event;
 
-use crate::{ApiVersion, Panel, StatusItem, Timers};
+use crate::{ApiVersion, LocalSource, Panel, StatusItem, Timers};
 
 /// Time a call may run before it is stopped.
 pub const INIT_BUDGET: Duration = Duration::from_secs(1);
@@ -96,6 +96,8 @@ pub struct HostCtx {
     pub kv: Option<BTreeMap<String, Vec<u8>>>,
     /// Where `host.log` lines and the plugin's stdout/stderr go.
     pub log_path: PathBuf,
+    /// Where `local.stats()` reads from; `None` makes it fail.
+    pub local: Option<Arc<dyn LocalSource>>,
 }
 
 /// A palette command a plugin registered.

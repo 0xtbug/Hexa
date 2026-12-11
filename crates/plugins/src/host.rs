@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -18,7 +19,7 @@ use crate::decor::DecorState;
 use crate::registry::{Installed, Pending, Registry};
 use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
-use hexa_plugin_runtime::{Effect, Event, HostCtx, Level, WorldState};
+use hexa_plugin_runtime::{Effect, Event, HostCtx, Level, LocalSource, SystemSource, WorldState};
 
 /// How often the host collects what plugins produced.
 const POLL: Duration = Duration::from_millis(50);
@@ -182,6 +183,11 @@ impl PluginHost {
             granted: plugin.granted(),
             kv: self.load_kv(id),
             log_path: self.registry.log_path(id),
+            // The sampler only runs while a plugin allowed to read it does.
+            local: plugin
+                .granted()
+                .contains(&Permission::LocalStats)
+                .then(|| SystemSource::shared() as Arc<dyn LocalSource>),
         };
         let worker = Worker::spawn(
             id.to_string(),

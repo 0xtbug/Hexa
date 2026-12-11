@@ -48,6 +48,7 @@ impl Rig {
             granted: BTreeSet::from([Permission::Decorations]),
             kv: Some(BTreeMap::new()),
             log_path: dir.path().join("cat.log"),
+            local: None,
         };
         let mut instance = Instance::new(engine, &component, ctx).unwrap();
         instance.call_init().unwrap();

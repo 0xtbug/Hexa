@@ -12,10 +12,14 @@ mod ui;
 #[cfg(feature = "engine")]
 mod cache;
 #[cfg(feature = "engine")]
+mod local;
+#[cfg(feature = "engine")]
 mod runtime;
 
 #[cfg(feature = "engine")]
 pub use cache::sha256_hex;
+#[cfg(feature = "engine")]
+pub use local::{Disk, LocalSource, LocalStats, SystemSource};
 pub use log::append_line;
 pub use manifest::{ApiVersion, Manifest, SUPPORTED_APIS};
 pub use permission::{Permission, Risk, new_permissions};

@@ -149,7 +149,33 @@ impl sessions::Host for State {
 
 impl local::Host for State {
     fn stats(&mut self) -> Result<local::Usage, String> {
-        Err(NOT_YET.into())
+        self.allowed(Permission::LocalStats)?;
+        let source = self
+            .ctx
+            .local
+            .as_ref()
+            .ok_or_else(|| "local stats are unavailable".to_string())?;
+        let s = source.stats()?;
+        Ok(local::Usage {
+            cpu_percent: s.cpu_percent,
+            cores: s.cores,
+            mem_used: s.mem_used,
+            mem_total: s.mem_total,
+            swap_used: s.swap_used,
+            swap_total: s.swap_total,
+            net_rx_total: s.net_rx_total,
+            net_tx_total: s.net_tx_total,
+            disks: s
+                .disks
+                .into_iter()
+                .map(|d| local::Disk {
+                    mount: d.mount,
+                    used: d.used,
+                    total: d.total,
+                })
+                .collect(),
+            uptime_secs: s.uptime_secs,
+        })
     }
 }
 

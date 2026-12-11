@@ -9,10 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use hexa_plugin_runtime::{
-    ApiVersion, Effect, Engine, Event, HostCtx, Instance, Level, Manifest, Permission, Risk,
-    load_component,
+    ApiVersion, Effect, Engine, Event, HostCtx, Instance, Level, LocalSource, LocalStats, Manifest,
+    Permission, Risk, load_component,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -29,9 +30,22 @@ fn instance(name: &str, api: ApiVersion, granted: &[Permission]) -> (Instance, t
         granted: granted.iter().copied().collect::<BTreeSet<_>>(),
         kv: Some(BTreeMap::new()),
         log_path: dir.path().join("plugin-test.log"),
+        local: Some(Arc::new(Fixed)),
     };
     let instance = Instance::new(engine, &component, ctx).unwrap();
     (instance, dir)
+}
+
+/// Local stats with 8 cores and nothing else.
+struct Fixed;
+
+impl LocalSource for Fixed {
+    fn stats(&self) -> Result<LocalStats, String> {
+        Ok(LocalStats {
+            cores: 8,
+            ..LocalStats::default()
+        })
+    }
 }
 
 fn manifest(api: &str) -> String {
@@ -147,6 +161,34 @@ fn slot_3_is_rejected() {
     let notes = notes(&mut plugin);
     assert!(
         notes.iter().any(|n| n.contains("status slots are 0 to 2")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn local_stats_needs_permission() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+    plugin.call_init().unwrap();
+    plugin.call_event(Event::Click("local".into())).unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("local Err") && n.contains("local.stats")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn local_stats_come_from_the_source() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[Permission::LocalStats]);
+    plugin.call_init().unwrap();
+    plugin.call_event(Event::Click("local".into())).unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("local Ok") && n.contains("cores: 8")),
         "{notes:?}"
     );
 }
