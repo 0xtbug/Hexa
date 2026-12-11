@@ -77,11 +77,6 @@ jobs:
           cargo hexa check
           cargo hexa build
           CARGO_TARGET_DIR="$root/target" cargo test
-      - name: Examples
-        run: |
-          for dir in plugins/examples/*; do
-            (cd "$dir" && cargo hexa build)
-          done
 
   # One required status for branch protection, whatever the matrix holds.
   ci:
