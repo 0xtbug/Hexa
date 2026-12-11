@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use hexa_plugins::{Permission, Registry};
+use hexa_plugins::{Permission, Registry, dev_wasm};
 use hexa_store::Store;
 
 fn hello_wasm() -> PathBuf {
@@ -294,4 +294,94 @@ fn grant_adds_only_wanted_permissions() {
         granted,
         &vec!["commands".to_string(), "decorations".to_string()]
     );
+}
+
+/// A development folder for `dev.test.hello`, built into `target/hexa`.
+fn dev_folder(root: &Path, version: &str) -> PathBuf {
+    let dir = root.join(format!("dev-{version}"));
+    std::fs::create_dir_all(dir.join("target/hexa")).unwrap();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        format!(
+            "id = \"dev.test.hello\"\nname = \"Hello dev\"\nversion = \"{version}\"\napi = \"0.1\"\n\n[permissions]\ncommands = true\n"
+        ),
+    )
+    .unwrap();
+    std::fs::copy(hello_wasm(), dir.join("target/hexa/plugin.wasm")).unwrap();
+    dir
+}
+
+#[test]
+fn dev_plugin_shadows_installed_without_touching_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let pending = registry
+        .prepare_install(&source(tmp.path(), "1.0.0", &["commands"]))
+        .unwrap();
+    registry
+        .commit_install(pending, all(&[Permission::Commands]), &store)
+        .unwrap();
+    let record = store.plugins().unwrap();
+
+    let dev = dev_folder(tmp.path(), "2.0.0-dev");
+    assert_eq!(registry.add_dev(&dev, &store).unwrap(), "dev.test.hello");
+    assert!(registry.scan(&store).is_empty());
+    let plugin = registry.get("dev.test.hello").unwrap();
+    assert!(plugin.dev);
+    assert_eq!(plugin.dir, dev);
+    assert_eq!(plugin.wasm, dev.join("target/hexa/plugin.wasm"));
+    assert_eq!(plugin.manifest.version, "2.0.0-dev");
+    assert_eq!(registry.installed().len(), 1);
+    // The installed copy and its record are as they were.
+    assert!(
+        tmp.path()
+            .join("data/plugins/dev.test.hello/plugin.wasm")
+            .exists()
+    );
+    assert_eq!(store.plugins().unwrap(), record);
+
+    registry.remove_dev("dev.test.hello", &store).unwrap();
+    assert!(registry.scan(&store).is_empty());
+    let plugin = registry.get("dev.test.hello").unwrap();
+    assert!(!plugin.dev);
+    assert_eq!(plugin.manifest.version, "1.0.0");
+}
+
+#[test]
+fn missing_dev_folder_is_a_problem_not_a_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let dev = dev_folder(tmp.path(), "1.0.0");
+    registry.add_dev(&dev, &store).unwrap();
+    std::fs::remove_dir_all(&dev).unwrap();
+    let problems = registry.scan(&store);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, dev);
+    assert!(registry.installed().is_empty());
+}
+
+#[test]
+fn dev_folder_without_build_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let dev = dev_folder(tmp.path(), "1.0.0");
+    std::fs::remove_dir_all(dev.join("target")).unwrap();
+    let err = registry.add_dev(&dev, &store).unwrap_err();
+    assert!(format!("{err:#}").contains("plugin.wasm"), "{err:#}");
+}
+
+#[test]
+fn dev_wasm_prefers_target_hexa() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dev = dev_folder(tmp.path(), "1.0.0");
+    assert_eq!(dev_wasm(&dev), Some(dev.join("target/hexa/plugin.wasm")));
+    std::fs::copy(hello_wasm(), dev.join("plugin.wasm")).unwrap();
+    assert_eq!(dev_wasm(&dev), Some(dev.join("target/hexa/plugin.wasm")));
+    std::fs::remove_dir_all(dev.join("target")).unwrap();
+    assert_eq!(dev_wasm(&dev), Some(dev.join("plugin.wasm")));
+    std::fs::remove_file(dev.join("plugin.wasm")).unwrap();
+    assert_eq!(dev_wasm(&dev), None);
 }

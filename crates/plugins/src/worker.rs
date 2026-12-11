@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use hexa_plugin_runtime::append_line;
 use hexa_plugin_runtime::{
-    CallError, Effect, Engine, Event, HostCtx, Instance, Level, SessionInfo, WorldState,
-    load_component,
+    CallError, Effect, Engine, Event, HostCtx, Instance, Level, SessionInfo, Trace, TraceEntry,
+    WorldState, load_component,
 };
 
 /// A message for a plugin's thread.
@@ -57,6 +57,8 @@ pub struct Stats {
 struct Shared {
     status: Status,
     stats: Stats,
+    /// The plugin's call trace, once it has loaded.
+    trace: Option<Arc<Mutex<Trace>>>,
 }
 
 pub struct Worker {
@@ -80,6 +82,7 @@ impl Worker {
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Starting,
             stats: Stats::default(),
+            trace: None,
         }));
         let _ = requests.send(Request::Init);
         let thread_shared = shared.clone();
@@ -131,6 +134,17 @@ impl Worker {
             .map(|s| s.stats)
             .unwrap_or_else(|e| e.into_inner().stats)
     }
+
+    /// The plugin's recent calls, oldest first; empty until it has loaded.
+    pub fn trace(&self) -> Vec<TraceEntry> {
+        let trace = match self.shared.lock() {
+            Ok(s) => s.trace.clone(),
+            Err(e) => e.into_inner().trace.clone(),
+        };
+        trace.map_or_else(Vec::new, |t| {
+            t.lock().unwrap_or_else(|e| e.into_inner()).entries()
+        })
+    }
 }
 
 impl Drop for Worker {
@@ -174,6 +188,10 @@ impl Run {
                 return;
             }
         };
+        match self.shared.lock() {
+            Ok(mut s) => s.trace = Some(instance.trace().clone()),
+            Err(e) => e.into_inner().trace = Some(instance.trace().clone()),
+        }
         loop {
             let request = match self.next(instance.next_timer()) {
                 Next::Closed => break,

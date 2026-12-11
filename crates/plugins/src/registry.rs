@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use hexa_store::{PluginRecord, Store};
 
+use crate::dev::{DEV_FOLDERS_KEY, dev_wasm};
 use crate::{Manifest, Permission, new_permissions};
 
 /// A plugin found on disk.
@@ -14,7 +15,13 @@ use crate::{Manifest, Permission, new_permissions};
 pub struct Installed {
     pub manifest: Manifest,
     pub dir: PathBuf,
+    /// The module to run: `plugin.wasm` in the folder, or a development
+    /// folder's build.
+    pub wasm: PathBuf,
     pub record: PluginRecord,
+    /// Loaded from a development folder; shadows an installed plugin with
+    /// the same id while it is loaded.
+    pub dev: bool,
 }
 
 impl Installed {
@@ -86,9 +93,7 @@ impl Registry {
         self.installed.clear();
         let mut problems = Vec::new();
         let records = store.plugins().unwrap_or_default();
-        let Ok(entries) = std::fs::read_dir(self.plugins_dir()) else {
-            return problems;
-        };
+        let entries = std::fs::read_dir(self.plugins_dir()).into_iter().flatten();
         let mut dirs: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.is_dir())
@@ -104,7 +109,54 @@ impl Registry {
                 Err(err) => problems.push((dir, err)),
             }
         }
+        self.scan_dev(store, &mut problems);
         problems
+    }
+
+    /// Adds the development folders to what [`Self::scan`] found.
+    fn scan_dev(&mut self, store: &Store, problems: &mut Vec<(PathBuf, anyhow::Error)>) {
+        for folder in dev_folders(store) {
+            match read_dev(&folder, store) {
+                Ok(dev) => {
+                    self.installed.retain(|p| p.manifest.id != dev.manifest.id);
+                    self.installed.push(dev);
+                }
+                Err(err) => problems.push((folder, err)),
+            }
+        }
+        self.installed
+            .sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+    }
+
+    /// Remembers a development folder and returns its plugin's id. The
+    /// next [`Self::scan`] loads it.
+    pub fn add_dev(&mut self, folder: &Path, store: &Store) -> Result<String> {
+        let manifest = Manifest::load(folder)?;
+        if dev_wasm(folder).is_none() {
+            anyhow::bail!(hexa_i18n::t(
+                "no built plugin.wasm: build it first (cargo hexa build)",
+                "belum ada plugin.wasm: build dulu (cargo hexa build)"
+            ));
+        }
+        let mut folders = dev_folders(store);
+        if !folders.iter().any(|f| f == folder) {
+            folders.push(folder.to_path_buf());
+        }
+        save_dev_folders(store, &folders)?;
+        Ok(manifest.id)
+    }
+
+    /// Stops loading the development folder of `id`; an installed plugin it
+    /// shadowed comes back on the next [`Self::scan`].
+    pub fn remove_dev(&mut self, id: &str, store: &Store) -> Result<()> {
+        let folders: Vec<PathBuf> = dev_folders(store)
+            .into_iter()
+            .filter(|f| Manifest::load(f).map_or(true, |m| m.id != id))
+            .collect();
+        save_dev_folders(store, &folders)?;
+        store.set_setting(&dev_grants_key(id), None)?;
+        self.installed.retain(|p| !(p.dev && p.manifest.id == id));
+        Ok(())
     }
 
     /// Unpacks a `.hexa-plugin` file or copies a folder into a staging
@@ -178,8 +230,10 @@ impl Registry {
         self.installed.retain(|p| p.manifest.id != id);
         self.installed.push(Installed {
             manifest: pending.manifest,
+            wasm: target.join("plugin.wasm"),
             dir: target,
             record,
+            dev: false,
         });
         self.installed
             .sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
@@ -188,6 +242,9 @@ impl Registry {
 
     /// Deletes the plugin's folder and everything stored for it.
     pub fn remove(&mut self, id: &str, store: &Store) -> Result<()> {
+        if self.get(id).is_some_and(|p| p.dev) {
+            return self.remove_dev(id, store);
+        }
         if let Some(plugin) = self.get(id) {
             std::fs::remove_dir_all(&plugin.dir)
                 .with_context(|| format!("removing {}", plugin.dir.display()))?;
@@ -238,8 +295,15 @@ impl Registry {
         };
         let mut record = plugin.record.clone();
         change(&mut record);
+        if plugin.dev {
+            // A development plugin keeps its approvals apart, so the
+            // installed plugin's record stays as it was.
+            store.set_setting(&dev_grants_key(id), Some(&record.granted.join(",")))?;
+            plugin.record = record;
+            return Ok(());
+        }
         if record.wasm_hash.is_empty() {
-            let wasm = std::fs::read(plugin.dir.join("plugin.wasm"))?;
+            let wasm = std::fs::read(&plugin.wasm)?;
             record.wasm_hash = hexa_plugin_runtime::sha256_hex(&wasm);
         }
         store.save_plugin(&record)?;
@@ -277,7 +341,85 @@ fn read_installed(dir: &Path, records: &[PluginRecord]) -> Result<Installed> {
     Ok(Installed {
         manifest,
         dir: dir.to_path_buf(),
+        wasm: dir.join("plugin.wasm"),
         record,
+        dev: false,
+    })
+}
+
+/// The development folders, as saved.
+fn dev_folders(store: &Store) -> Vec<PathBuf> {
+    store
+        .setting(DEV_FOLDERS_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn save_dev_folders(store: &Store, folders: &[PathBuf]) -> Result<()> {
+    let joined: Vec<String> = folders
+        .iter()
+        .map(|f| f.to_string_lossy().into_owned())
+        .collect();
+    let value = joined.join("\n");
+    store.set_setting(
+        DEV_FOLDERS_KEY,
+        (!value.is_empty()).then_some(value.as_str()),
+    )?;
+    Ok(())
+}
+
+/// Where a development plugin's approved permissions are kept.
+fn dev_grants_key(id: &str) -> String {
+    format!("{DEV_FOLDERS_KEY}.granted.{id}")
+}
+
+/// A development folder as a plugin: always enabled, with the permissions
+/// approved for it in development (the defaults at first).
+fn read_dev(folder: &Path, store: &Store) -> Result<Installed> {
+    if !folder.is_dir() {
+        anyhow::bail!(hexa_i18n::t(
+            "the development folder is gone",
+            "folder development sudah tidak ada"
+        ));
+    }
+    let manifest = Manifest::load(folder)?;
+    let wasm = dev_wasm(folder).ok_or_else(|| {
+        anyhow::anyhow!(hexa_i18n::t(
+            "no built plugin.wasm: build it first (cargo hexa build)",
+            "belum ada plugin.wasm: build dulu (cargo hexa build)"
+        ))
+    })?;
+    let granted = match store.setting(&dev_grants_key(&manifest.id))? {
+        Some(saved) => saved
+            .split(',')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect(),
+        None => manifest
+            .permissions
+            .iter()
+            .filter(|p| p.granted_by_default())
+            .map(|p| p.as_str().to_string())
+            .collect(),
+    };
+    let record = PluginRecord {
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        enabled: true,
+        granted,
+        wasm_hash: String::new(),
+    };
+    Ok(Installed {
+        manifest,
+        dir: folder.to_path_buf(),
+        wasm,
+        record,
+        dev: true,
     })
 }
 

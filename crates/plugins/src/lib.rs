@@ -4,8 +4,10 @@
 
 mod decor;
 mod decor_view;
+mod dev;
 mod exec;
 mod host;
+mod inspector;
 mod registry;
 mod ui_state;
 mod view;
@@ -13,6 +15,7 @@ mod worker;
 
 pub use decor::{DecorState, MAX_PARTICLES, MAX_SPRITES, SpriteView};
 pub use decor_view::DecorLayer;
+pub use dev::{DEV_FOLDERS_KEY, DevWatcher, dev_wasm};
 pub use exec::{
     Answered, Approval, ExecGate, GateDecision, GrantKey, MAX_RUNNING, Pending as ExecPending,
     run as run_exec,

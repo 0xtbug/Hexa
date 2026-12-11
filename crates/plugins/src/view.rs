@@ -18,6 +18,7 @@ use hexa_i18n::{t, tf};
 use hexa_theme::ui;
 
 use crate::host::PluginHost;
+use crate::inspector::InspectorView;
 use crate::registry::{Installed, Pending};
 use crate::worker::Status;
 use crate::{Manifest, Permission, Risk};
@@ -68,6 +69,56 @@ impl PluginsView {
             _ = this.update_in(cx, |this, window, cx| this.install(path, window, cx));
         })
         .detach();
+    }
+
+    /// Loads a plugin from its source folder (development mode), then turns
+    /// it on, asking for its permissions.
+    fn pick_dev_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t("Load", "Muat").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                let loaded = this.host.update(cx, |host, cx| host.load_dev(&folder, cx));
+                let plugin = loaded.map(|id| {
+                    this.host
+                        .read(cx)
+                        .installed()
+                        .iter()
+                        .find(|p| p.manifest.id == id)
+                        .cloned()
+                });
+                match plugin {
+                    Ok(Some(plugin)) => this.enable(&plugin, window, cx),
+                    Ok(None) => {}
+                    Err(err) => {
+                        window.push_notification(Notification::error(format!("{err:#}")), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn inspect(&self, id: String, name: String, window: &mut Window, cx: &mut App) {
+        let host = self.host.clone();
+        let view = cx.new(|cx| InspectorView::new(host, id, cx));
+        let title: SharedString = tf!("Inspect {}", "Periksa {}", name).into();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(title.clone())
+                .width(px(760.))
+                .child(view.clone())
+        });
     }
 
     fn install(&mut self, source: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -201,6 +252,7 @@ impl PluginsView {
             (Some(Status::Running), None) => t("Running", "Berjalan").to_string(),
         };
         let crashed = matches!(status, Some(Status::Crashed(_)));
+        let dev = plugin.dev;
         let name = m.name.clone();
 
         v_flex()
@@ -218,10 +270,25 @@ impl PluginsView {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(m.name.clone()),
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(m.name.clone()),
+                                    )
+                                    .when(dev, |this| {
+                                        this.child(
+                                            div()
+                                                .px_1p5()
+                                                .rounded(theme.radius)
+                                                .bg(theme.warning)
+                                                .text_color(theme.warning_foreground)
+                                                .text_xs()
+                                                .child("dev"),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -328,6 +395,18 @@ impl PluginsView {
                         )
                     })
                     .child(
+                        Button::new(("plugin-inspect", ix))
+                            .small()
+                            .ghost()
+                            .label(t("Inspect", "Periksa"))
+                            .on_click(cx.listener({
+                                let (id, name) = (id.clone(), name.clone());
+                                move |this, _, window, cx| {
+                                    this.inspect(id.clone(), name.clone(), window, cx)
+                                }
+                            })),
+                    )
+                    .child(
                         Button::new(("plugin-log", ix))
                             .small()
                             .ghost()
@@ -338,9 +417,24 @@ impl PluginsView {
                         Button::new(("plugin-remove", ix))
                             .small()
                             .ghost()
-                            .label(t("Remove", "Hapus"))
+                            .label(if dev {
+                                t("Unload", "Lepas")
+                            } else {
+                                t("Remove", "Hapus")
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_remove(id.clone(), name.clone(), window, cx);
+                                if !dev {
+                                    this.confirm_remove(id.clone(), name.clone(), window, cx);
+                                    return;
+                                }
+                                // Unloading leaves the folder alone, so it needs no asking.
+                                let result = this.host.update(cx, |host, cx| host.remove(&id, cx));
+                                if let Err(err) = result {
+                                    window.push_notification(
+                                        Notification::error(format!("{err:#}")),
+                                        cx,
+                                    );
+                                }
                             })),
                     ),
             )
@@ -364,6 +458,17 @@ impl Render for PluginsView {
                     .icon(IconName::Plus)
                     .label(t("Install from file…", "Pasang dari file…"))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
+            )
+            .child(
+                Button::new("plugin-dev")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Folder)
+                    .label(t(
+                        "Load from folder (development)…",
+                        "Muat dari folder (development)…",
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_dev_folder(window, cx))),
             )
             .child(
                 Button::new("plugin-folder")

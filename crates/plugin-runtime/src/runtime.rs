@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
@@ -42,7 +42,10 @@ pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
 use bindings::hexa::plugin::{commands, decorations, host, storage, types};
 pub use bindings_v2::hexa::plugin::events::Event;
 
-use crate::{ApiVersion, LocalSource, Panel, RemoteOutput, SessionInfo, StatusItem, Timers};
+use crate::{
+    ApiVersion, LocalSource, Panel, RemoteOutput, SessionInfo, StatusItem, Timers, Trace,
+    TraceEntry, TraceKind,
+};
 
 /// Time a call may run before it is stopped.
 pub const INIT_BUDGET: Duration = Duration::from_secs(1);
@@ -177,6 +180,47 @@ pub fn session_opened_event(session: &SessionInfo) -> Event {
     Event::SessionOpened(v2::session(session))
 }
 
+fn plugin_error(result: &Result<(), String>) -> Option<String> {
+    result.as_ref().err().cloned()
+}
+
+fn event_name(event: &Event) -> &'static str {
+    match event {
+        Event::Timer(_) => "timer",
+        Event::SessionActivated(_) => "session-activated",
+        Event::SessionOpened(_) => "session-opened",
+        Event::SessionClosed(_) => "session-closed",
+        Event::ExecDone(_) => "exec-done",
+        Event::Click(_) => "click",
+        Event::InputChanged(_) => "input-changed",
+        Event::Toggled(_) => "toggled",
+        Event::StatusClicked(_) => "status-clicked",
+        Event::Confirmed(_) => "confirmed",
+        Event::Prompted(_) => "prompted",
+    }
+}
+
+fn push_trace(
+    trace: &Mutex<Trace>,
+    kind: TraceKind,
+    name: &str,
+    detail: String,
+    result: Result<(), String>,
+    micros: u64,
+) {
+    trace
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(TraceEntry {
+            at: SystemTime::now(),
+            kind,
+            name: name.to_string(),
+            detail,
+            result,
+            micros,
+        });
+}
+
 /// The event that tells a plugin how its `remote.exec` request ended.
 pub fn exec_done_event(request: u32, result: Result<RemoteOutput, String>) -> Event {
     use bindings_v2::hexa::plugin::remote::Output;
@@ -261,6 +305,8 @@ pub(crate) struct State {
     pub(crate) active_session: Option<u64>,
     /// The last id handed out for an exec request.
     pub(crate) next_exec: u32,
+    /// Recent calls both ways, for the inspector.
+    trace: Arc<Mutex<Trace>>,
 }
 
 impl State {
@@ -270,6 +316,11 @@ impl State {
         } else {
             Err(format!("permission '{}' not granted", permission.as_str()))
         }
+    }
+
+    /// Records a call the plugin made into Hexa.
+    pub(crate) fn record(&self, name: &str, detail: String, result: Result<(), String>) {
+        push_trace(&self.trace, TraceKind::Call, name, detail, result, 0);
     }
 
     /// A line in the plugin's own log.
@@ -467,6 +518,7 @@ impl Instance {
             sessions: Vec::new(),
             active_session: None,
             next_exec: 0,
+            trace: Arc::default(),
         };
         let mut store = Store::new(&engine.inner, state);
         store.limiter(|s| &mut s.limits);
@@ -495,9 +547,18 @@ impl Instance {
         })
     }
 
+    /// The calls the plugin made and was given, newest last.
+    pub fn trace(&self) -> &Arc<Mutex<Trace>> {
+        &self.store.data().trace
+    }
+
+    /// Runs `f` within `budget` and records it in the trace as `name`.
+    /// `failed` says whether the plugin's own answer was an error.
     fn call<R>(
         &mut self,
+        name: &str,
         budget: Duration,
+        failed: impl Fn(&R) -> Option<String>,
         f: impl FnOnce(&World, &mut Store<State>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         if self.dead {
@@ -507,7 +568,20 @@ impl Instance {
         self.store.data_mut().deadline = started + budget;
         self.store.set_epoch_deadline(1);
         let result = f(&self.plugin, &mut self.store);
-        self.cpu += started.elapsed();
+        let took = started.elapsed();
+        self.cpu += took;
+        let outcome = match &result {
+            Ok(value) => failed(value).map_or(Ok(()), Err),
+            Err(err) => Err(format!("{err:#}")),
+        };
+        push_trace(
+            &self.store.data().trace,
+            TraceKind::Event,
+            name,
+            String::new(),
+            outcome,
+            u64::try_from(took.as_micros()).unwrap_or(u64::MAX),
+        );
         result.map_err(|err| {
             self.dead = true;
             let reason = match err.downcast_ref::<Trap>() {
@@ -526,7 +600,7 @@ impl Instance {
     }
 
     pub fn call_init(&mut self) -> Result<(), CallError> {
-        self.call(INIT_BUDGET, |p, s| match p {
+        self.call("init", INIT_BUDGET, plugin_error, |p, s| match p {
             World::V0_1(p) => p.call_init(s),
             World::V0_2(p) => p.call_init(s),
         })?
@@ -534,18 +608,28 @@ impl Instance {
     }
 
     pub fn call_run_command(&mut self, id: &str) -> Result<(), CallError> {
-        self.call(COMMAND_BUDGET, |p, s| match p {
-            World::V0_1(p) => p.call_run_command(s, id),
-            World::V0_2(p) => p.call_run_command(s, id),
-        })?
+        self.call(
+            "run-command",
+            COMMAND_BUDGET,
+            plugin_error,
+            |p, s| match p {
+                World::V0_1(p) => p.call_run_command(s, id),
+                World::V0_2(p) => p.call_run_command(s, id),
+            },
+        )?
         .map_err(CallError::Plugin)
     }
 
     pub fn call_tick(&mut self, state: WorldState) -> Result<(), CallError> {
-        self.call(TICK_BUDGET, |p, s| match p {
-            World::V0_1(p) => p.call_tick(s, state),
-            World::V0_2(p) => p.call_tick(s, v2::world_state(state)),
-        })
+        self.call(
+            "tick",
+            TICK_BUDGET,
+            |_| None,
+            |p, s| match p {
+                World::V0_1(p) => p.call_tick(s, state),
+                World::V0_2(p) => p.call_tick(s, v2::world_state(state)),
+            },
+        )
     }
 
     /// Delivers an event to a 0.2 plugin; a 0.1 plugin has no `on-event`,
@@ -554,10 +638,16 @@ impl Instance {
         if matches!(self.plugin, World::V0_1(_)) {
             return Ok(());
         }
-        self.call(COMMAND_BUDGET, |p, s| match p {
-            World::V0_1(_) => Ok(()),
-            World::V0_2(p) => p.call_on_event(s, &event),
-        })
+        let name = format!("on-event:{}", event_name(&event));
+        self.call(
+            &name,
+            COMMAND_BUDGET,
+            |_| None,
+            |p, s| match p {
+                World::V0_1(_) => Ok(()),
+                World::V0_2(p) => p.call_on_event(s, &event),
+            },
+        )
     }
 
     /// The time the next calls see, for timers.

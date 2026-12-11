@@ -8,6 +8,7 @@ mod permission;
 mod sessions;
 #[cfg(feature = "engine")]
 mod timers;
+mod trace;
 mod ui;
 
 #[cfg(feature = "engine")]
@@ -34,6 +35,7 @@ pub use runtime::{
 pub use sessions::{RemoteOutput, SessionInfo, SessionKind};
 #[cfg(feature = "engine")]
 pub use timers::{MIN_INTERVAL, Timers};
+pub use trace::{TRACE_LEN, Trace, TraceEntry, TraceKind, short};
 pub use ui::{
     CHART_POINTS_MAX, PANEL_UPDATES_PER_SEC, PANEL_WIDGETS_MAX, Panel, STATUS_SLOTS,
     STATUS_TEXT_MAX, StatusItem, Widget, clip_panel, clip_status,

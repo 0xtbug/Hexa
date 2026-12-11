@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use hexa_plugin_runtime::{
     ApiVersion, Effect, Engine, Event, HostCtx, Instance, Level, LocalSource, LocalStats, Manifest,
-    Permission, RemoteOutput, Risk, SessionInfo, SessionKind, exec_done_event, load_component,
+    Permission, RemoteOutput, Risk, SessionInfo, SessionKind, TraceKind, exec_done_event,
+    load_component,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -298,4 +299,24 @@ fn exec_done_event_reaches_plugin() {
             .any(|n| n.starts_with("Event::ExecDone((1, Ok")),
         "{notes:?}"
     );
+}
+
+#[test]
+fn trace_records_calls_both_ways() {
+    let (mut plugin, _dir) = instance("events", ApiVersion::V0_2, &[]);
+    plugin.call_init().unwrap();
+    plugin.call_event(Event::Click("local".into())).unwrap();
+    let trace = plugin.trace().lock().unwrap().entries();
+    let names: Vec<(&str, TraceKind)> = trace.iter().map(|e| (e.name.as_str(), e.kind)).collect();
+    assert!(names.contains(&("init", TraceKind::Event)), "{names:?}");
+    assert!(
+        names.contains(&("timers.set-interval", TraceKind::Call)),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&("on-event:click", TraceKind::Event)),
+        "{names:?}"
+    );
+    let stats = trace.iter().find(|e| e.name == "local.stats").unwrap();
+    assert!(stats.result.as_ref().unwrap_err().contains("local.stats"));
 }

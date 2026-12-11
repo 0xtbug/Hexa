@@ -16,18 +16,22 @@ use hexa_store::Store;
 
 use crate::Permission;
 use crate::decor::DecorState;
+use crate::dev::DevWatcher;
 use crate::exec::{Approval, ExecGate, GateDecision, GrantKey, Pending as ExecPending};
 use crate::registry::{Installed, Pending, Registry};
 use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
 use hexa_plugin_runtime::{
     Effect, Event, HostCtx, Level, LocalSource, RemoteOutput, SessionInfo, SystemSource,
-    WorldState, exec_done_event, session_activated_event, session_opened_event,
+    TraceEntry, WorldState, exec_done_event, session_activated_event, session_opened_event,
 };
 use hexa_session::WeakConnection;
 
 /// How often the host collects what plugins produced.
 const POLL: Duration = Duration::from_millis(50);
+
+/// How often development folders are checked for a new build.
+const DEV_CHECK: Duration = Duration::from_millis(500);
 
 /// A palette entry from a plugin.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +134,8 @@ pub struct PluginHost {
     connections: HashMap<u64, WeakConnection>,
     /// Commands run on the session runtime and report back here.
     exec_done: (mpsc::Sender<ExecResult>, mpsc::Receiver<ExecResult>),
+    dev_watcher: DevWatcher,
+    last_dev_check: Instant,
 }
 
 impl EventEmitter<PluginHostEvent> for PluginHost {}
@@ -153,6 +159,8 @@ impl PluginHost {
             active_session: None,
             connections: HashMap::new(),
             exec_done: mpsc::channel(),
+            dev_watcher: DevWatcher::default(),
+            last_dev_check: Instant::now(),
         };
         host.rescan();
         host.kv_sent = host.store.can_read_sealed();
@@ -168,13 +176,18 @@ impl PluginHost {
         host
     }
 
-    fn rescan(&mut self) {
+    /// Reads the plugin folders again without touching running plugins.
+    fn scan(&mut self) {
         self.problems = self
             .registry
             .scan(&self.store)
             .into_iter()
             .map(|(dir, err)| (dir, format!("{err:#}")))
             .collect();
+    }
+
+    fn rescan(&mut self) {
+        self.scan();
         let enabled: Vec<String> = self
             .registry
             .installed()
@@ -220,7 +233,7 @@ impl PluginHost {
         let worker = Worker::spawn(
             id.to_string(),
             plugin.manifest.name.clone(),
-            plugin.dir.join("plugin.wasm"),
+            plugin.wasm.clone(),
             ctx,
             self.registry.cache_dir(),
         );
@@ -229,6 +242,12 @@ impl PluginHost {
                 active: self.active_session,
                 list: self.sessions.clone(),
             });
+        }
+        if plugin.dev {
+            self.dev_watcher.watch(
+                id,
+                vec![plugin.wasm.clone(), plugin.dir.join("plugin.toml")],
+            );
         }
         let saved = self.store.host_grants(id).unwrap_or_default();
         self.gate.set_saved(id, saved);
@@ -242,6 +261,7 @@ impl PluginHost {
         self.decor.remove_plugin(id);
         self.ui.remove_plugin(id);
         self.gate.forget_plugin(id);
+        self.dev_watcher.unwatch(id);
     }
 
     fn name_of(&self, id: &str) -> String {
@@ -332,6 +352,16 @@ impl PluginHost {
             self.send_event(&plugin_id, exec_done_event(request, result));
             if let Some(next) = self.gate.finished(&plugin_id) {
                 self.spawn_exec(next);
+            }
+        }
+        if self.last_dev_check.elapsed() >= DEV_CHECK {
+            self.last_dev_check = Instant::now();
+            let rebuilt = self
+                .dev_watcher
+                .changed(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
+            if !rebuilt.is_empty() {
+                changed = true;
+                self.reload_dev(&rebuilt, cx);
             }
         }
         if self.ui.take_ready_panels(Instant::now()) > 0 {
@@ -589,9 +619,18 @@ impl PluginHost {
         Ok(())
     }
 
+    /// Removes an installed plugin, or unloads a development one (an
+    /// installed plugin it shadowed comes back).
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
+        let dev = self.registry.get(id).is_some_and(|p| p.dev);
         self.stop(id);
         self.registry.remove(id, &self.store)?;
+        if dev {
+            self.scan();
+            if self.registry.get(id).is_some_and(|p| p.record.enabled) {
+                self.start(id);
+            }
+        }
         cx.notify();
         Ok(())
     }
@@ -605,6 +644,61 @@ impl PluginHost {
         }
         cx.notify();
         Ok(())
+    }
+
+    /// Development plugins were built again: restart them. One that now
+    /// asks for more permissions stays off until it is turned on again,
+    /// which asks the user.
+    fn reload_dev(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.scan();
+        for id in ids {
+            let name = self.name_of(id);
+            if self.registry.ungranted(id).is_empty() {
+                self.start(id);
+                cx.emit(PluginHostEvent::Notify(
+                    Level::Info,
+                    hexa_i18n::tf!("{} reloaded", "{} dimuat ulang", name),
+                ));
+                continue;
+            }
+            self.stop(id);
+            let _ = self.registry.set_enabled(id, false, &self.store);
+            cx.emit(PluginHostEvent::Notify(
+                Level::Warning,
+                hexa_i18n::tf!(
+                    "{} asks for new permissions: turn it on again on the Plugins page",
+                    "{} meminta izin baru: nyalakan lagi di halaman Plugins",
+                    name
+                ),
+            ));
+        }
+    }
+
+    /// Loads a plugin from its source folder (development mode) and
+    /// returns its id. It doesn't start: turning it on asks for its
+    /// permissions first.
+    pub fn load_dev(&mut self, folder: &Path, cx: &mut Context<Self>) -> Result<String> {
+        let id = self.registry.add_dev(folder, &self.store)?;
+        self.stop(&id);
+        self.scan();
+        let _ = self.registry.set_enabled(&id, false, &self.store);
+        cx.notify();
+        Ok(id)
+    }
+
+    /// The plugin's recent calls, oldest first.
+    pub fn trace(&self, id: &str) -> Vec<TraceEntry> {
+        self.workers.get(id).map(Worker::trace).unwrap_or_default()
+    }
+
+    /// The last `lines` lines of the plugin's log.
+    pub fn log_tail(&self, id: &str, lines: usize) -> Vec<String> {
+        let text = std::fs::read_to_string(self.registry.log_path(id)).unwrap_or_default();
+        let all: Vec<&str> = text.lines().collect();
+        all[all.len().saturating_sub(lines)..]
+            .iter()
+            .map(|l| l.to_string())
+            .collect()
     }
 
     /// Permissions the plugin asks for that the user hasn't approved.
