@@ -59,12 +59,28 @@ jobs:
         with:
           workspaces: |
             . -> target
-      - name: Test plugins
-        run: sh scripts/build-plugin-fixtures.sh
-      - name: Examples and template
+      - name: Build cargo hexa
         run: |
-          for dir in plugins/examples/* plugins/template; do
-            sh scripts/pack-plugin.sh "$dir"
+          cargo build --release -p cargo-hexa
+          echo "$PWD/target/release" >> "$GITHUB_PATH"
+      - name: Rebuild the 0.2 test plugins
+        run: sh scripts/build-plugin-fixtures.sh
+      - name: A new plugin from the template builds and passes its tests
+        run: |
+          root="$PWD"
+          cd "$RUNNER_TEMP"
+          cargo hexa new demo
+          cd demo
+          # Build against this checkout, not the published branch.
+          mkdir -p .cargo
+          printf '[patch."https://github.com/0xtbug/Hexa"]\nhexa-plugin-sdk = { path = "%s/crates/plugin-sdk" }\nhexa-plugin-test = { path = "%s/crates/plugin-test" }\n' "$root" "$root" > .cargo/config.toml
+          cargo hexa check
+          cargo hexa build
+          CARGO_TARGET_DIR="$root/target" cargo test
+      - name: Examples
+        run: |
+          for dir in plugins/examples/*; do
+            (cd "$dir" && cargo hexa build)
           done
 
   # One required status for branch protection, whatever the matrix holds.
