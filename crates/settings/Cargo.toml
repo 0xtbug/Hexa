@@ -12,3 +12,6 @@ gpui-kit.workspace = true
 hexa-store.workspace = true
 hexa-theme.workspace = true
 hexa-terminal.workspace = true
+
+[lints]
+workspace = true

@@ -57,6 +57,15 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "net"
 russh-sftp = "4.0"
 zeroize = { version = "1.9", features = ["derive"] }
 
+[workspace.lints.clippy]
+# Panics and debugging leftovers have no place in shipped code; tests may
+# unwrap (see clippy.toml).
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 [profile.dev]
 # GPUI renders poorly unoptimized; keep our code debuggable, dependencies fast.
 opt-level = 0

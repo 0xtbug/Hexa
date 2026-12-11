@@ -9,3 +9,6 @@ publish.workspace = true
 [dependencies]
 hexa-i18n.workspace = true
 gpui-kit.workspace = true
+
+[lints]
+workspace = true

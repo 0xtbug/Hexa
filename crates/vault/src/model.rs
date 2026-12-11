@@ -210,10 +210,8 @@ impl Vault {
             ))
         })?;
         let (key, db) = match payload.split_first() {
-            Some((1, rest)) if rest.len() >= 32 => {
-                let (key, db) = rest.split_at(32);
-                let key: [u8; 32] = key.try_into().expect("32 bytes");
-                (Some(Zeroizing::new(key)), db)
+            Some((1, rest)) if let Some((key, db)) = rest.split_first_chunk::<32>() => {
+                (Some(Zeroizing::new(*key)), db)
             }
             Some((0, db)) => (None, db),
             _ => bail!(hexa_i18n::t(

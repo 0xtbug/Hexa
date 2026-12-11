@@ -209,6 +209,10 @@ impl Connection {
         WeakConnection(Arc::downgrade(&self.inner))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "`Drop` is the only place that takes the handle"
+    )]
     fn handle(&self) -> &client::Handle<Client> {
         self.inner.handle.as_ref().expect("taken only on drop")
     }

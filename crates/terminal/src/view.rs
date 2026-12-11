@@ -734,6 +734,10 @@ impl TerminalView {
                     runs: Vec::new(),
                 });
             }
+            #[expect(
+                clippy::expect_used,
+                reason = "a segment was pushed above when none fit"
+            )]
             let Segment { text, runs, .. } = segments.last_mut().expect("pushed above");
 
             let mut fg = cell.fg;

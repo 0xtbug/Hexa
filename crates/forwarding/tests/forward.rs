@@ -1,6 +1,12 @@
 //! End-to-end: forwards through the in-process test server to a local echo
 //! server.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code: a panic is a test failure"
+)]
+
 use std::time::{Duration, Instant};
 
 use hexa_forwarding::{ForwardSpec, ForwardState, Running, start};

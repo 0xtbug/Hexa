@@ -4850,6 +4850,7 @@ fn connecting_pulse(window: &mut Window, cx: &mut App) -> f32 {
         IterationCount, Keyframe, Keyframes, PlaybackDirection, Timing, animate_keyframes,
     };
     let motion = cx.theme().motion_tokens().clone();
+    #[expect(clippy::expect_used, reason = "the keyframes are constant and ordered")]
     let frames = Keyframes::try_new([Keyframe::new(0.0, 1.0_f32), Keyframe::new(1.0, 0.35_f32)])
         .expect("two ordered keyframes");
     let timing = Timing::new(motion.duration_slow * 2)

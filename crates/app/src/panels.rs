@@ -86,6 +86,7 @@ impl SectionPanel {
     /// motion distance. Reduced motion lands on the end state at once.
     fn entrance(&self, window: &mut Window, cx: &mut App) -> (Pixels, f32) {
         let motion = cx.theme().motion_tokens().clone();
+        #[expect(clippy::expect_used, reason = "the keyframes are constant and ordered")]
         let frames = Keyframes::try_new([Keyframe::new(0.0, 0.0_f32), Keyframe::new(1.0, 1.0_f32)])
             .expect("two ordered keyframes");
         let id = SharedString::from(format!("enter-{}-{}", self.section.label(), self.shown));

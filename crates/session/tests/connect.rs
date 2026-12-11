@@ -1,5 +1,11 @@
 //! End-to-end: the session crate against the in-process test server.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code: a panic is a test failure"
+)]
+
 use std::time::Duration;
 
 use futures::StreamExt as _;

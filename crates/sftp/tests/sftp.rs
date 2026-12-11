@@ -1,6 +1,12 @@
 //! End-to-end: SFTP listings, file operations and the transfer queue
 //! against the in-process test server.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code: a panic is a test failure"
+)]
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

@@ -3,6 +3,12 @@
 //! and closes on `exit`. It also serves SFTP from a folder and carries local
 //! (-L/-D) and remote (-R) port forwards.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code: a panic is a test failure"
+)]
+
 use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};

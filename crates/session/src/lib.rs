@@ -86,6 +86,10 @@ impl SessionHandle {
 }
 
 /// The runtime all SSH work runs on.
+#[expect(
+    clippy::expect_used,
+    reason = "without a runtime no connection can work at all"
+)]
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {

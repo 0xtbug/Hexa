@@ -80,6 +80,7 @@ fn main() {
 
             updater::init(store.clone(), cx);
 
+            #[expect(clippy::expect_used, reason = "no window means nothing to run")]
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Hexa");
                 cx.new(|cx| Workspace::new(store, window, cx))
