@@ -71,7 +71,7 @@ impl Rig {
     fn run(&mut self, w: &WorldState, ticks: u32) {
         for _ in 0..ticks {
             self.instance.set_positions(self.decor.positions("cat"));
-            self.instance.call_tick(w.clone()).unwrap();
+            self.instance.call_tick(*w).unwrap();
             self.apply();
             self.decor.advance(Duration::from_millis(100), (W, H));
         }

@@ -177,17 +177,16 @@ impl DecorState {
                 continue;
             };
             if let Some((p, flakes)) = decor.particles.as_mut() {
-                if flakes.len() < p.count as usize && width > 0.0 && height > 0.0 {
-                    let p = p.clone();
+                let p = *p;
+                if width > 0.0 && height > 0.0 {
                     while flakes.len() < p.count as usize {
                         flakes.push(self.new_flake(&p, true));
                     }
                 }
-                for ix in 0..flakes.len() {
-                    flakes[ix].y += flakes[ix].speed * dt;
-                    if flakes[ix].y > height {
-                        let p = p.clone();
-                        flakes[ix] = self.new_flake(&p, false);
+                for flake in flakes.iter_mut() {
+                    flake.y += flake.speed * dt;
+                    if flake.y > height {
+                        *flake = self.new_flake(&p, false);
                     }
                 }
             }
