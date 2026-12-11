@@ -1,36 +1,96 @@
 # Plugins
 
-Status: plugin API **0.1** is implemented: palette commands, notifications, encrypted storage, and decorations. The rest of this page after [Authoring plugins](#authoring-plugins) is the design for later phases; names in those WIT sketches will change. The exact 0.1 interface is [`crates/plugins/wit/hexa-plugin.wit`](../crates/plugins/wit/hexa-plugin.wit).
+Status: plugin API **0.2** is implemented. It adds timers, sessions, local and server stats, a status bar, panels and dialogs to 0.1's palette commands, notifications, encrypted storage and decorations, and comes with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa still loads 0.1 plugins unchanged. Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin-runtime/wit`](../crates/plugin-runtime/wit), one folder per version (`v0.1`, `v0.2`).
 
-## What plugins can do in 0.1
+Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins): System Monitor and the examples (Hello Command, Snow Cat) are there.
 
-| Interface | Permission | What it does |
-|---|---|---|
-| `host` | none | `log` to the plugin's log file, `notify` in Hexa's window. |
-| `commands` | `commands` (always granted) | Add entries to the `Ctrl+K` / `⌘K` palette, shown as "Plugin name: title". |
-| `storage` | `storage` (always granted) | A key/value store of up to 1 MB per plugin, encrypted with the vault key. While the vault is locked, `get` returns nothing and `set` fails. |
-| `decorations` | `decorations` (asked) | Particles (snow) and pixel-art sprites drawn over the window by Hexa, at most 500 particles and 16 sprites per plugin. |
+## What plugins can do in 0.2
 
-A plugin exports `init` (register commands, start decorations), `run-command` (one of its commands was picked), and `tick` (about 10 times a second while it has decorations). Plugin commands don't have keyboard shortcuts yet.
+| Interface | Permission | Risk | What it does |
+|---|---|---|---|
+| `host` | none | | `log` to the plugin's log file, `notify` in Hexa's window. |
+| `commands` | `commands` (granted) | | Add entries to the `Ctrl+K` / `⌘K` palette, shown as "Plugin name: title". |
+| `storage` | `storage` (granted) | | A key/value store of up to 1 MB per plugin, encrypted with the vault key. While the vault is locked, `get` returns nothing and `set` fails. |
+| `timers` | none | | `set-interval` and `set-timeout` (at least 250 ms), delivered as `timer` events. |
+| `ui` | `ui` (granted) | | Up to 3 status bar items (80 characters each); one panel in the side bar built from headings, text, stats, bars, charts (120 points), buttons, inputs, toggles and separators (200 widgets, redrawn at most 10 times a second); confirm and prompt dialogs. |
+| `sessions` | `sessions` (granted) | | The open sessions (SSH, Telnet, serial, local) and which tab is active, never addresses or credentials. |
+| `local` | `local.stats` (asked) | | This PC's CPU, memory, swap, disks, network totals and uptime, sampled once a second. |
+| `remote` | `remote.exec` (asked) | **high** | Run a command on an SSH session's server and get its exit code, stdout and stderr (1 MB each). Hexa asks once per server; see below. |
+| `decorations` | `decorations` (asked) | | Particles (snow) and pixel-art sprites drawn over the window by Hexa, at most 500 particles and 16 sprites per plugin. |
 
-Limits: `init` may run 1 s, `run-command` 200 ms, and `tick` 5 ms; memory is capped at 64 MB. A plugin that runs over a limit, runs out of memory, or panics is stopped and shows as stopped on the Plugins page until you press Restart; Hexa keeps running. Plugins get no file system, network, environment, or vault access: only the interfaces above, plus a clock and random numbers.
+A plugin exports `init`, `run-command` (one of its commands was picked), `tick` (about 10 times a second while it has decorations) and, from 0.2, `on-event` for these events:
+
+| Event | When |
+|---|---|
+| `timer(id)` | An interval or timeout is due. |
+| `session-activated(session?)` | Another tab came to the front (none when it isn't a session). |
+| `session-opened(session)` / `session-closed(id)` | A session opened or closed. |
+| `exec-done(request, result)` | A `remote.exec` command ended, failed, timed out or was denied. |
+| `click(id)` / `input-changed(id, value)` / `toggled(id, on)` | The user used a panel widget. |
+| `status-clicked(slot)` | The user clicked a status item. |
+| `confirmed(id, yes)` / `prompted(id, value?)` | A dialog closed; closing it without answering is no / none. |
+
+Calls that wait on something (a command on a server, a dialog) return a request id at once and answer with an event, so a plugin never blocks Hexa.
+
+**Commands on servers.** The first time a plugin runs a command on a server, Hexa asks: allow always, allow once, or deny. "Always" is kept per saved host and listed on the Plugins page under "Runs commands on", with a Revoke button; quick connections only get once or deny. At most 4 commands per plugin run at a time. Every command is written to the plugin's log with the session it ran on. The install dialog shows `remote.exec` in red: it can run any command on the servers you approve.
+
+**Limits.** `init` may run 1 s, `run-command` and each event 200 ms, and `tick` 5 ms; memory is capped at 64 MB, and a `.hexa-plugin` file may unpack to at most 64 MB. A plugin that runs over a limit, runs out of memory, or panics is stopped and shows as stopped on the Plugins page until you press Restart; Hexa keeps running. Plugins get no file system, network, environment, or vault access: only the interfaces above, plus a clock and random numbers.
 
 ## Authoring plugins
 
-You need Rust and the WebAssembly target: `rustup target add wasm32-wasip2`. Plugins can be written in any language that builds a WebAssembly component from the WIT file; the Rust SDK makes it short.
+You need Rust, the WebAssembly target and `cargo hexa`:
 
-1. Copy [`plugins/template`](../plugins/template). In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a domain you own, such as `com.example.weather`), `name`, `version`, `description`, and the permissions it needs. Keep `api = "0.1"`.
-2. Write the plugin in `src/lib.rs`: implement `hexa_plugin_sdk::Plugin` for a type and pass it to `export_plugin!`. Every method has a default, so implement only what you use. The [hello-command](../plugins/examples/hello-command) and [snow-cat](../plugins/examples/snow-cat) examples show commands, storage, and decorations.
-3. Build and pack it: `scripts/pack-plugin.sh <folder>` (PowerShell: `scripts\pack-plugin.ps1 <folder>`). This writes `<id>-<version>.hexa-plugin`, a zip of `plugin.toml`, `plugin.wasm`, and `assets/` if there is one.
-4. In Hexa, open **Plugins → Install from file…** and pick the file (or the plugin folder). Hexa lists the permissions it asks for and installs it once you allow them. Installing a newer version replaces the old one and only asks again for new permissions.
+```sh
+rustup target add wasm32-wasip2
+cargo install --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
+```
+
+| Command | What it does |
+|---|---|
+| `cargo hexa new <name> [--id <id>]` | A new plugin from [`plugins/template`](../plugins/template): a status item, a panel with a button, unit and harness tests, and a CI workflow that publishes a release on a `v*` tag. |
+| `cargo hexa check` | Lists every problem in `plugin.toml` at once, and warns when `Cargo.toml` won't build a `cdylib`. |
+| `cargo hexa build` | Builds for `wasm32-wasip2` and copies the result to `target/hexa/plugin.wasm`. |
+| `cargo hexa pack` | Builds, then writes `<id>-<version>.hexa-plugin`: `plugin.toml`, `plugin.wasm` and `assets/`. |
+| `cargo hexa dev` | Rebuilds whenever `src/`, `Cargo.toml` or `plugin.toml` change. |
+
+In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a domain you own, such as `com.example.weather`), `name`, `version`, `description`, and the permissions the plugin needs; keep `api = "0.2"`. Then implement `hexa_plugin_sdk::Plugin` for a type and pass it to `export_plugin!`. Every method has a default, so implement only what you use: `on_timer`, `on_exec_done`, `on_click` and the other `on_*` methods each get one event. `ui::PanelBuilder` builds a panel in a line per widget, and `requests::Pending` remembers what each request id was for. Keep the logic in plain functions in their own module, as the template does, so `cargo test` checks them directly.
+
+**Development mode.** Run `cargo hexa dev`, then in Hexa open **Plugins → Load from folder (development)…** and pick the plugin's folder. Hexa loads `target/hexa/plugin.wasm` from there, marks it "dev", and reloads it within half a second of each build. A dev plugin shadows an installed one with the same id without touching it; **Unload** brings the installed one back. If a rebuild asks for new permissions, Hexa stops it and asks you to turn it on again.
+
+**Inspector.** **Inspect** on the Plugins page shows a plugin's last 500 calls both ways (events in, host calls out, with arguments, results and how long they took) and the end of its log.
+
+**Tests.** [`hexa-plugin-test`](../crates/plugin-test) runs the built plugin in Hexa's real sandbox, with its time and memory limits, against a fake clock, fake sessions, fake servers and fake local stats:
+
+```rust
+use std::time::Duration;
+use hexa_plugin_test::{Harness, ssh, wasm_path};
+
+#[test]
+fn shows_cpu() {
+    let mut h = Harness::load(wasm_path!()).unwrap();
+    h.session_active(ssh("web-1"));
+    h.on_exec("cat /proc/stat", "cpu  10 0 5 100\n");
+    h.advance(Duration::from_secs(2)); // its timer runs the command
+    h.advance(Duration::ZERO); // the answer arrives
+    assert_eq!(h.status_text(0).as_deref(), Some("CPU 10%"));
+}
+```
+
+A plugin starts with the permissions it asks for, as after installing; `grant` narrows them and `approve_hosts(false)` makes every server say no. `panel_json()` gives the panel as stable JSON for snapshot tests, and `notifications()`, `execs()`, `stored()`, `decor()` and `trace()` show what the plugin did. Build before testing: the tests load `target/hexa/plugin.wasm`.
 
 While developing:
 
-- **Logs:** `host::log` lines, panics, and anything the plugin prints go to `plugin-<id>.log` in Hexa's `logs` folder (Plugins → Open log). The file is rotated at 1 MB.
+- **Logs:** `host::log` lines, panics, anything the plugin prints, and every command it runs on a server go to `plugin-<id>.log` in Hexa's `logs` folder (Plugins → Open log). The file is rotated at 1 MB.
 - **Errors:** an `Err` returned from `run-command` shows as an error notification and the plugin keeps running. A panic stops it.
 - **Storage:** values are bytes; `hexa_plugin_sdk::kv::{get_str, set_str}` store text.
-- **Window size:** `init` has no window size. Place decorations on the first `tick`, as snow-cat does.
+- **Window size:** `init` has no window size. Place decorations on the first `tick`, as Snow Cat does.
 - **Compiled cache:** Hexa compiles a plugin once and keeps the result in `plugins/.cache`; a changed `plugin.wasm` is compiled again.
+
+## Publishing
+
+Install a plugin with **Plugins → Install from file…** and its `.hexa-plugin` file (or its folder). Hexa lists the permissions it asks for and installs it once you allow them. Installing a newer version replaces the old one and only asks again for new permissions.
+
+To list a plugin in the catalog, open a pull request on [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins) that adds either its folder, with tests, or an entry in `catalog.toml` naming your repository and a release tag. The catalog builds and tests every plugin from source on each pull request, with no secrets; a maintainer publishes a release by pushing a tag `<folder>-v<version>`.
 
 ## Goals
 
@@ -155,26 +215,7 @@ A plugin can provide hosts from somewhere else (AWS, Proxmox, Tailscale, a CMDB)
 
 ### UI
 
-Plugins describe UI as data and Hexa renders it with its own components, so it follows the theme, the language setting, and keyboard rules.
-
-```wit
-interface ui {
-  variant node {
-    text(string),
-    heading(string),
-    button(button-spec),
-    input(input-spec),
-    %list(list<list-item>),
-    row(list<node>),
-    column(list<node>),
-    image(asset-path),
-  }
-  show-panel: func(id: string, title: string, root: node);
-  update-panel: func(id: string, root: node);
-  notify: func(level: level, text: string);
-  set-status: func(text: option<string>);
-}
-```
+Done in 0.2 as status items, one panel per plugin, and confirm and prompt dialogs; see [What plugins can do](#what-plugins-can-do-in-02). Plugins describe UI as data and Hexa renders it with its own components, so it follows the theme, the language setting, and keyboard rules. Later: lists, rows and images in panels, and more than one panel per plugin.
 
 ### Appearance
 
@@ -259,8 +300,8 @@ interface secrets {
 ## Rollout
 
 1. **Runtime and commands** (done in 0.1): loader, manifest, permissions dialog, compile cache, palette commands, notifications, storage, decorations.
-2. **Events, terminal, host sources:** the automation and integration use cases.
-3. **UI panels and storage.**
+2. **Status bar, panels, sessions, stats and server commands** (done in 0.2), with `cargo hexa`, development mode, the inspector, the test harness and the catalog.
+3. **Terminal and host sources:** the automation and integration use cases.
 4. **Appearance and decorations:** backdrop, themes, particles, sprites.
 5. **Distribution:** a list of plugins in Settings with install and update, and signed packages.
 

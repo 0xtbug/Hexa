@@ -13,7 +13,7 @@ Before changing code, read the files in `docs/` that cover the area you're touch
 - `docs/features.md`: what each feature does, terminal themes, and default shortcuts.
 - `docs/getting-started.md`: data folders, portable mode, and the test SSH server.
 - `docs/release.md`: branches, CI, and packaging.
-- `docs/plugins.md`: the WebAssembly plugin API (0.1 implemented), the authoring guide, and the design for later phases. Read it before any plugin work.
+- `docs/plugins.md`: the WebAssembly plugin API (0.2 implemented), the authoring guide, and the design for later phases. Read it before any plugin work. Plugins themselves (System Monitor, the examples) live in the separate Hexa-plugins repository.
 
 When a change alters behavior those docs describe (a feature, shortcut, data location, or security property), update the doc in the same change.
 

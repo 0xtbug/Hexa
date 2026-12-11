@@ -34,6 +34,13 @@ Saved commands with `{{name}}` variables. Values are asked for when the snippet 
 
 The Plugins page lists installed plugins with what each may do, whether it is running, and its CPU time and memory. **Install from file…** takes a `.hexa-plugin` file or a plugin folder and asks you to allow its permissions first. Each plugin can be turned off, restarted after it stopped, or removed, and its log opened. Plugin commands show in the command palette under "Plugins". See [plugins.md](plugins.md) for what plugins can do and how to make one.
 
+- **Status bar:** plugins can put short items at the bottom of the window, such as System Monitor's `CPU 12% · RAM 3.1/7.7 GB`. Clicking one opens that plugin's panel.
+- **Plugins side tab:** appears in the side bar while some plugin has a panel. With several, a row of buttons picks one.
+- **Commands on servers:** a plugin with `remote.exec` asks before its first command on each server: allow always, allow once, or deny. **Runs commands on** on the Plugins page lists the servers allowed always, each with **Revoke**.
+- **Development mode:** **Load from folder (development)…** loads a plugin straight from its source folder and reloads it after each `cargo hexa build`. **Inspect** shows its recent calls and log.
+
+Plugins are published in the [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins) catalog.
+
 ## Themes
 
 ### Light or dark
