@@ -225,3 +225,17 @@ impl HistoryEntry {
         }
     }
 }
+
+/// An installed plugin as Hexa remembers it; its files live in the
+/// plugins folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginRecord {
+    /// The manifest id, also the plugin's folder name.
+    pub id: String,
+    pub version: String,
+    pub enabled: bool,
+    /// Permission names the user approved.
+    pub granted: Vec<String>,
+    /// SHA-256 of `plugin.wasm`, hex.
+    pub wasm_hash: String,
+}

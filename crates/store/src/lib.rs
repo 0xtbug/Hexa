@@ -25,6 +25,7 @@ const SEALED_COLUMNS: &[(&str, &[&str])] = &[
     ("known_hosts", &["host"]),
     ("forward_rules", &["bind_address", "target_host", "label"]),
     ("history", &["label", "target", "error"]),
+    ("plugin_kv", &["value"]),
 ];
 
 /// Schema versions, applied in order. Each entry moves `user_version` up by one.
@@ -126,6 +127,21 @@ const MIGRATIONS: &[&str] = &[
 "#,
     r#"
     ALTER TABLE hosts ADD COLUMN os TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+    CREATE TABLE plugins (
+        id TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        granted TEXT NOT NULL DEFAULT '',
+        wasm_hash TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE plugin_kv (
+        plugin_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (plugin_id, key)
+    );
 "#,
 ];
 
@@ -843,6 +859,99 @@ impl Store {
 }
 
 impl Store {
+    // Plugins: what is installed and each plugin's own key/value data.
+
+    /// Whether sealed columns can be read now: the vault is open, or there
+    /// is no vault and values are kept plain.
+    pub fn can_read_sealed(&self) -> bool {
+        self.key.borrow().is_some() || matches!(self.vault_meta(), Ok(None))
+    }
+
+    pub fn plugins(&self) -> Result<Vec<PluginRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, version, enabled, granted, wasm_hash FROM plugins ORDER BY id")?;
+        let rows = stmt.query_map([], |r| {
+            let granted: String = r.get(3)?;
+            Ok(PluginRecord {
+                id: r.get(0)?,
+                version: r.get(1)?,
+                enabled: r.get(2)?,
+                granted: granted
+                    .split(',')
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                wasm_hash: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds the plugin or replaces what is stored for its id.
+    pub fn save_plugin(&self, plugin: &PluginRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO plugins (id, version, enabled, granted, wasm_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                plugin.id,
+                plugin.version,
+                plugin.enabled,
+                plugin.granted.join(","),
+                plugin.wasm_hash
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_plugin_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE plugins SET enabled = ?2 WHERE id = ?1",
+            params![id, enabled],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the plugin and everything it stored.
+    pub fn remove_plugin(&self, id: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM plugin_kv WHERE plugin_id = ?1", params![id])?;
+        tx.execute("DELETE FROM plugins WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The plugin's stored keys and values, opened.
+    pub fn plugin_kv(&self, id: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM plugin_kv WHERE plugin_id = ?1 ORDER BY key")?;
+        let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows: Vec<(String, String)> = rows.collect::<rusqlite::Result<_>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, value)| (key, self.unseal(value)))
+            .collect())
+    }
+
+    /// `None` removes the key.
+    pub fn set_plugin_kv(&self, id: &str, key: &str, value: Option<&str>) -> Result<()> {
+        match value {
+            Some(value) => self.conn.execute(
+                "INSERT INTO plugin_kv (plugin_id, key, value) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(plugin_id, key) DO UPDATE SET value = excluded.value",
+                params![id, key, self.seal(value)],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM plugin_kv WHERE plugin_id = ?1 AND key = ?2",
+                params![id, key],
+            )?,
+        };
+        Ok(())
+    }
+}
+
+impl Store {
     // History: one row per session or connection attempt, newest kept.
 
     /// How many history rows are kept.
@@ -964,6 +1073,64 @@ fn adopt_legacy_data(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(id: &str) -> PluginRecord {
+        PluginRecord {
+            id: id.into(),
+            version: "1.0.0".into(),
+            enabled: true,
+            granted: vec!["commands".into(), "decorations".into()],
+            wasm_hash: "abc".into(),
+        }
+    }
+
+    #[test]
+    fn plugin_records_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        store.save_plugin(&record("a")).unwrap();
+        assert_eq!(store.plugins().unwrap(), vec![record("a")]);
+
+        store.set_plugin_enabled("a", false).unwrap();
+        assert!(!store.plugins().unwrap()[0].enabled);
+
+        store.set_plugin_kv("a", "k", Some("v")).unwrap();
+        store.remove_plugin("a").unwrap();
+        assert!(store.plugins().unwrap().is_empty());
+        assert!(store.plugin_kv("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn plugin_kv_is_sealed_with_vault_key() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_field_key([7; 32]).unwrap();
+        store.set_plugin_kv("a", "k", Some("v")).unwrap();
+        let raw: String = store
+            .conn
+            .query_row("SELECT value FROM plugin_kv", [], |r| r.get(0))
+            .unwrap();
+        assert!(raw.starts_with("enc1:"), "{raw}");
+        assert_eq!(
+            store.plugin_kv("a").unwrap(),
+            vec![("k".to_string(), "v".to_string())]
+        );
+        store.set_plugin_kv("a", "k", None).unwrap();
+        assert!(store.plugin_kv("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn can_read_sealed_follows_vault() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store.can_read_sealed());
+        store
+            .set_vault_meta(&VaultMeta {
+                salt: vec![1],
+                check: vec![2],
+            })
+            .unwrap();
+        assert!(!store.can_read_sealed());
+        store.set_field_key([7; 32]).unwrap();
+        assert!(store.can_read_sealed());
+    }
 
     #[test]
     fn host_details_are_sealed_once_the_key_is_given() {
