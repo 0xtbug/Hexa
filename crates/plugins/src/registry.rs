@@ -1,0 +1,299 @@
+//! Installed plugins: the folders under `<data dir>/plugins`, what the
+//! store remembers about each, and installing, enabling and removing them.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use hexa_store::{PluginRecord, Store};
+
+use crate::{Manifest, Permission, new_permissions};
+
+/// A plugin found on disk.
+#[derive(Clone, Debug)]
+pub struct Installed {
+    pub manifest: Manifest,
+    pub dir: PathBuf,
+    pub record: PluginRecord,
+}
+
+impl Installed {
+    /// The permissions the user approved, as values.
+    pub fn granted(&self) -> BTreeSet<Permission> {
+        self.record
+            .granted
+            .iter()
+            .filter_map(|p| Permission::parse(p))
+            .collect()
+    }
+}
+
+/// A plugin unpacked and checked, waiting for the user's approval.
+#[derive(Debug)]
+pub struct Pending {
+    pub manifest: Manifest,
+    /// Permissions it asks for that the user hasn't approved before.
+    pub needs_approval: BTreeSet<Permission>,
+    staging: PathBuf,
+}
+
+impl Pending {
+    /// Throws the unpacked copy away (the user cancelled).
+    pub fn discard(self) {
+        let _ = std::fs::remove_dir_all(&self.staging);
+    }
+}
+
+pub struct Registry {
+    data_dir: PathBuf,
+    installed: Vec<Installed>,
+}
+
+impl Registry {
+    pub fn new(data_dir: PathBuf) -> Registry {
+        Registry {
+            data_dir,
+            installed: Vec::new(),
+        }
+    }
+
+    /// `<data dir>/plugins`.
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.data_dir.join("plugins")
+    }
+
+    /// Where compiled plugins are cached.
+    pub fn cache_dir(&self) -> PathBuf {
+        self.plugins_dir().join(".cache")
+    }
+
+    /// `<data dir>/logs/plugin-<id>.log`.
+    pub fn log_path(&self, id: &str) -> PathBuf {
+        self.data_dir.join("logs").join(format!("plugin-{id}.log"))
+    }
+
+    pub fn installed(&self) -> &[Installed] {
+        &self.installed
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Installed> {
+        self.installed.iter().find(|p| p.manifest.id == id)
+    }
+
+    /// Reads every plugin folder again. Folders that can't be read are
+    /// returned with the reason and left out; the rest still load.
+    pub fn scan(&mut self, store: &Store) -> Vec<(PathBuf, anyhow::Error)> {
+        self.installed.clear();
+        let mut problems = Vec::new();
+        let records = store.plugins().unwrap_or_default();
+        let Ok(entries) = std::fs::read_dir(self.plugins_dir()) else {
+            return problems;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .filter(|p| {
+                !p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            })
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            match read_installed(&dir, &records) {
+                Ok(installed) => self.installed.push(installed),
+                Err(err) => problems.push((dir, err)),
+            }
+        }
+        problems
+    }
+
+    /// Unpacks a `.hexa-plugin` file or copies a folder into a staging
+    /// folder and checks it.
+    pub fn prepare_install(&self, source: &Path) -> Result<Pending> {
+        let staging = self.plugins_dir().join(".staging").join(unique_name());
+        let result = (|| {
+            if source.is_dir() {
+                copy_dir(source, &staging)?;
+            } else {
+                unzip(source, &staging)?;
+            }
+            let manifest = Manifest::load(&staging)?;
+            if !staging.join("plugin.wasm").is_file() {
+                anyhow::bail!(hexa_i18n::t(
+                    "the plugin has no plugin.wasm",
+                    "plugin ini tidak punya plugin.wasm"
+                ));
+            }
+            let granted = self
+                .get(&manifest.id)
+                .map(Installed::granted)
+                .unwrap_or_default();
+            let needs_approval = new_permissions(&manifest.permissions, &granted);
+            Ok(Pending {
+                manifest,
+                needs_approval,
+                staging: staging.clone(),
+            })
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        result
+    }
+
+    /// Moves an approved plugin into place, replacing an older version,
+    /// and enables it. `approved` are the permissions the user just
+    /// allowed; ones approved for an earlier version are kept.
+    pub fn commit_install(
+        &mut self,
+        pending: Pending,
+        approved: BTreeSet<Permission>,
+        store: &Store,
+    ) -> Result<()> {
+        let id = pending.manifest.id.clone();
+        let target = self.plugins_dir().join(&id);
+        let earlier = self.get(&id).map(Installed::granted).unwrap_or_default();
+        let granted: Vec<String> = pending
+            .manifest
+            .permissions
+            .iter()
+            .filter(|p| approved.contains(p) || earlier.contains(p))
+            .map(|p| p.as_str().to_string())
+            .collect();
+        if target.exists() {
+            std::fs::remove_dir_all(&target)
+                .with_context(|| format!("removing {}", target.display()))?;
+        }
+        std::fs::rename(&pending.staging, &target)
+            .with_context(|| format!("moving the plugin to {}", target.display()))?;
+        let wasm = std::fs::read(target.join("plugin.wasm"))?;
+        let record = PluginRecord {
+            id: id.clone(),
+            version: pending.manifest.version.clone(),
+            enabled: true,
+            granted,
+            wasm_hash: crate::cache::sha256_hex(&wasm),
+        };
+        store.save_plugin(&record)?;
+        self.installed.retain(|p| p.manifest.id != id);
+        self.installed.push(Installed {
+            manifest: pending.manifest,
+            dir: target,
+            record,
+        });
+        self.installed
+            .sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+        Ok(())
+    }
+
+    /// Deletes the plugin's folder and everything stored for it.
+    pub fn remove(&mut self, id: &str, store: &Store) -> Result<()> {
+        if let Some(plugin) = self.get(id) {
+            std::fs::remove_dir_all(&plugin.dir)
+                .with_context(|| format!("removing {}", plugin.dir.display()))?;
+        }
+        store.remove_plugin(id)?;
+        self.installed.retain(|p| p.manifest.id != id);
+        Ok(())
+    }
+
+    pub fn set_enabled(&mut self, id: &str, enabled: bool, store: &Store) -> Result<()> {
+        store.set_plugin_enabled(id, enabled)?;
+        if let Some(plugin) = self.installed.iter_mut().find(|p| p.manifest.id == id) {
+            plugin.record.enabled = enabled;
+        }
+        Ok(())
+    }
+}
+
+/// A plugin folder and its stored record. A folder copied in by hand has
+/// no record yet: it starts disabled with only the default permissions.
+fn read_installed(dir: &Path, records: &[PluginRecord]) -> Result<Installed> {
+    let manifest = Manifest::load(dir)?;
+    if dir.file_name().and_then(|n| n.to_str()) != Some(manifest.id.as_str()) {
+        anyhow::bail!(hexa_i18n::tf!(
+            "the folder name must be the plugin id {}",
+            "nama folder harus sama dengan id plugin {}",
+            manifest.id
+        ));
+    }
+    let record = match records.iter().find(|r| r.id == manifest.id) {
+        Some(record) => record.clone(),
+        None => PluginRecord {
+            id: manifest.id.clone(),
+            version: manifest.version.clone(),
+            enabled: false,
+            granted: manifest
+                .permissions
+                .iter()
+                .filter(|p| p.granted_by_default())
+                .map(|p| p.as_str().to_string())
+                .collect(),
+            wasm_hash: String::new(),
+        },
+    };
+    Ok(Installed {
+        manifest,
+        dir: dir.to_path_buf(),
+        record,
+    })
+}
+
+fn unique_name() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{}-{nanos}", std::process::id())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+    for entry in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+        // Links are skipped so a plugin can't point outside its folder.
+    }
+    Ok(())
+}
+
+/// Unpacks a zip, refusing entries that would land outside `to`.
+fn unzip(file: &Path, to: &Path) -> Result<()> {
+    let reader =
+        std::fs::File::open(file).with_context(|| format!("opening {}", file.display()))?;
+    let mut archive = zip::ZipArchive::new(reader).context(hexa_i18n::t(
+        "not a .hexa-plugin file",
+        "bukan file .hexa-plugin",
+    ))?;
+    std::fs::create_dir_all(to)?;
+    for ix in 0..archive.len() {
+        let mut entry = archive.by_index(ix)?;
+        let name = entry.name().to_string();
+        let relative = entry
+            .enclosed_name()
+            .filter(|p| p.is_relative())
+            .with_context(|| {
+                hexa_i18n::tf!(
+                    "unsafe path in the plugin file: {}",
+                    "path tidak aman di file plugin: {}",
+                    name
+                )
+            })?;
+        let path = to.join(relative);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&path)?;
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = std::fs::File::create(&path)?;
+        std::io::copy(&mut entry, &mut out)?;
+    }
+    Ok(())
+}

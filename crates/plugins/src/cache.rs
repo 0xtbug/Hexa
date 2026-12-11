@@ -17,16 +17,21 @@ fn cache_file(engine: &wasmtime::Engine, cache_dir: &Path, wasm_hash: &str) -> P
     cache_dir.join(format!("{wasm_hash}-{:016x}.cwasm", hasher.finish()))
 }
 
+/// SHA-256 of the bytes, as lowercase hex.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 pub(crate) fn load(
     engine: &wasmtime::Engine,
     wasm: &Path,
     cache_dir: &Path,
 ) -> Result<(Component, String)> {
     let bytes = std::fs::read(wasm).with_context(|| format!("reading {}", wasm.display()))?;
-    let hash: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash = sha256_hex(&bytes);
     let file = cache_file(engine, cache_dir, &hash);
     if file.exists() {
         // SAFETY: only Hexa writes this folder, and the file name carries

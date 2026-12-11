@@ -14,9 +14,12 @@ toml.workspace = true
 wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "std"] }
 wasmtime-wasi = { version = "51", default-features = false }
 sha2 = "0.10"
+hexa-store.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

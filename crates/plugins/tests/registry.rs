@@ -1,0 +1,245 @@
+//! Installing plugins from folders and `.hexa-plugin` files, and finding
+//! them again on the next start.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code: a panic is a test failure"
+)]
+
+use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use hexa_plugins::{Permission, Registry};
+use hexa_store::Store;
+
+fn hello_wasm() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello.wasm")
+}
+
+/// A plugin folder with the given version and permissions.
+fn source(root: &Path, version: &str, permissions: &[&str]) -> PathBuf {
+    let dir = root.join(format!("src-{version}-{}", permissions.join("-")));
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    let perms: String = permissions
+        .iter()
+        .map(|p| format!("{p} = true\n"))
+        .collect();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        format!(
+            "id = \"dev.test.hello\"\nname = \"Hello\"\nversion = \"{version}\"\napi = \"0.1\"\n\n[permissions]\n{perms}"
+        ),
+    )
+    .unwrap();
+    std::fs::copy(hello_wasm(), dir.join("plugin.wasm")).unwrap();
+    std::fs::write(dir.join("assets/readme.txt"), "hi").unwrap();
+    dir
+}
+
+fn all(p: &[Permission]) -> BTreeSet<Permission> {
+    p.iter().copied().collect()
+}
+
+#[test]
+fn install_from_folder_then_scan_finds_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let pending = registry
+        .prepare_install(&source(tmp.path(), "1.0.0", &["commands"]))
+        .unwrap();
+    assert_eq!(pending.manifest.id, "dev.test.hello");
+    assert_eq!(pending.needs_approval, all(&[Permission::Commands]));
+    registry
+        .commit_install(pending, all(&[Permission::Commands]), &store)
+        .unwrap();
+
+    let plugin_dir = tmp.path().join("data/plugins/dev.test.hello");
+    assert!(plugin_dir.join("plugin.wasm").exists());
+    assert!(plugin_dir.join("assets/readme.txt").exists());
+
+    let mut again = Registry::new(tmp.path().join("data"));
+    assert!(again.scan(&store).is_empty());
+    let installed = again.installed();
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].manifest.version, "1.0.0");
+    assert!(installed[0].record.enabled);
+    assert_eq!(installed[0].record.granted, vec!["commands".to_string()]);
+    assert_eq!(installed[0].record.wasm_hash.len(), 64);
+    assert!(
+        !tmp.path()
+            .join("data/plugins/.staging")
+            .read_dir()
+            .unwrap()
+            .any(|_| true)
+    );
+}
+
+#[test]
+fn reinstall_newer_version_replaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    for version in ["1.0.0", "1.1.0"] {
+        let pending = registry
+            .prepare_install(&source(tmp.path(), version, &["commands"]))
+            .unwrap();
+        registry
+            .commit_install(pending, all(&[Permission::Commands]), &store)
+            .unwrap();
+    }
+    assert_eq!(registry.installed().len(), 1);
+    assert_eq!(registry.installed()[0].manifest.version, "1.1.0");
+    assert_eq!(store.plugins().unwrap()[0].version, "1.1.0");
+}
+
+#[test]
+fn reinstall_with_more_permissions_needs_approval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let pending = registry
+        .prepare_install(&source(tmp.path(), "1.0.0", &["commands"]))
+        .unwrap();
+    registry
+        .commit_install(pending, all(&[Permission::Commands]), &store)
+        .unwrap();
+    let pending = registry
+        .prepare_install(&source(tmp.path(), "2.0.0", &["commands", "decorations"]))
+        .unwrap();
+    assert_eq!(pending.needs_approval, all(&[Permission::Decorations]));
+}
+
+#[test]
+fn remove_deletes_folder_and_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let pending = registry
+        .prepare_install(&source(tmp.path(), "1.0.0", &[]))
+        .unwrap();
+    registry
+        .commit_install(pending, BTreeSet::new(), &store)
+        .unwrap();
+    store
+        .set_plugin_kv("dev.test.hello", "k", Some("v"))
+        .unwrap();
+    registry.remove("dev.test.hello", &store).unwrap();
+    assert!(registry.installed().is_empty());
+    assert!(!tmp.path().join("data/plugins/dev.test.hello").exists());
+    assert!(store.plugins().unwrap().is_empty());
+    assert!(store.plugin_kv("dev.test.hello").unwrap().is_empty());
+}
+
+#[test]
+fn set_enabled_is_stored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let pending = registry
+        .prepare_install(&source(tmp.path(), "1.0.0", &[]))
+        .unwrap();
+    registry
+        .commit_install(pending, BTreeSet::new(), &store)
+        .unwrap();
+    registry
+        .set_enabled("dev.test.hello", false, &store)
+        .unwrap();
+    assert!(!registry.installed()[0].record.enabled);
+    assert!(!store.plugins().unwrap()[0].enabled);
+}
+
+#[test]
+fn scan_reports_broken_manifest_and_keeps_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let pending = registry
+        .prepare_install(&source(tmp.path(), "1.0.0", &[]))
+        .unwrap();
+    registry
+        .commit_install(pending, BTreeSet::new(), &store)
+        .unwrap();
+    let broken = tmp.path().join("data/plugins/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("plugin.toml"), "not toml [").unwrap();
+
+    let mut again = Registry::new(tmp.path().join("data"));
+    let problems = again.scan(&store);
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, broken);
+    assert_eq!(again.installed().len(), 1);
+}
+
+#[test]
+fn install_from_hexa_plugin_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let src = source(tmp.path(), "1.0.0", &["commands"]);
+    let file = tmp.path().join("hello.hexa-plugin");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    for name in ["plugin.toml", "plugin.wasm", "assets/readme.txt"] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(&std::fs::read(src.join(name)).unwrap())
+            .unwrap();
+    }
+    zip.finish().unwrap();
+
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let pending = registry.prepare_install(&file).unwrap();
+    registry
+        .commit_install(pending, all(&[Permission::Commands]), &store)
+        .unwrap();
+    assert!(
+        tmp.path()
+            .join("data/plugins/dev.test.hello/assets/readme.txt")
+            .exists()
+    );
+}
+
+#[test]
+fn install_rejects_zip_slip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("evil.hexa-plugin");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    for name in ["../../evil.txt", "/abs.txt"] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(b"x").unwrap();
+    }
+    zip.finish().unwrap();
+
+    let registry = Registry::new(tmp.path().join("data"));
+    assert!(registry.prepare_install(&file).is_err());
+    assert!(!tmp.path().join("evil.txt").exists());
+    assert!(!tmp.path().join("data/evil.txt").exists());
+    assert!(!Path::new("/abs.txt").exists());
+}
+
+#[test]
+fn install_refuses_wrong_api() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = source(tmp.path(), "1.0.0", &[]);
+    let manifest = std::fs::read_to_string(src.join("plugin.toml"))
+        .unwrap()
+        .replace("api = \"0.1\"", "api = \"0.2\"");
+    std::fs::write(src.join("plugin.toml"), manifest).unwrap();
+    let registry = Registry::new(tmp.path().join("data"));
+    let err = format!("{:#}", registry.prepare_install(&src).unwrap_err());
+    assert!(
+        err.contains("built for plugin API 0.2, this Hexa supports 0.1"),
+        "{err}"
+    );
+}
+
+#[test]
+fn install_needs_plugin_wasm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = source(tmp.path(), "1.0.0", &[]);
+    std::fs::remove_file(src.join("plugin.wasm")).unwrap();
+    let registry = Registry::new(tmp.path().join("data"));
+    assert!(registry.prepare_install(&src).is_err());
+}
