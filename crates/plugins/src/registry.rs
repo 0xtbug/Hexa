@@ -304,8 +304,18 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The most a `.hexa-plugin` file may unpack to, so a small file can't
+/// fill the disk.
+const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
+
 /// Unpacks a zip, refusing entries that would land outside `to`.
 fn unzip(file: &Path, to: &Path) -> Result<()> {
+    unzip_limited(file, to, MAX_UNPACKED)
+}
+
+/// Like [`unzip`], stopping once more than `limit` bytes were written. The
+/// bytes are counted as they are read, since sizes in the zip can lie.
+fn unzip_limited(file: &Path, to: &Path, limit: u64) -> Result<()> {
     let reader =
         std::fs::File::open(file).with_context(|| format!("opening {}", file.display()))?;
     let mut archive = zip::ZipArchive::new(reader).context(hexa_i18n::t(
@@ -313,6 +323,7 @@ fn unzip(file: &Path, to: &Path) -> Result<()> {
         "bukan file .hexa-plugin",
     ))?;
     std::fs::create_dir_all(to)?;
+    let mut left = limit;
     for ix in 0..archive.len() {
         let mut entry = archive.by_index(ix)?;
         let name = entry.name().to_string();
@@ -335,7 +346,54 @@ fn unzip(file: &Path, to: &Path) -> Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         let mut out = std::fs::File::create(&path)?;
-        std::io::copy(&mut entry, &mut out)?;
+        let written = std::io::copy(&mut std::io::Read::take(&mut entry, left + 1), &mut out)?;
+        if written > left {
+            anyhow::bail!(hexa_i18n::tf!(
+                "the plugin file is too large: it unpacks to more than {} MB",
+                "file plugin terlalu besar: isinya lebih dari {} MB",
+                limit / (1024 * 1024)
+            ));
+        }
+        left -= written;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    fn zip_of(dir: &Path, entries: &[(&str, usize)]) -> PathBuf {
+        let file = dir.join("p.hexa-plugin");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, size) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(&vec![0u8; *size]).unwrap();
+        }
+        zip.finish().unwrap();
+        file
+    }
+
+    #[test]
+    fn unzip_refuses_more_than_the_size_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = zip_of(tmp.path(), &[("a", 600), ("b", 600)]);
+        let err = unzip_limited(&file, &tmp.path().join("out"), 1000).unwrap_err();
+        assert!(format!("{err:#}").contains("too large"), "{err:#}");
+    }
+
+    #[test]
+    fn unzip_accepts_files_within_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = zip_of(tmp.path(), &[("a", 400), ("dir/b", 600)]);
+        unzip_limited(&file, &tmp.path().join("out"), 1000).unwrap();
+        assert_eq!(
+            std::fs::read(tmp.path().join("out/dir/b")).unwrap().len(),
+            600
+        );
+    }
 }
