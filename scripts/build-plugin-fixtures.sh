@@ -11,3 +11,7 @@ for dir in "$fixtures"/*/; do
         --manifest-path "$dir/Cargo.toml" --target-dir "$target"
     cp "$target/wasm32-wasip2/release/fixture_$(echo "$name" | tr - _).wasm" "$fixtures/$name.wasm"
 done
+# The snow-cat example doubles as the decorations fixture.
+cargo build --quiet --release --target wasm32-wasip2 \
+    --manifest-path plugins/examples/snow-cat/Cargo.toml --target-dir "$target"
+cp "$target/wasm32-wasip2/release/snow_cat.wasm" "$fixtures/snow-cat.wasm"

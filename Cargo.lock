@@ -4144,6 +4144,7 @@ name = "hexa-plugins"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "gpui-kit",
  "hexa-i18n",
  "hexa-store",
  "serde",

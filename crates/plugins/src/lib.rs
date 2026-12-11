@@ -3,6 +3,7 @@
 //! approved. See `docs/plugins.md`.
 
 mod cache;
+mod decor;
 mod log;
 mod manifest;
 mod permission;
@@ -10,6 +11,7 @@ mod registry;
 mod runtime;
 mod worker;
 
+pub use decor::{DecorState, MAX_PARTICLES, MAX_SPRITES, SpriteView};
 pub use manifest::{API_VERSION, Manifest};
 pub use permission::{Permission, new_permissions};
 pub use registry::{Installed, Pending, Registry};
