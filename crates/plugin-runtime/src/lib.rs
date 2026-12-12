@@ -5,6 +5,7 @@
 mod log;
 mod manifest;
 mod permission;
+mod prompt;
 mod sessions;
 #[cfg(feature = "engine")]
 mod timers;
@@ -25,11 +26,14 @@ pub use local::{Disk, LocalSource, LocalStats, SystemSource};
 pub use log::append_line;
 pub use manifest::{ApiVersion, Manifest, SUPPORTED_APIS};
 pub use permission::{Permission, Risk, new_permissions};
+pub use prompt::password_prompt;
 #[cfg(feature = "engine")]
 pub use runtime::{
-    COMMAND_BUDGET, CallError, CommandSpec, DecorChange, Effect, Engine, Event, HostCtx,
-    INIT_BUDGET, Instance, KV_LIMIT, Level, MEMORY_LIMIT, Particles, Sprite, TICK_BUDGET,
-    WorldState, exec_done_event, load_component, session_activated_event, session_opened_event,
+    COMMAND_BUDGET, CallError, CommandSpec, DecorChange, Effect, Engine, Event, HostCtx, HostEntry,
+    INIT_BUDGET, Instance, KV_LIMIT, Level, MAX_SYNC_ENTRIES, MEMORY_LIMIT, Particles, Sprite,
+    SyncSummary, TICK_BUDGET, WorldState, exec_done_event, load_component, password_sent_event,
+    session_activated_event, session_opened_event, synced_event, terminal_output_event,
+    watch_done_event,
 };
 pub use sessions::{RemoteOutput, SessionInfo, SessionKind};
 #[cfg(feature = "engine")]

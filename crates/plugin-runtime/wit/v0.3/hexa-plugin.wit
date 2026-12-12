@@ -1,4 +1,4 @@
-package hexa:plugin@0.2.0;
+package hexa:plugin@0.3.0;
 
 /// Shapes shared by the host and plugins.
 interface types {
@@ -164,6 +164,52 @@ interface remote {
   exec: func(session: u64, command: string, timeout-ms: u32) -> result<u32, string>;
 }
 
+/// Permission `terminal.read`: what a session's terminal shows, on hosts
+/// the user approves. SSH and Telnet sessions only.
+interface terminal {
+  /// Starts sending the session's output as `event.terminal-output`,
+  /// batched at most every 100 ms with escape sequences removed. The first
+  /// watch on a host waits for the user's approval; the answer arrives as
+  /// `event.watch-done`. Fails right away when the session doesn't exist or
+  /// isn't SSH or Telnet.
+  watch: func(session: u64) -> result<u32, string>;
+  /// Stops the events for that session.
+  unwatch: func(session: u64);
+  /// Permission `terminal.password`: asks Hexa to type the password of the
+  /// session's login, then Enter, if the line under the cursor is a
+  /// password prompt. The plugin never sees the password. The answer
+  /// arrives as `event.password-sent`.
+  send-password: func(session: u64) -> result<u32, string>;
+}
+
+/// Permission `hosts.write`: groups of hosts the plugin keeps up to date.
+interface hosts {
+  record entry {
+    /// Stable within the group, such as "pve1/qemu/101"; matches entries
+    /// between syncs.
+    key: string,
+    label: string,
+    address: string,
+    port: u16,
+    username: option<string>,
+    tags: list<string>,
+  }
+
+  record summary {
+    added: u32,
+    updated: u32,
+    removed: u32,
+  }
+
+  /// Makes the plugin's group `group` hold exactly `entries`: hosts it made
+  /// before and no longer lists are removed, and hosts the user made are
+  /// never touched. With `via`, new hosts use that session's saved host as
+  /// their jump host. The answer arrives as `event.synced`. Fails right away
+  /// for an entry without a key, or over 2000 entries; fields longer than
+  /// the host form allows are cut.
+  sync: func(group: string, via: option<u64>, entries: list<entry>) -> result<u32, string>;
+}
+
 /// Permission `ui` (granted by default): status bar items, a panel, and
 /// dialogs, drawn by Hexa in its own style.
 interface ui {
@@ -229,10 +275,11 @@ interface ui {
   prompt: func(title: string, label: string, default: string) -> u32;
 }
 
-/// What Hexa tells a 0.2 plugin through `on-event`.
+/// What Hexa tells a plugin through `on-event`.
 interface events {
   use sessions.{session};
   use remote.{output};
+  use hosts.{summary};
 
   variant event {
     timer(u32),
@@ -249,6 +296,14 @@ interface events {
     confirmed(tuple<u32, bool>),
     /// None when the prompt was cancelled.
     prompted(tuple<u32, option<string>>),
+    /// The answer to `terminal.watch`: request id and result.
+    watch-done(tuple<u32, result<_, string>>),
+    /// Session id and text from a watched terminal.
+    terminal-output(tuple<u64, string>),
+    /// The answer to `terminal.send-password`.
+    password-sent(tuple<u32, result<_, string>>),
+    /// The answer to `hosts.sync`.
+    synced(tuple<u32, result<summary, string>>),
   }
 }
 
@@ -263,6 +318,8 @@ world plugin {
   import sessions;
   import local;
   import remote;
+  import terminal;
+  import hosts;
   import ui;
 
   /// Called once after loading.

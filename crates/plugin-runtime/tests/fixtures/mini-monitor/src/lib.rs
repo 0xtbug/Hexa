@@ -1,4 +1,4 @@
-//! A 0.2 test plugin for the harness: every 2 s it reads the active SSH
+//! A test plugin for the harness: every 2 s it reads the active SSH
 //! server's `/proc/stat` (or this PC's stats on a local session) and shows a
 //! status item and a one-row panel.
 

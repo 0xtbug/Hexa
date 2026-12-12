@@ -44,7 +44,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("plugin.toml"),
-            "id = \"Bad Id\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"0.2\"\n\n[permissions]\nnetwork = true\n",
+            "id = \"Bad Id\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"0.3\"\n\n[permissions]\nnetwork = true\n",
         )
         .unwrap();
         std::fs::write(
@@ -64,7 +64,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("plugin.toml"),
-            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.2\"\n",
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.3\"\n",
         )
         .unwrap();
         std::fs::write(tmp.path().join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();

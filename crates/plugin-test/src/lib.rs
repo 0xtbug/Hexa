@@ -121,7 +121,7 @@ pub struct Harness {
 impl Harness {
     /// Loads the plugin and runs its `init`. The API version and
     /// permissions come from the `plugin.toml` in the nearest folder above
-    /// `wasm`; without one it is a 0.2 plugin asking for every permission.
+    /// `wasm`; without one it is a 0.3 plugin asking for every permission.
     /// Like an installed plugin, it starts with every permission it asks
     /// for; [`Harness::grant`] narrows them.
     pub fn load(wasm: impl AsRef<Path>) -> Result<Harness> {
@@ -460,6 +460,11 @@ impl Harness {
                 self.execs.push((label, command));
                 self.answers.push((request, result));
             }
+            // Answered once the harness fakes terminals and host syncs.
+            Effect::Watch { .. }
+            | Effect::Unwatch { .. }
+            | Effect::SendPassword { .. }
+            | Effect::SyncHosts { .. } => {}
         }
     }
 }

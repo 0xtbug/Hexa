@@ -23,7 +23,8 @@ use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
 use hexa_plugin_runtime::{
     Effect, Event, HostCtx, Level, LocalSource, RemoteOutput, SessionInfo, SystemSource,
-    TraceEntry, WorldState, exec_done_event, session_activated_event, session_opened_event,
+    TraceEntry, WorldState, exec_done_event, password_sent_event, session_activated_event,
+    session_opened_event, synced_event, watch_done_event,
 };
 use hexa_session::WeakConnection;
 
@@ -108,6 +109,9 @@ pub enum PluginHostEvent {
         key: GrantKey,
     },
 }
+
+/// The answer to terminal and host requests until the app handles them.
+const NOT_YET: &str = "not available in this version of Hexa";
 
 /// A finished command: plugin id, request id, result.
 type ExecResult = (String, u32, Result<RemoteOutput, String>);
@@ -329,6 +333,17 @@ impl PluginHost {
                         command,
                         timeout_ms,
                     } => self.request_exec(&id, &name, request, session, &command, timeout_ms, cx),
+                    // Not wired to the app yet: every request fails.
+                    Effect::Watch { request, .. } => {
+                        self.send_event(&id, watch_done_event(request, Err(NOT_YET.into())))
+                    }
+                    Effect::Unwatch { .. } => {}
+                    Effect::SendPassword { request, .. } => {
+                        self.send_event(&id, password_sent_event(request, Err(NOT_YET.into())))
+                    }
+                    Effect::SyncHosts { request, .. } => {
+                        self.send_event(&id, synced_event(request, Err(NOT_YET.into())));
+                    }
                 }
             }
             if self.seen.get(&id) != Some(&status) {

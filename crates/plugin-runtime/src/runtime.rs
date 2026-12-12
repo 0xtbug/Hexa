@@ -19,7 +19,7 @@ use crate::log::append_line;
 /// The plugin world, generated from the WIT of the API version Hexa runs.
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit/v0.2",
+        path: "wit/v0.3",
         world: "plugin",
         additional_derives: [PartialEq],
     });
@@ -89,6 +89,30 @@ pub struct HostCtx {
     pub local: Option<Arc<dyn LocalSource>>,
 }
 
+/// Most entries one `hosts.sync` may carry.
+pub const MAX_SYNC_ENTRIES: usize = 2000;
+
+/// A host a plugin lists in `hosts.sync`, after its fields were cut to the
+/// host form's limits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostEntry {
+    /// Stable within the group; matches entries between syncs.
+    pub key: String,
+    pub label: String,
+    pub address: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// What a `hosts.sync` changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncSummary {
+    pub added: u32,
+    pub updated: u32,
+    pub removed: u32,
+}
+
 /// A palette command a plugin registered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandSpec {
@@ -155,6 +179,30 @@ pub enum Effect {
         command: String,
         timeout_ms: u32,
     },
+    /// Start sending a session's output; answered with `watch-done` (see
+    /// [`watch_done_event`]) once the user approved the host.
+    Watch {
+        request: u32,
+        session: u64,
+    },
+    Unwatch {
+        session: u64,
+    },
+    /// Type the session's login password if a prompt is showing; answered
+    /// with `password-sent`. Names the session only: the plugin never holds
+    /// the password.
+    SendPassword {
+        request: u32,
+        session: u64,
+    },
+    /// Make the plugin's group `group` hold exactly `entries`; answered
+    /// with `synced`.
+    SyncHosts {
+        request: u32,
+        group: String,
+        via: Option<u64>,
+        entries: Vec<HostEntry>,
+    },
 }
 
 /// `session-activated`: the active session changed (`None`: none is).
@@ -183,6 +231,10 @@ fn event_name(event: &Event) -> &'static str {
         Event::StatusClicked(_) => "status-clicked",
         Event::Confirmed(_) => "confirmed",
         Event::Prompted(_) => "prompted",
+        Event::WatchDone(_) => "watch-done",
+        Event::TerminalOutput(_) => "terminal-output",
+        Event::PasswordSent(_) => "password-sent",
+        Event::Synced(_) => "synced",
     }
 }
 
@@ -216,6 +268,34 @@ pub fn exec_done_event(request: u32, result: Result<RemoteOutput, String>) -> Ev
             exit_code: o.exit_code,
             stdout: o.stdout,
             stderr: o.stderr,
+        }),
+    ))
+}
+
+/// The answer to `terminal.watch`.
+pub fn watch_done_event(request: u32, result: Result<(), String>) -> Event {
+    Event::WatchDone((request, result))
+}
+
+/// A batch of a watched session's output.
+pub fn terminal_output_event(session: u64, text: String) -> Event {
+    Event::TerminalOutput((session, text))
+}
+
+/// The answer to `terminal.send-password`.
+pub fn password_sent_event(request: u32, result: Result<(), String>) -> Event {
+    Event::PasswordSent((request, result))
+}
+
+/// The answer to `hosts.sync`.
+pub fn synced_event(request: u32, result: Result<SyncSummary, String>) -> Event {
+    use bindings::hexa::plugin::hosts::Summary;
+    Event::Synced((
+        request,
+        result.map(|s| Summary {
+            added: s.added,
+            updated: s.updated,
+            removed: s.removed,
         }),
     ))
 }
@@ -289,7 +369,8 @@ pub(crate) struct State {
     /// The open sessions as the host last told us.
     pub(crate) sessions: Vec<SessionInfo>,
     pub(crate) active_session: Option<u64>,
-    /// The last id handed out for an exec request.
+    /// The last id handed out for a request answered by an event: exec,
+    /// watch, send-password and sync share it.
     pub(crate) next_exec: u32,
     /// Recent calls both ways, for the inspector.
     trace: Arc<Mutex<Trace>>,

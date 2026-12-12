@@ -3,9 +3,10 @@
 //! [`Effect`] for the UI.
 
 use super::bindings::hexa::plugin::{
-    commands, decorations, events, host, local, remote, sessions, storage, timers, types, ui,
+    commands, decorations, events, host, hosts, local, remote, sessions, storage, terminal, timers,
+    types, ui,
 };
-use super::{CommandSpec, DecorChange, Effect, KV_LIMIT, State};
+use super::{CommandSpec, DecorChange, Effect, HostEntry, KV_LIMIT, MAX_SYNC_ENTRIES, State};
 use crate::{
     Panel, Permission, STATUS_SLOTS, SessionInfo, SessionKind, StatusItem, Widget, append_line,
     clip_panel, clip_status, short,
@@ -231,13 +232,139 @@ impl remote::Host for State {
                 &this.ctx.log_path,
                 &format!("exec {}: {command}", target.label),
             );
-            this.next_exec += 1;
-            let request = this.next_exec;
+            let request = this.next_request();
             this.effects.push(Effect::Exec {
                 request,
                 session,
                 command,
                 timeout_ms,
+            });
+            Ok(request)
+        })
+    }
+}
+
+impl State {
+    /// The next id for a request answered by an event.
+    fn next_request(&mut self) -> u32 {
+        self.next_exec += 1;
+        self.next_exec
+    }
+
+    /// The open session `id`, if it is one whose terminal Hexa can tap.
+    fn terminal_session(&self, id: u64) -> Result<&SessionInfo, String> {
+        let session = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| format!("no open session {id}"))?;
+        if matches!(session.kind, SessionKind::Ssh | SessionKind::Telnet) {
+            Ok(session)
+        } else {
+            Err("terminal output is only available for SSH and Telnet sessions".into())
+        }
+    }
+}
+
+impl terminal::Host for State {
+    fn watch(&mut self, session: u64) -> Result<u32, String> {
+        self.traced("terminal.watch", format!("session {session}"), |this| {
+            this.allowed(Permission::TerminalRead)?;
+            this.terminal_session(session)?;
+            let request = this.next_request();
+            this.effects.push(Effect::Watch { request, session });
+            Ok(request)
+        })
+    }
+
+    fn unwatch(&mut self, session: u64) {
+        self.note("terminal.unwatch", format!("session {session}"));
+        if self.allowed(Permission::TerminalRead).is_ok() {
+            self.effects.push(Effect::Unwatch { session });
+        }
+    }
+
+    fn send_password(&mut self, session: u64) -> Result<u32, String> {
+        self.traced(
+            "terminal.send-password",
+            format!("session {session}"),
+            |this| {
+                this.allowed(Permission::TerminalPassword)?;
+                this.terminal_session(session)?;
+                let request = this.next_request();
+                this.effects.push(Effect::SendPassword { request, session });
+                Ok(request)
+            },
+        )
+    }
+}
+
+/// Field limits of the host form, which imported hosts must fit too.
+const LABEL_MAX: usize = 200;
+const ADDRESS_MAX: usize = 255;
+const USERNAME_MAX: usize = 64;
+const TAG_MAX: usize = 40;
+const TAGS_MAX: usize = 20;
+
+/// `text` cut to `max` characters; sets `cut` when it was longer.
+fn clip(text: String, max: usize, cut: &mut bool) -> String {
+    if text.chars().count() > max {
+        *cut = true;
+        text.chars().take(max).collect()
+    } else {
+        text
+    }
+}
+
+impl hosts::Host for State {
+    fn sync(
+        &mut self,
+        group: String,
+        via: Option<u64>,
+        entries: Vec<hosts::Entry>,
+    ) -> Result<u32, String> {
+        let detail = format!("{} ({} entries)", short(&group), entries.len());
+        self.traced("hosts.sync", detail, |this| {
+            this.allowed(Permission::HostsWrite)?;
+            if group.trim().is_empty() {
+                return Err("the group needs a name".into());
+            }
+            if entries.len() > MAX_SYNC_ENTRIES {
+                return Err(format!("at most {MAX_SYNC_ENTRIES} entries per sync"));
+            }
+            if entries.iter().any(|e| e.key.trim().is_empty()) {
+                return Err("every entry needs a key".into());
+            }
+            let mut cut = false;
+            let entries = entries
+                .into_iter()
+                .map(|e| HostEntry {
+                    key: e.key,
+                    label: clip(e.label, LABEL_MAX, &mut cut),
+                    address: clip(e.address, ADDRESS_MAX, &mut cut),
+                    port: e.port,
+                    username: e.username.map(|u| clip(u, USERNAME_MAX, &mut cut)),
+                    tags: {
+                        if e.tags.len() > TAGS_MAX {
+                            cut = true;
+                        }
+                        e.tags
+                            .into_iter()
+                            .take(TAGS_MAX)
+                            .map(|t| clip(t, TAG_MAX, &mut cut))
+                            .collect()
+                    },
+                })
+                .collect();
+            if cut {
+                this.warn("host fields cut to the host form's limits");
+            }
+            let request = this.next_request();
+            this.effects.push(Effect::SyncHosts {
+                request,
+                group: clip(group, LABEL_MAX, &mut cut),
+                via,
+                entries,
             });
             Ok(request)
         })

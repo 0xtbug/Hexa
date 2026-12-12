@@ -64,7 +64,7 @@ mod tests {
     fn built(dir: &Path) {
         std::fs::write(
             dir.join("plugin.toml"),
-            "id = \"dev.me.x\"\nname = \"X\"\nversion = \"1.2.0\"\napi = \"0.2\"\n",
+            "id = \"dev.me.x\"\nname = \"X\"\nversion = \"1.2.0\"\napi = \"0.3\"\n",
         )
         .unwrap();
         std::fs::create_dir_all(dir.join("target/hexa")).unwrap();

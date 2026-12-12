@@ -1,4 +1,4 @@
-//! The Rust SDK for Hexa plugins (plugin API 0.2). Implement [`Plugin`] for
+//! The Rust SDK for Hexa plugins (plugin API 0.3). Implement [`Plugin`] for
 //! a type and pass it to [`export_plugin!`]; the host APIs are in [`host`],
 //! [`commands`], [`storage`], [`decorations`], [`timers`], [`sessions`],
 //! [`local`], [`remote`] and [`ui`]. Build with `cargo hexa build`, or
@@ -7,7 +7,7 @@
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../plugin-runtime/wit/v0.2",
+        path: "../plugin-runtime/wit/v0.3",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "__hexa_export_bindings",
@@ -21,7 +21,7 @@ pub mod ui;
 pub use bindings::WorldState;
 pub use bindings::hexa::plugin::events::Event;
 pub use bindings::hexa::plugin::{
-    commands, decorations, host, local, remote, sessions, storage, timers, types,
+    commands, decorations, host, hosts, local, remote, sessions, storage, terminal, timers, types,
 };
 pub use types::Level;
 
@@ -100,6 +100,27 @@ pub trait Plugin {
     fn on_prompted(id: u32, value: Option<String>) {
         let _ = (id, value);
     }
+
+    /// The answer to [`terminal::watch`]: an error when the user said no.
+    fn on_watch_done(request: u32, result: Result<(), String>) {
+        let _ = (request, result);
+    }
+
+    /// Text a watched terminal showed, at most every 100 ms, without
+    /// escape sequences.
+    fn on_terminal_output(session: u64, text: String) {
+        let _ = (session, text);
+    }
+
+    /// The answer to [`terminal::send_password`].
+    fn on_password_sent(request: u32, result: Result<(), String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`hosts::sync`].
+    fn on_synced(request: u32, result: Result<hosts::Summary, String>) {
+        let _ = (request, result);
+    }
 }
 
 /// Calls the [`Plugin`] method for `event`. Used by [`export_plugin!`].
@@ -118,6 +139,10 @@ pub fn dispatch<P: Plugin>(event: Event) {
         Event::StatusClicked(slot) => P::on_status_clicked(slot),
         Event::Confirmed((id, yes)) => P::on_confirmed(id, yes),
         Event::Prompted((id, value)) => P::on_prompted(id, value),
+        Event::WatchDone((request, result)) => P::on_watch_done(request, result),
+        Event::TerminalOutput((session, text)) => P::on_terminal_output(session, text),
+        Event::PasswordSent((request, result)) => P::on_password_sent(request, result),
+        Event::Synced((request, result)) => P::on_synced(request, result),
     }
 }
 

@@ -1,10 +1,22 @@
-//! A 0.2 test plugin. Every event is echoed as an info notification
+//! A test plugin. Every event is echoed as an info notification
 //! (`{event:?}`); some clicks call a host API and notify its result, so
 //! tests can drive each API through `on-event`.
 
 use hexa_plugin_sdk::{
-    Event, Level, Plugin, export_plugin, host, local, remote, sessions, timers, ui,
+    Event, Level, Plugin, export_plugin, host, hosts, local, remote, sessions, terminal, timers,
+    ui,
 };
+
+fn entry(key: &str, label: &str, address: &str) -> hosts::Entry {
+    hosts::Entry {
+        key: key.into(),
+        label: label.into(),
+        address: address.into(),
+        port: 22,
+        username: None,
+        tags: vec!["lab".into()],
+    }
+}
 
 struct Fixture;
 
@@ -44,9 +56,33 @@ impl Plugin for Fixture {
                 say(format!("panel {:?}", ui::set_panel("Test", &widgets)));
             }
             "confirm" => say(format!("confirm {}", ui::confirm("Sure?", "Really?"))),
+            "sync" => {
+                let entries = vec![
+                    entry("a", "alpha", "10.0.0.1"),
+                    entry("b", &"x".repeat(300), "10.0.0.2"),
+                ];
+                say(format!("sync {:?}", hosts::sync("Lab", Some(5), &entries)));
+            }
+            "sync-blank-key" => {
+                let entries = vec![entry(" ", "blank", "10.0.0.3")];
+                say(format!("sync {:?}", hosts::sync("Lab", None, &entries)));
+            }
             other => {
+                let number = |prefix: &str| other.strip_prefix(prefix).and_then(|n| n.parse().ok());
+                if let Some(session) = number("watch:") {
+                    say(format!("watch {:?}", terminal::watch(session)));
+                } else if let Some(session) = number("unwatch:") {
+                    terminal::unwatch(session);
+                } else if let Some(session) = number("password:") {
+                    say(format!("password {:?}", terminal::send_password(session)));
+                } else if let Some(n) = number("sync-many:") {
+                    let entries: Vec<_> = (0..n)
+                        .map(|i| entry(&i.to_string(), "h", "10.0.0.9"))
+                        .collect();
+                    say(format!("sync {:?}", hosts::sync("Lab", None, &entries)));
+                }
                 // "exec:<session>:<command>"
-                if let Some(rest) = other.strip_prefix("exec:")
+                else if let Some(rest) = other.strip_prefix("exec:")
                     && let Some((session, command)) = rest.split_once(':')
                 {
                     let session = session.parse().unwrap_or(0);

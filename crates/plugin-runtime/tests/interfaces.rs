@@ -1,5 +1,5 @@
 //! The interfaces beyond the sandbox itself: events, UI, sessions, local
-//! stats and remote exec, against the `events` fixture.
+//! stats, remote exec, terminal and hosts, against the `events` fixture.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use hexa_plugin_runtime::{
     ApiVersion, Effect, Engine, Event, HostCtx, Instance, Level, LocalSource, LocalStats, Manifest,
     Permission, RemoteOutput, Risk, SessionInfo, SessionKind, TraceKind, exec_done_event,
-    load_component,
+    load_component, terminal_output_event,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -68,12 +68,12 @@ fn event_reaches_plugin() {
 }
 
 #[test]
-fn manifest_accepts_only_api_0_2() {
+fn manifest_accepts_only_api_0_3() {
     assert_eq!(
-        Manifest::parse(&manifest("0.2")).unwrap().api,
-        ApiVersion::V0_2
+        Manifest::parse(&manifest("0.3")).unwrap().api,
+        ApiVersion::V0_3
     );
-    for old_or_new in ["0.1", "0.3"] {
+    for old_or_new in ["0.2", "0.4"] {
         let err = Manifest::parse(&manifest(old_or_new)).unwrap_err();
         assert!(format!("{err:#}").contains(old_or_new), "{err:#}");
     }
@@ -294,4 +294,217 @@ fn trace_records_calls_both_ways() {
     );
     let stats = trace.iter().find(|e| e.name == "local.stats").unwrap();
     assert!(stats.result.as_ref().unwrap_err().contains("local.stats"));
+}
+
+/// The events fixture with these permissions, sessions 5 (of `kind`) open.
+fn with_session(kind: SessionKind, granted: &[Permission]) -> (Instance, tempfile::TempDir) {
+    let mut all = vec![Permission::Sessions];
+    all.extend_from_slice(granted);
+    let (mut plugin, dir) = instance("events", &all);
+    plugin.call_init().unwrap();
+    plugin.set_sessions(Some(5), vec![web1(kind)]);
+    plugin.take_effects();
+    (plugin, dir)
+}
+
+fn click(plugin: &mut Instance, id: &str) -> (Vec<String>, Vec<Effect>) {
+    plugin.call_event(Event::Click(id.into())).unwrap();
+    let effects = plugin.take_effects();
+    let notes = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Notify(_, text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    (notes, effects)
+}
+
+#[test]
+fn terminal_and_hosts_permissions() {
+    for p in [Permission::TerminalRead, Permission::TerminalPassword] {
+        assert_eq!(p.risk(), Risk::High);
+        assert!(!p.granted_by_default());
+    }
+    assert_eq!(Permission::HostsWrite.risk(), Risk::Normal);
+    assert!(!Permission::HostsWrite.granted_by_default());
+    assert_eq!(
+        Permission::parse("terminal.read"),
+        Some(Permission::TerminalRead)
+    );
+    assert_eq!(
+        Permission::parse("terminal.password"),
+        Some(Permission::TerminalPassword)
+    );
+    assert_eq!(
+        Permission::parse("hosts.write"),
+        Some(Permission::HostsWrite)
+    );
+}
+
+#[test]
+fn watch_needs_permission() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[]);
+    let (notes, effects) = click(&mut plugin, "watch:5");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("watch Err") && n.contains("terminal.read")),
+        "{notes:?}"
+    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Watch { .. })));
+}
+
+#[test]
+fn watch_rejects_local_and_serial() {
+    for kind in [SessionKind::Local, SessionKind::Serial] {
+        let (mut plugin, _dir) = with_session(kind, &[Permission::TerminalRead]);
+        let (notes, effects) = click(&mut plugin, "watch:5");
+        assert!(
+            notes.iter().any(|n| n.starts_with("watch Err")
+                && n.contains("only available for SSH and Telnet sessions")),
+            "{notes:?}"
+        );
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Watch { .. })));
+    }
+}
+
+#[test]
+fn watch_emits_effect() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::TerminalRead]);
+    let (notes, effects) = click(&mut plugin, "watch:5");
+    assert!(notes.iter().any(|n| n == "watch Ok(1)"), "{notes:?}");
+    assert!(
+        effects.contains(&Effect::Watch {
+            request: 1,
+            session: 5
+        }),
+        "{effects:?}"
+    );
+    let (_, effects) = click(&mut plugin, "unwatch:5");
+    assert!(
+        effects.contains(&Effect::Unwatch { session: 5 }),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn send_password_needs_permission() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::TerminalRead]);
+    let (notes, effects) = click(&mut plugin, "password:5");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("password Err") && n.contains("terminal.password")),
+        "{notes:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::SendPassword { .. }))
+    );
+}
+
+#[test]
+fn send_password_is_an_effect_without_a_secret() {
+    let (mut plugin, _dir) = with_session(
+        SessionKind::Ssh,
+        &[Permission::TerminalRead, Permission::TerminalPassword],
+    );
+    let (notes, effects) = click(&mut plugin, "password:5");
+    assert!(notes.iter().any(|n| n == "password Ok(1)"), "{notes:?}");
+    assert!(
+        effects.contains(&Effect::SendPassword {
+            request: 1,
+            session: 5
+        }),
+        "{effects:?}"
+    );
+    // The trace names the session only.
+    let trace = plugin.trace().lock().unwrap().entries();
+    assert!(
+        trace
+            .iter()
+            .any(|e| e.name == "terminal.send-password" && e.detail == "session 5"),
+        "{trace:?}"
+    );
+}
+
+#[test]
+fn sync_validates_entries() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::HostsWrite]);
+    let (notes, effects) = click(&mut plugin, "sync-many:2001");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("sync Err") && n.contains("2000")),
+        "{notes:?}"
+    );
+    let (notes, _) = click(&mut plugin, "sync-blank-key");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("sync Err") && n.contains("key")),
+        "{notes:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::SyncHosts { .. }))
+    );
+}
+
+#[test]
+fn sync_needs_permission() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[]);
+    let (notes, _) = click(&mut plugin, "sync");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("sync Err") && n.contains("hosts.write")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn sync_emits_effect_and_cuts_long_fields() {
+    let (mut plugin, dir) = with_session(SessionKind::Ssh, &[Permission::HostsWrite]);
+    let (notes, effects) = click(&mut plugin, "sync");
+    assert!(notes.iter().any(|n| n == "sync Ok(1)"), "{notes:?}");
+    let synced = effects.iter().find_map(|e| match e {
+        Effect::SyncHosts {
+            request: 1,
+            group,
+            via: Some(5),
+            entries,
+        } => Some((group.clone(), entries.clone())),
+        _ => None,
+    });
+    let (group, entries) = synced.expect("a SyncHosts effect");
+    assert_eq!(group, "Lab");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].key, "a");
+    assert_eq!(entries[0].address, "10.0.0.1");
+    assert_eq!(entries[0].port, 22);
+    // The fixture's second label is 300 characters; the host form takes 200.
+    assert_eq!(entries[1].label.chars().count(), 200);
+    let log = std::fs::read_to_string(dir.path().join("plugin-test.log")).unwrap();
+    assert!(log.contains("warning"), "{log}");
+}
+
+#[test]
+fn new_events_reach_plugin() {
+    let (mut plugin, _dir) = instance("events", &[]);
+    plugin.call_init().unwrap();
+    plugin.take_effects();
+    plugin
+        .call_event(terminal_output_event(7, "hi".into()))
+        .unwrap();
+    let notes = notes(&mut plugin);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("TerminalOutput") && n.contains("hi")),
+        "{notes:?}"
+    );
 }

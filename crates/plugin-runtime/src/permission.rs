@@ -12,18 +12,22 @@ pub enum Permission {
     Sessions,
     LocalStats,
     RemoteExec,
+    TerminalRead,
+    TerminalPassword,
+    HostsWrite,
 }
 
 /// How much a permission lets a plugin do, for the install dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Risk {
     Normal,
-    /// Shown in red: the plugin can act on the user's servers.
+    /// Shown in red: the plugin can act on the user's servers or see what
+    /// their terminals show.
     High,
 }
 
 impl Permission {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Commands,
         Self::Storage,
         Self::Decorations,
@@ -31,6 +35,9 @@ impl Permission {
         Self::Sessions,
         Self::LocalStats,
         Self::RemoteExec,
+        Self::TerminalRead,
+        Self::TerminalPassword,
+        Self::HostsWrite,
     ];
 
     /// The name used in `plugin.toml` and in the store.
@@ -43,6 +50,9 @@ impl Permission {
             Self::Sessions => "sessions",
             Self::LocalStats => "local.stats",
             Self::RemoteExec => "remote.exec",
+            Self::TerminalRead => "terminal.read",
+            Self::TerminalPassword => "terminal.password",
+            Self::HostsWrite => "hosts.write",
         }
     }
 
@@ -81,12 +91,24 @@ impl Permission {
                 "Run any command on servers you approve",
                 "Menjalankan perintah apa pun di server yang kamu izinkan",
             ),
+            Self::TerminalRead => hexa_i18n::t(
+                "Read what your terminals show, on servers you approve",
+                "Membaca isi terminal kamu, di server yang kamu izinkan",
+            ),
+            Self::TerminalPassword => hexa_i18n::t(
+                "Type your saved login password into a password prompt",
+                "Mengetikkan password login tersimpan ke prompt password",
+            ),
+            Self::HostsWrite => hexa_i18n::t(
+                "Add and update its own groups of hosts",
+                "Menambah dan memperbarui grup host miliknya sendiri",
+            ),
         }
     }
 
     pub fn risk(self) -> Risk {
         match self {
-            Self::RemoteExec => Risk::High,
+            Self::RemoteExec | Self::TerminalRead | Self::TerminalPassword => Risk::High,
             _ => Risk::Normal,
         }
     }
