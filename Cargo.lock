@@ -1054,9 +1054,12 @@ name = "cargo-hexa"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "hexa-plugin-runtime",
+ "rand 0.10.4",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "zeroize",
  "zip",
 ]
 
@@ -4177,6 +4180,8 @@ name = "hexa-plugin-runtime"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek",
  "hexa-i18n",
  "serde",
  "serde_json",
@@ -4186,6 +4191,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "wasmtime",
  "wasmtime-wasi",
+ "zeroize",
 ]
 
 [[package]]
