@@ -28,6 +28,7 @@ const SEALED_COLUMNS: &[(&str, &[&str])] = &[
     ("plugin_kv", &["value"]),
     ("plugin_groups", &["name"]),
     ("plugin_hosts", &["entry_key"]),
+    ("plugin_net_grants", &["origin"]),
 ];
 
 /// Schema versions, applied in order. Each entry moves `user_version` up by one.
@@ -178,6 +179,14 @@ const MIGRATIONS: &[&str] = &[
         group_id INTEGER NOT NULL,
         entry_key TEXT NOT NULL,
         host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE
+    );
+"#,
+    r#"
+    CREATE TABLE plugin_net_grants (
+        id INTEGER PRIMARY KEY,
+        plugin_id TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        pin TEXT NOT NULL
     );
 "#,
 ];
@@ -957,6 +966,10 @@ impl Store {
             "DELETE FROM plugin_host_grants WHERE plugin_id = ?1",
             params![id],
         )?;
+        tx.execute(
+            "DELETE FROM plugin_net_grants WHERE plugin_id = ?1",
+            params![id],
+        )?;
         // Its hosts and groups stay, as ordinary ones.
         tx.execute("DELETE FROM plugin_hosts WHERE plugin_id = ?1", params![id])?;
         tx.execute(
@@ -993,6 +1006,61 @@ impl Store {
             "DELETE FROM plugin_host_grants
              WHERE plugin_id = ?1 AND host_id = ?2 AND capability = ?3",
             params![plugin_id, host_id, capability],
+        )?;
+        Ok(())
+    }
+
+    /// Servers the user allowed the plugin to reach, by address. The
+    /// address is sealed, so it reads as [`LOCKED`] while the vault is.
+    pub fn net_grants(&self, plugin_id: &str) -> Result<Vec<NetGrant>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, origin, pin FROM plugin_net_grants WHERE plugin_id = ?1")?;
+        let rows = stmt.query_map(params![plugin_id], |r| {
+            Ok(NetGrant {
+                id: r.get(0)?,
+                origin: r.get(1)?,
+                pin: r.get(2)?,
+            })
+        })?;
+        let mut grants: Vec<NetGrant> = rows
+            .map(|row| {
+                row.map(|g| NetGrant {
+                    origin: self.unseal(g.origin),
+                    ..g
+                })
+            })
+            .collect::<rusqlite::Result<_>>()?;
+        grants.sort_by(|a, b| a.origin.cmp(&b.origin));
+        Ok(grants)
+    }
+
+    /// Allows the plugin to reach `origin` while it keeps the key `pin`,
+    /// replacing an earlier pin for it.
+    pub fn grant_net(&self, plugin_id: &str, origin: &str, pin: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        // Sealed values differ each time, so the old row is found by
+        // reading it back.
+        for old in self.net_grants(plugin_id)? {
+            if old.origin == origin {
+                tx.execute(
+                    "DELETE FROM plugin_net_grants WHERE id = ?1",
+                    params![old.id],
+                )?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO plugin_net_grants (plugin_id, origin, pin) VALUES (?1, ?2, ?3)",
+            params![plugin_id, self.seal(origin), pin],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn revoke_net(&self, plugin_id: &str, id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM plugin_net_grants WHERE plugin_id = ?1 AND id = ?2",
+            params![plugin_id, id],
         )?;
         Ok(())
     }
@@ -1309,6 +1377,48 @@ mod tests {
         assert_eq!(store.host_grants("a", "remote.exec").unwrap(), vec![7]);
         store.remove_plugin("a").unwrap();
         assert!(store.host_grants("a", "remote.exec").unwrap().is_empty());
+    }
+
+    #[test]
+    fn net_grants_pin_a_key_per_server_and_go_with_the_plugin() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_field_key([5; 32]).unwrap();
+        store.save_plugin(&record("a")).unwrap();
+        store
+            .grant_net("a", "192.168.1.10:8006", "sha256//old=")
+            .unwrap();
+        store.grant_net("a", "pve.lan:443", "sha256//b=").unwrap();
+        // Allowing a server again replaces its pin.
+        store
+            .grant_net("a", "192.168.1.10:8006", "sha256//new=")
+            .unwrap();
+        let grants = store.net_grants("a").unwrap();
+        let pairs: Vec<(&str, &str)> = grants
+            .iter()
+            .map(|g| (g.origin.as_str(), g.pin.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("192.168.1.10:8006", "sha256//new="),
+                ("pve.lan:443", "sha256//b=")
+            ]
+        );
+        assert!(store.net_grants("b").unwrap().is_empty());
+        // The server's address is sealed.
+        let raw: String = store
+            .conn
+            .query_row(
+                "SELECT origin FROM plugin_net_grants WHERE pin = 'sha256//b='",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(raw, "pve.lan:443");
+        store.revoke_net("a", grants[1].id).unwrap();
+        assert_eq!(store.net_grants("a").unwrap().len(), 1);
+        store.remove_plugin("a").unwrap();
+        assert!(store.net_grants("a").unwrap().is_empty());
     }
 
     #[test]

@@ -16,6 +16,7 @@ hexa-session.workspace = true
 hexa-terminal.workspace = true
 hexa-theme.workspace = true
 serde.workspace = true
+sha2 = "0.10"
 toml.workspace = true
 hexa-store.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }

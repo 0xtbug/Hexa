@@ -325,7 +325,7 @@ impl PluginsView {
         } else {
             tf!("Install {}?", "Pasang {}?", m.name)
         };
-        let about = byline(m);
+        let about = install_about(m);
         let asked = pending.needs_approval.clone();
         // The dialog's callbacks may run more than once; the first OK takes
         // the pending install, and closing discards whatever is left.
@@ -381,7 +381,7 @@ impl PluginsView {
         let m = &plugin.manifest;
         ask_permissions(
             tf!("Turn on {}?", "Nyalakan {}?", m.name),
-            byline(m),
+            install_about(m),
             asked.clone(),
             None,
             t("Allow and turn on", "Izinkan dan nyalakan"),
@@ -450,6 +450,11 @@ impl PluginsView {
                 grants.push((capability, heading, hosts));
             }
         }
+        let servers = if m.network_ask {
+            host.server_grants(&id)
+        } else {
+            Vec::new()
+        };
         let state_line = match (&status, stats) {
             (None, _) => t("Off", "Mati").to_string(),
             (Some(Status::Starting), _) => t("Starting…", "Memulai…").to_string(),
@@ -604,6 +609,39 @@ impl PluginsView {
                         )
                     }))
             }))
+            .when(!servers.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(t("Reaches:", "Menghubungi:")),
+                        )
+                        .children(servers.into_iter().map(|grant| {
+                            let id = id.clone();
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().child(grant.origin))
+                                .child(
+                                    Button::new(ElementId::Name(
+                                        format!("plugin-revoke-server-{ix}-{}", grant.id).into(),
+                                    ))
+                                    .xsmall()
+                                    .ghost()
+                                    .label(t("Revoke", "Cabut"))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.host.update(cx, |host, cx| {
+                                                host.revoke_server(&id, grant.id, cx)
+                                            });
+                                        },
+                                    )),
+                                )
+                        })),
+                )
+            })
             .child(
                 div()
                     .text_xs()
@@ -775,6 +813,21 @@ fn byline(m: &Manifest) -> String {
         Some(author) => format!("{} · {} · {author}", m.version, m.id),
         None => format!("{} · {}", m.version, m.id),
     }
+}
+
+/// The byline, and what `network-ask` means when the plugin has it.
+fn install_about(m: &Manifest) -> String {
+    let about = byline(m);
+    if !m.network_ask {
+        return about;
+    }
+    format!(
+        "{about}\n{}",
+        t(
+            "It can also ask to reach servers you name, such as one on your network. Hexa asks for each server and shows its certificate, then only connects while the server keeps that certificate.",
+            "Plugin ini juga bisa minta menghubungi server yang kamu sebut, misalnya di jaringanmu. Hexa bertanya untuk tiap server dan menampilkan sertifikatnya, lalu hanya terhubung selama server memakai sertifikat itu.",
+        )
+    )
 }
 
 /// The permission dialog: what the plugin asks for, whether the catalog

@@ -413,7 +413,7 @@ impl http::Host for State {
             if !crate::HTTP_METHODS.contains(&method.as_str()) {
                 return Err(format!("method {method} is not allowed"));
             }
-            crate::allowed_url(&request.url, &this.ctx.network)?;
+            let target = crate::allowed_url(&request.url, &this.ctx.network)?;
             if request.body.len() > crate::HTTP_BODY_MAX {
                 return Err("a request body may be at most 1 MB".into());
             }
@@ -432,6 +432,8 @@ impl http::Host for State {
                     url: request.url,
                     headers: request.headers,
                     body: request.body,
+                    origin: (!target.listed).then(|| target.origin()),
+                    pin: None,
                 },
             });
             Ok(id)

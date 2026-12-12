@@ -240,7 +240,8 @@ interface http {
   record request {
     /// GET, POST, PUT, PATCH, DELETE or HEAD.
     method: string,
-    /// `https://` only; the host must be on the manifest's list.
+    /// `https://` only; the host must be on the manifest's list, or (with
+    /// `network-ask`) a server the user approves.
     url: string,
     headers: list<tuple<string, string>>,
     /// At most 1 MB.

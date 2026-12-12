@@ -3,6 +3,7 @@
 //! approved. See `docs/plugins.md`.
 
 mod catalog;
+mod cert;
 mod decor;
 mod decor_view;
 mod dev;
@@ -19,6 +20,7 @@ mod worker;
 pub use catalog::{
     CATALOG_MAX_AGE, Catalog, CatalogDone, CatalogStatus, Downloader, curl_download,
 };
+pub use cert::{Probe, probe_from_certs};
 pub use decor::{DecorState, MAX_PARTICLES, MAX_SPRITES, SpriteView};
 pub use decor_view::DecorLayer;
 pub use dev::{DEV_FOLDERS_KEY, DevWatcher, dev_wasm};
@@ -27,7 +29,7 @@ pub use exec::{
     Pending as ExecPending, run as run_exec,
 };
 pub use host::{CommandBook, PluginCommand, PluginHost, PluginHostEvent};
-pub use http::{Fetcher, curl_args, curl_fetch, parse_response};
+pub use http::{Fetcher, Prober, curl_args, curl_fetch, curl_probe, parse_response};
 pub use registry::{Installed, Pending, Registry};
 pub use terminal::{OutputBuffer, OutputTap, Watchers, strip_escapes};
 pub use ui_state::UiState;

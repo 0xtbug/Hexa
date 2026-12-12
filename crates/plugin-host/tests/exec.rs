@@ -32,7 +32,7 @@ fn plugin(granted: &[Permission]) -> (Instance, tempfile::TempDir) {
         kv: Some(BTreeMap::new()),
         log_path: dir.path().join("plugin-test.log"),
         local: None,
-        network: Vec::new(),
+        network: Default::default(),
         files_dir: None,
         plugin_dir: None,
     };

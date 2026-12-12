@@ -48,7 +48,7 @@ impl Rig {
             kv: Some(BTreeMap::new()),
             log_path: dir.path().join("cat.log"),
             local: None,
-            network: Vec::new(),
+            network: Default::default(),
             files_dir: None,
             plugin_dir: None,
         };

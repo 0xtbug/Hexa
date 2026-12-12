@@ -54,6 +54,9 @@ pub struct Manifest {
     /// The hosts `http.fetch` may reach, such as `api.github.com` or
     /// `*.example.com`. Goes with the `network` permission.
     pub network: Vec<String>,
+    /// `network-ask`: the plugin may also reach servers the user approves
+    /// one by one, such as a LAN address. Goes with `network`.
+    pub network_ask: bool,
 }
 
 /// `plugin.toml` as written, before checking.
@@ -73,6 +76,8 @@ struct Raw {
     themes: Vec<String>,
     #[serde(default)]
     network: Vec<String>,
+    #[serde(default)]
+    network_ask: bool,
     #[serde(default)]
     permissions: BTreeMap<String, bool>,
 }
@@ -122,11 +127,17 @@ fn network_problems(raw: &Raw) -> Vec<String> {
         .map(|h| format!("network host {h:?} must be a host name such as \"api.github.com\" or \"*.example.com\""))
         .collect();
     let permission = raw.permissions.get(Permission::Network.as_str()) == Some(&true);
-    if permission && raw.network.is_empty() {
-        problems.push("the \"network\" permission needs a network list of hosts".into());
+    if permission && raw.network.is_empty() && !raw.network_ask {
+        problems.push(
+            "the \"network\" permission needs a network list of hosts, or network-ask = true"
+                .into(),
+        );
     }
     if !permission && !raw.network.is_empty() {
         problems.push("a network list needs the \"network\" permission".into());
+    }
+    if !permission && raw.network_ask {
+        problems.push("network-ask needs the \"network\" permission".into());
     }
     problems
 }
@@ -157,6 +168,14 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 impl Manifest {
+    /// Where the plugin's `http.fetch` may go.
+    pub fn network_rules(&self) -> crate::NetworkRules {
+        crate::NetworkRules {
+            hosts: self.network.clone(),
+            ask: self.network_ask,
+        }
+    }
+
     pub fn parse(text: &str) -> Result<Manifest> {
         let raw: Raw = toml::from_str(text).context("reading plugin.toml")?;
         if !valid_id(&raw.id) {
@@ -209,6 +228,7 @@ impl Manifest {
             permissions,
             themes: raw.themes,
             network: raw.network,
+            network_ask: raw.network_ask,
         })
     }
 
@@ -405,6 +425,31 @@ storage = false
             assert!(Manifest::parse(&text).is_err(), "{text}");
             assert!(!Manifest::problems(&text).is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn network_ask_needs_the_permission_and_stands_for_a_list() {
+        let ask = |list: Option<&str>, permission: bool| {
+            with_network(list, permission)
+                .replace("[permissions]", "network-ask = true\n\n[permissions]")
+        };
+        let m = Manifest::parse(&ask(None, true)).unwrap();
+        assert!(m.network_ask && m.network.is_empty());
+        assert_eq!(
+            m.network_rules(),
+            crate::NetworkRules {
+                hosts: Vec::new(),
+                ask: true
+            }
+        );
+        let text = ask(None, false);
+        assert!(Manifest::parse(&text).is_err(), "{text}");
+        assert!(
+            Manifest::problems(&text)
+                .iter()
+                .any(|p| p.contains("network-ask")),
+            "{text}"
+        );
     }
 
     #[test]

@@ -185,7 +185,7 @@ impl Harness {
             local: Some(local.clone()),
             network: manifest
                 .as_ref()
-                .map(|m| m.network.clone())
+                .map(|m| m.network_rules())
                 .unwrap_or_default(),
             files_dir: Some(dir.path().join("files")),
             plugin_dir,

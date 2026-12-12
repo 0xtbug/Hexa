@@ -226,6 +226,17 @@ impl HistoryEntry {
     }
 }
 
+/// A server the user allowed a plugin to reach (`network-ask`), with the
+/// public key it must keep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetGrant {
+    pub id: i64,
+    /// `host:port`; [`crate::LOCKED`] while the vault is locked.
+    pub origin: String,
+    /// curl's `sha256//<base64>` pin of the server's public key.
+    pub pin: String,
+}
+
 /// An installed plugin as Hexa remembers it; its files live in the
 /// plugins folder.
 #[derive(Clone, Debug, PartialEq)]

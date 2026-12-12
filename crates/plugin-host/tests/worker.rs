@@ -25,7 +25,7 @@ fn spawn(name: &str, dir: &tempfile::TempDir, kv: Option<BTreeMap<String, Vec<u8
         kv,
         log_path: dir.path().join(format!("plugin-{name}.log")),
         local: None,
-        network: Vec::new(),
+        network: Default::default(),
         files_dir: None,
         plugin_dir: None,
     };
@@ -152,7 +152,7 @@ fn interval_timer_delivers_events() {
         kv: None,
         log_path: dir.path().join("plugin-events.log"),
         local: None,
-        network: Vec::new(),
+        network: Default::default(),
         files_dir: None,
         plugin_dir: None,
     };

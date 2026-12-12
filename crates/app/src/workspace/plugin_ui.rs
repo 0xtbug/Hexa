@@ -603,6 +603,20 @@ impl Workspace {
                 window,
                 cx,
             ),
+            PluginHostEvent::ApproveServer {
+                plugin_id,
+                plugin_name,
+                origin,
+                fingerprint,
+            } => approve_server(
+                host,
+                plugin_id.clone(),
+                plugin_name,
+                origin.clone(),
+                fingerprint,
+                window,
+                cx,
+            ),
             PluginHostEvent::SendPassword { .. }
             | PluginHostEvent::SendInput { .. }
             | PluginHostEvent::PackageReady { .. }
@@ -998,6 +1012,56 @@ fn approve_host(
                         )
                     }),
             )
+    });
+}
+
+/// Asks whether a plugin with `network-ask` may reach a server, showing
+/// the server's certificate fingerprint for the user to compare.
+fn approve_server(
+    host: WeakEntity<PluginHost>,
+    plugin_id: String,
+    plugin_name: &str,
+    origin: String,
+    fingerprint: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title: SharedString = hexa_i18n::tf!(
+        "Allow {} to connect to {}?",
+        "Izinkan {} terhubung ke {}?",
+        plugin_name,
+        origin
+    )
+    .into();
+    let text: SharedString = hexa_i18n::tf!(
+        "Hexa hasn't seen this server before. Its certificate fingerprint (SHA-256) is:\n{}\nCompare it with the one the server shows (on Proxmox: the node's System → Certificates). If you allow it, Hexa only connects while the server keeps this certificate. Remove it on the Plugins page to stop.",
+        "Hexa belum pernah melihat server ini. Sidik jari sertifikatnya (SHA-256):\n{}\nBandingkan dengan yang ditampilkan server (di Proxmox: System → Certificates pada node). Bila diizinkan, Hexa hanya terhubung selama server memakai sertifikat ini. Hapus di halaman Plugins untuk menghentikannya.",
+        fingerprint
+    )
+    .into();
+    let once = Once::default();
+    let answer = Rc::new(move |allow: bool, cx: &mut App| {
+        if once.take() {
+            let _ = host.update(cx, |host, _| host.answer_server(&plugin_id, &origin, allow));
+        }
+    });
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
+        alert
+            .title(title.clone())
+            .description(text.clone())
+            .confirm()
+            .ok_text(hexa_i18n::t("Allow", "Izinkan"))
+            .cancel_text(hexa_i18n::t("Deny", "Tolak"))
+            .on_ok(move |_, _, cx| {
+                ok(true, cx);
+                true
+            })
+            .on_cancel(move |_, _, cx| {
+                cancel(false, cx);
+                true
+            })
+            .on_close(move |_, _, cx| close(false, cx))
     });
 }
 

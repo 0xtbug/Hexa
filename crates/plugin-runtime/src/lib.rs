@@ -36,7 +36,10 @@ pub use files::{FILE_MAX, FOLDER_MAX};
 pub use local::{Disk, LocalSource, LocalStats, SystemSource};
 pub use log::append_line;
 pub use manifest::{ApiVersion, Manifest, SUPPORTED_APIS};
-pub use net::{HTTP_BODY_MAX, HTTP_IN_FLIGHT, HTTP_METHODS, HTTP_TIMEOUT_SECS, allowed_url};
+pub use net::{
+    HTTP_BODY_MAX, HTTP_IN_FLIGHT, HTTP_METHODS, HTTP_TIMEOUT_SECS, NetworkRules, Target,
+    allowed_url,
+};
 pub use permission::{Permission, Risk, new_permissions};
 pub use prompt::password_prompt;
 #[cfg(feature = "engine")]

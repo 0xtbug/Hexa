@@ -104,6 +104,17 @@ pub fn ui_rig(cx: &mut TestAppContext) -> Rig {
     )
 }
 
+/// The rig with `network` and `network-ask`: servers the user approves.
+pub fn ask_rig(cx: &mut TestAppContext) -> Rig {
+    install(
+        cx,
+        "network-ask = true\n",
+        "",
+        "network = true\n",
+        BTreeSet::from([Permission::Sessions, Permission::Network]),
+    )
+}
+
 /// Installs the `events` fixture; with a non-empty `theme`, it is written
 /// to `assets/ocean.json` and the plugin asks for `appearance`.
 fn install(

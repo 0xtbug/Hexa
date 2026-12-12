@@ -12,14 +12,15 @@ use anyhow::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use gpui_kit::*;
-use hexa_store::{Store, SyncedHost};
+use hexa_store::{NetGrant, Store, SyncedHost};
 
 use crate::Permission;
 use crate::catalog::{Catalog, CatalogDone, Downloader};
+use crate::cert::Probe;
 use crate::decor::DecorState;
 use crate::dev::DevWatcher;
 use crate::exec::{Approval, Capability, GateDecision, GrantKey, HostGate, Pending as ExecPending};
-use crate::http::{Fetcher, curl_fetch};
+use crate::http::{Fetcher, Prober, curl_fetch, curl_probe};
 use crate::registry::{Installed, Pending, Registry};
 use crate::terminal::{OutputTap, Watchers};
 use crate::ui_state::UiState;
@@ -36,6 +37,11 @@ use hexa_plugin_runtime::{
     http_done_event, input_sent_event, newer, parse_schemes,
 };
 use hexa_session::WeakConnection;
+
+/// What a request to a server the user denied gets.
+fn denied(origin: &str) -> String {
+    format!("the user denied access to {origin}")
+}
 
 /// How often the host collects what plugins produced.
 const POLL: Duration = Duration::from_millis(50);
@@ -122,6 +128,16 @@ pub enum PluginHostEvent {
         /// warning, and only "once".
         kind: SessionKind,
     },
+    /// A plugin with `network-ask` wants a server the user hasn't answered
+    /// for; answer with [`PluginHost::answer_server`].
+    ApproveServer {
+        plugin_id: String,
+        plugin_name: String,
+        /// `host:port`.
+        origin: String,
+        /// The SHA-256 of the server's certificate, `AB:CD:…`.
+        fingerprint: String,
+    },
     /// Type the session's login password at its prompt; answer with
     /// [`PluginHost::answer_password`]. Only sent for a watched session.
     SendPassword {
@@ -183,6 +199,9 @@ pub enum PluginHostEvent {
 
 /// A finished `http.fetch`: plugin id, request id, result.
 type FetchResult = (String, u32, Result<FetchResponse, String>);
+/// A plugin, and a server (`host:port`) the user hasn't answered for yet.
+type ServerKey = (String, String);
+type ProbeResult = (ServerKey, Result<Probe, String>);
 
 /// A finished command: plugin id, request id, result.
 type ExecResult = (String, u32, Result<RemoteOutput, String>);
@@ -223,6 +242,15 @@ pub struct PluginHost {
     /// Input the user just allowed: plugin, request, session, text.
     allowed_input: Vec<(String, u32, u64, String)>,
     catalog: Catalog,
+    prober: Prober,
+    /// Certificates read for servers the user is asked about.
+    probe_done: (mpsc::Sender<ProbeResult>, mpsc::Receiver<ProbeResult>),
+    /// Requests waiting for the user to answer for their server.
+    server_waiting: HashMap<ServerKey, Vec<(u32, Fetch)>>,
+    /// Servers being asked about, with the key that will be pinned.
+    server_asking: HashMap<ServerKey, Probe>,
+    /// Servers the user denied, until the plugin restarts.
+    server_denied: HashSet<ServerKey>,
 }
 
 impl EventEmitter<PluginHostEvent> for PluginHost {}
@@ -255,6 +283,11 @@ impl PluginHost {
             fetching: HashMap::new(),
             allowed_input: Vec::new(),
             catalog: Catalog::new(data_dir.join("catalog")),
+            prober: Arc::new(curl_probe),
+            probe_done: mpsc::channel(),
+            server_waiting: HashMap::new(),
+            server_asking: HashMap::new(),
+            server_denied: HashSet::new(),
         };
         host.rescan();
         host.kv_sent = host.store.can_read_sealed();
@@ -322,7 +355,7 @@ impl PluginHost {
                 .granted()
                 .contains(&Permission::LocalStats)
                 .then(|| SystemSource::shared() as Arc<dyn LocalSource>),
-            network: plugin.manifest.network.clone(),
+            network: plugin.manifest.network_rules(),
             files_dir: plugin
                 .granted()
                 .contains(&Permission::Files)
@@ -411,6 +444,7 @@ impl PluginHost {
         self.ui.remove_plugin(id);
         self.gate.forget_plugin(id);
         self.watchers.forget_plugin(id);
+        self.forget_servers(id);
         self.dev_watcher.unwatch(id);
     }
 
@@ -568,6 +602,7 @@ impl PluginHost {
                     self.ui.remove_plugin(&id);
                     self.gate.forget_plugin(&id);
                     self.watchers.forget_plugin(&id);
+                    self.forget_servers(&id);
                     cx.emit(PluginHostEvent::Notify(
                         Level::Error,
                         hexa_i18n::tf!("{} stopped: {}", "{} berhenti: {}", name, reason),
@@ -601,6 +636,22 @@ impl PluginHost {
                 *n = n.saturating_sub(1);
             }
             self.send_event(&plugin_id, http_done_event(request, result));
+        }
+        let probed: Vec<ProbeResult> = self.probe_done.1.try_iter().collect();
+        for (key, result) in probed {
+            match result {
+                Ok(probe) => {
+                    let fingerprint = probe.fingerprint.clone();
+                    self.server_asking.insert(key.clone(), probe);
+                    cx.emit(PluginHostEvent::ApproveServer {
+                        plugin_name: self.name_of(&key.0),
+                        plugin_id: key.0,
+                        origin: key.1,
+                        fingerprint,
+                    });
+                }
+                Err(why) => self.fail_waiting(&key, &why),
+            }
         }
         let finished: Vec<ExecResult> = self.exec_done.1.try_iter().collect();
         for (plugin_id, request, result) in finished {
@@ -814,7 +865,7 @@ impl PluginHost {
         self.fetcher = fetcher;
     }
 
-    fn spawn_fetch(&mut self, plugin_id: &str, request: u32, fetch: Fetch) {
+    fn spawn_fetch(&mut self, plugin_id: &str, request: u32, mut fetch: Fetch) {
         let in_flight = self.fetching.entry(plugin_id.to_string()).or_default();
         if *in_flight >= HTTP_IN_FLIGHT {
             self.send_event(
@@ -826,7 +877,49 @@ impl PluginHost {
             );
             return;
         }
+        // Counted from here, waiting for the user included, until it ends.
         *in_flight += 1;
+        let Some(origin) = fetch.origin.clone() else {
+            return self.run_fetch(plugin_id, request, fetch);
+        };
+        let key = (plugin_id.to_string(), origin.clone());
+        if self.server_denied.contains(&key) {
+            return self.fetch_failed(plugin_id, request, &denied(&origin));
+        }
+        // The grants are sealed: with the vault locked, no server is known.
+        if !self.store.can_read_sealed() {
+            return self.fetch_failed(plugin_id, request, "the vault is locked");
+        }
+        let pinned = self
+            .store
+            .net_grants(plugin_id)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|g| g.origin == origin);
+        if let Some(grant) = pinned {
+            fetch.pin = Some(grant.pin);
+            return self.run_fetch(plugin_id, request, fetch);
+        }
+        let waiting = self.server_waiting.entry(key.clone()).or_default();
+        waiting.push((request, fetch));
+        if waiting.len() > 1 {
+            // Its certificate is already being read, or the user asked.
+            return;
+        }
+        append_line(
+            &self.registry.log_path(plugin_id),
+            &format!("http: reading the certificate of {origin}"),
+        );
+        let prober = self.prober.clone();
+        let done = self.probe_done.0.clone();
+        std::thread::spawn(move || {
+            let result = prober(&key.1);
+            let _ = done.send((key, result));
+        });
+    }
+
+    /// Runs an allowed request on its own thread.
+    fn run_fetch(&self, plugin_id: &str, request: u32, fetch: Fetch) {
         append_line(
             &self.registry.log_path(plugin_id),
             &format!("http: {} {}", fetch.method, fetch.url),
@@ -838,6 +931,73 @@ impl PluginHost {
             let result = fetcher(&fetch);
             let _ = done.send((plugin_id, request, result));
         });
+    }
+
+    /// Ends a counted request that never ran.
+    fn fetch_failed(&mut self, plugin_id: &str, request: u32, why: &str) {
+        if let Some(n) = self.fetching.get_mut(plugin_id) {
+            *n = n.saturating_sub(1);
+        }
+        self.send_event(plugin_id, http_done_event(request, Err(why.to_string())));
+    }
+
+    fn fail_waiting(&mut self, key: &ServerKey, why: &str) {
+        for (request, _) in self.server_waiting.remove(key).unwrap_or_default() {
+            self.fetch_failed(&key.0, request, why);
+        }
+    }
+
+    /// The user's answer for a server a plugin asked to reach: allowing
+    /// pins its key and runs the waiting requests; denying fails them and
+    /// later ones until the plugin restarts.
+    pub fn answer_server(&mut self, plugin_id: &str, origin: &str, allow: bool) {
+        let key = (plugin_id.to_string(), origin.to_string());
+        let Some(probe) = self.server_asking.remove(&key) else {
+            return;
+        };
+        if !allow {
+            self.server_denied.insert(key.clone());
+            append_line(
+                &self.registry.log_path(plugin_id),
+                &format!("http: the user denied {origin}"),
+            );
+            return self.fail_waiting(&key, &denied(origin));
+        }
+        if let Err(err) = self.store.grant_net(plugin_id, origin, &probe.pin) {
+            return self.fail_waiting(&key, &format!("couldn't save the server: {err:#}"));
+        }
+        append_line(
+            &self.registry.log_path(plugin_id),
+            &format!("http: the user allowed {origin} ({})", probe.fingerprint),
+        );
+        for (request, mut fetch) in self.server_waiting.remove(&key).unwrap_or_default() {
+            fetch.pin = Some(probe.pin.clone());
+            self.run_fetch(plugin_id, request, fetch);
+        }
+    }
+
+    /// Servers the user allowed the plugin to reach, for the Plugins page.
+    pub fn server_grants(&self, plugin_id: &str) -> Vec<NetGrant> {
+        self.store.net_grants(plugin_id).unwrap_or_default()
+    }
+
+    pub fn revoke_server(&mut self, plugin_id: &str, grant: i64, cx: &mut Context<Self>) {
+        if let Err(err) = self.store.revoke_net(plugin_id, grant) {
+            cx.emit(PluginHostEvent::Notify(Level::Error, format!("{err:#}")));
+        }
+        cx.notify();
+    }
+
+    /// Drops what the plugin was waiting for or was refused, when it stops.
+    fn forget_servers(&mut self, plugin_id: &str) {
+        self.server_waiting.retain(|(p, _), _| p != plugin_id);
+        self.server_asking.retain(|(p, _), _| p != plugin_id);
+        self.server_denied.retain(|(p, _)| p != plugin_id);
+    }
+
+    /// Replaces how certificates are read; tests use a fake.
+    pub fn set_prober(&mut self, prober: Prober) {
+        self.prober = prober;
     }
 
     #[allow(clippy::too_many_arguments, reason = "one effect's fields")]

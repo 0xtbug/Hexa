@@ -13,8 +13,8 @@ use wasmtime::{Store, Trap, UpdateDeadline};
 use wasmtime_wasi::cli::OutputFile;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-use crate::Permission;
 use crate::log::append_line;
+use crate::{NetworkRules, Permission};
 
 /// The plugin world, generated from the WIT of the API version Hexa runs.
 pub(crate) mod bindings {
@@ -87,8 +87,8 @@ pub struct HostCtx {
     pub log_path: PathBuf,
     /// Where `local.stats()` reads from; `None` makes it fail.
     pub local: Option<Arc<dyn LocalSource>>,
-    /// The manifest's `network` list.
-    pub network: Vec<String>,
+    /// The manifest's `network` list and `network-ask`.
+    pub network: NetworkRules,
     /// The plugin's private folder for `files`; `None` makes those calls
     /// fail.
     pub files_dir: Option<PathBuf>,
@@ -105,6 +105,12 @@ pub struct Fetch {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// `host:port` when the server isn't on the manifest's list and the
+    /// user has to approve it (`network-ask`).
+    pub origin: Option<String>,
+    /// The public key the server must have, as curl's `sha256//` pin; set
+    /// by Hexa for a server the user approved.
+    pub pin: Option<String>,
 }
 
 /// What an `http.fetch` got back.

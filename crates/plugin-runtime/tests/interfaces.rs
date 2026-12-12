@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use hexa_plugin_runtime::{
     ApiVersion, Backdrop, Effect, Engine, Event, HostCtx, IMAGE_MAX, Instance, Level, LocalSource,
-    LocalStats, Manifest, Panel, Permission, ROWS_MAX, RemoteOutput, Risk, SessionInfo,
-    SessionKind, TraceKind, Widget, exec_done_event, load_component, terminal_output_event,
+    LocalStats, Manifest, NetworkRules, Panel, Permission, ROWS_MAX, RemoteOutput, Risk,
+    SessionInfo, SessionKind, TraceKind, Widget, exec_done_event, load_component,
+    terminal_output_event,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -22,6 +23,11 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn instance(name: &str, granted: &[Permission]) -> (Instance, tempfile::TempDir) {
+    instance_with(name, granted, false)
+}
+
+/// With `ask`, the plugin has `network-ask` too.
+fn instance_with(name: &str, granted: &[Permission], ask: bool) -> (Instance, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::shared().unwrap();
     let (component, _) = load_component(engine, &fixture(name), &dir.path().join("cache")).unwrap();
@@ -31,7 +37,10 @@ fn instance(name: &str, granted: &[Permission]) -> (Instance, tempfile::TempDir)
         kv: Some(BTreeMap::new()),
         log_path: dir.path().join("plugin-test.log"),
         local: Some(Arc::new(Fixed)),
-        network: vec!["api.example.com".into(), "*.lab.example".into()],
+        network: NetworkRules {
+            hosts: vec!["api.example.com".into(), "*.lab.example".into()],
+            ask,
+        },
         files_dir: Some(dir.path().join("files")),
         plugin_dir: Some(dir.path().join("plugin")),
     };
@@ -893,4 +902,26 @@ fn images_come_from_the_plugins_assets() {
         let (notes, _) = click(&mut plugin, click_id);
         assert!(noted(&notes, "image Err", why), "{click_id}: {notes:?}");
     }
+}
+
+#[test]
+fn with_network_ask_other_servers_carry_their_origin() {
+    let (mut plugin, _dir) = instance_with("events", &[Permission::Network], true);
+    plugin.call_init().unwrap();
+    plugin.take_effects();
+    let fetch_of = |effects: &[Effect]| {
+        effects.iter().find_map(|e| match e {
+            Effect::Fetch { fetch, .. } => Some(fetch.clone()),
+            _ => None,
+        })
+    };
+    let (notes, effects) = click(&mut plugin, "fetch:GET:https://192.168.1.10:8006/api2/json");
+    assert!(notes.iter().any(|n| n == "fetch Ok(1)"), "{notes:?}");
+    let fetch = fetch_of(&effects).expect("a Fetch effect");
+    assert_eq!(fetch.origin.as_deref(), Some("192.168.1.10:8006"));
+    assert_eq!(fetch.pin, None, "Hexa sets the pin, never the plugin");
+    let (_, effects) = click(&mut plugin, "fetch:GET:https://api.example.com/x");
+    assert_eq!(fetch_of(&effects).expect("a Fetch effect").origin, None);
+    let (notes, _) = click(&mut plugin, "fetch:GET:http://192.168.1.10:8006/");
+    assert!(noted(&notes, "fetch Err", "https"), "{notes:?}");
 }
