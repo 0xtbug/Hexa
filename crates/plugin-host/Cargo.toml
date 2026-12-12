@@ -1,5 +1,5 @@
 [package]
-name = "hexa-plugins"
+name = "hexa-plugin-host"
 description = "Hexa plugin host: WebAssembly plugins with permissions and limits."
 version.workspace = true
 edition.workspace = true

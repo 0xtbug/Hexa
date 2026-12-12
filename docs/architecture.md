@@ -13,7 +13,7 @@ A Cargo workspace with one crate per area:
 | `snippets` | Snippets and `{{name}}` variables |
 | `settings` | Themes, editable keymap, the Settings page |
 | `plugin-runtime` | The plugin sandbox with no UI: manifest, permissions, wasmtime runtime, the versioned WIT, compile cache |
-| `plugins` | Plugin host on the GPUI side: one thread per plugin, status items, panels, dialogs, command approvals, development mode, the Plugins page and inspector |
+| `plugin-host` | Plugin host on the GPUI side: one thread per plugin, status items, panels, dialogs, command approvals, development mode, the Plugins page and inspector |
 | `plugin-sdk` | Rust SDK for plugin authors; built for `wasm32-wasip2`, outside the workspace |
 | `plugin-cli` | `cargo hexa`: new, check, build, pack, dev |
 | `plugin-test` | `hexa-plugin-test`: runs a built plugin in the real sandbox against fakes, for authors' tests |

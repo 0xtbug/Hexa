@@ -14,7 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use hexa_plugins::{
+use hexa_plugin_host::{
     Approval, GrantKey, Panel, PluginHost, PluginHostEvent, SessionInfo, SessionKind, Widget,
 };
 

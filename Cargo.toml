@@ -9,9 +9,9 @@ members = [
     "crates/settings",
     "crates/i18n",
     "crates/plugin-cli",
+    "crates/plugin-host",
     "crates/plugin-runtime",
     "crates/plugin-test",
-    "crates/plugins",
     "crates/forwarding",
     "crates/store",
     "crates/story",
@@ -43,7 +43,7 @@ hexa-forwarding = { path = "crates/forwarding" }
 hexa-snippets = { path = "crates/snippets" }
 hexa-settings = { path = "crates/settings" }
 hexa-plugin-runtime = { path = "crates/plugin-runtime" }
-hexa-plugins = { path = "crates/plugins" }
+hexa-plugin-host = { path = "crates/plugin-host" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"

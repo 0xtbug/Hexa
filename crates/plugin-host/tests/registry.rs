@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use hexa_plugins::{Permission, Registry, dev_wasm};
+use hexa_plugin_host::{Permission, Registry, dev_wasm};
 use hexa_store::Store;
 
 fn hello_wasm() -> PathBuf {

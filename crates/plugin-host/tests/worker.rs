@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hexa_plugins::{Effect, HostCtx, Level, Permission, Request, Status, Worker};
+use hexa_plugin_host::{Effect, HostCtx, Level, Permission, Request, Status, Worker};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

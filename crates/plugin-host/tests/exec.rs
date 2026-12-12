@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use hexa_plugins::{
+use hexa_plugin_host::{
     Approval, Effect, Engine, Event, ExecGate, GateDecision, GrantKey, HostCtx, Instance,
     Permission, SessionInfo, SessionKind, exec_done_event, load_component, run_exec,
 };

@@ -4104,7 +4104,7 @@ dependencies = [
  "hexa-forwarding",
  "hexa-hosts",
  "hexa-i18n",
- "hexa-plugins",
+ "hexa-plugin-host",
  "hexa-session",
  "hexa-settings",
  "hexa-sftp",
@@ -4152,6 +4152,26 @@ name = "hexa-i18n"
 version = "0.3.0"
 
 [[package]]
+name = "hexa-plugin-host"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "gpui-kit",
+ "hexa-i18n",
+ "hexa-plugin-runtime",
+ "hexa-session",
+ "hexa-store",
+ "hexa-theme",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "hexa-plugin-runtime"
 version = "0.3.0"
 dependencies = [
@@ -4174,26 +4194,6 @@ dependencies = [
  "hexa-plugin-runtime",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "hexa-plugins"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "gpui-kit",
- "hexa-i18n",
- "hexa-plugin-runtime",
- "hexa-session",
- "hexa-store",
- "hexa-theme",
- "serde",
- "tempfile",
- "tokio",
- "toml 0.9.12+spec-1.1.0",
- "zeroize",
- "zip",
 ]
 
 [[package]]

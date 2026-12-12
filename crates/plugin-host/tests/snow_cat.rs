@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hexa_plugins::{
+use hexa_plugin_host::{
     DecorChange, DecorState, Effect, Engine, HostCtx, Instance, Particles, Permission, Sprite,
     SpriteView, WorldState, load_component,
 };

@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_forwarding::{Forwarder, ForwardingEvent, ForwardingView};
 use hexa_hosts::{HostsEvent, HostsView, ImportSource};
-use hexa_plugins::{DecorLayer, Level, PluginHost, PluginHostEvent, PluginsView, SessionInfo};
+use hexa_plugin_host::{DecorLayer, Level, PluginHost, PluginHostEvent, PluginsView, SessionInfo};
 use hexa_session::{Auth, ConnectParams, Connection, Login, SessionEvent, WeakConnection};
 use hexa_settings::{BackupRequest, KeyCommand, SettingsEvent, SettingsView};
 use hexa_sftp::{ConnectHost, PickHost, PickerHost, SftpPanel};
