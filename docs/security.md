@@ -55,6 +55,8 @@ Plugins are WebAssembly components run in wasmtime, each in its own sandbox with
 
 Plugins in the [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins) catalog are built and tested from source on every pull request, in a workflow with no secrets and read-only access; releases are built from the tagged source by the release workflow, not uploaded by hand.
 
+The catalog is signed. The release workflow adds each package to `index.json` (its size, its SHA-256 and its `plugin.wasm`'s SHA-256) and signs the file with an Ed25519 key kept only as the `HEXA_CATALOG_KEY` secret of the Hexa-plugins repository; the public key is compiled into Hexa (`CATALOG_KEY` in `plugin-runtime`). Hexa verifies the signature with `verify_strict` before parsing the index, refuses a package whose size or hash differs, and reads the cached copy in `catalog/` only after checking it again, so a file swapped on disk or on GitHub isn't trusted. Pull-request builds never see the key. Downloads go through the system `curl` on `https` only, but the hash, not the transport, is what makes a package trusted. **Verified** means the installed `plugin.wasm` is the one the catalog built; it says nothing about plugins installed from a file that the catalog doesn't list, which install with a warning. Anyone holding the secret key could publish any plugin as verified, and a release workflow run under a compromised maintainer account would sign what it built: the key and the account are the trust root. An older release can't replace a newer one in the index.
+
 Each plugin's stored data is kept in the `plugin_kv` table and sealed with the vault key like the host details above. While the vault is locked, plugins can't read or write it.
 
 ## Backup

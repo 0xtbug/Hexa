@@ -124,9 +124,11 @@ While developing:
 
 ## Publishing
 
-Install a plugin with **Plugins → Install from file…** and its `.hexa-plugin` file (or its folder). Hexa lists the permissions it asks for and installs it once you allow them. Installing a newer version replaces the old one and only asks again for new permissions.
+The **Catalog** section of the Plugins page lists the plugins in [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins), with **Install**, or **Update to x.y.z** once a newer release is out (also on the installed plugin's card). **Check for updates** fetches the list again; the page fetches it by itself when it opens, at most once an hour. A plugin built for another plugin API shows "Needs another version of Hexa". **Install from file…** still takes a `.hexa-plugin` file or a folder. Either way Hexa lists the permissions the plugin asks for and installs it once you allow them; installing a newer version replaces the old one and only asks again for new permissions.
 
-To list a plugin in the catalog, open a pull request on [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins) that adds either its folder, with tests, or an entry in `catalog.toml` naming your repository and a release tag. The catalog builds and tests every plugin from source on each pull request, with no secrets; a maintainer publishes a release by pushing a tag `<folder>-v<version>`.
+**Signed catalog.** Each catalog release adds its package to `index.json` on the Hexa-plugins `catalog` release: the plugin's id, name, version, API, download URL, the package's size and SHA-256, and its `plugin.wasm`'s SHA-256. The release workflow signs the whole file with the catalog's Ed25519 key (`index.json.sig`), and Hexa holds the public key. Hexa checks the signature before reading the index, refuses a download whose size or hash differs from it, and keeps the last good index in `catalog/` in its data folder, checked again on every start. A plugin whose id, version and `plugin.wasm` match the index shows **Verified**; the install dialog says so, or warns that a file isn't from the catalog. Downloads use the system `curl`, `https` only, at most 32 MB.
+
+To list a plugin in the catalog, open a pull request on Hexa-plugins that adds either its folder, with tests, or an entry in `catalog.toml` naming your repository and a release tag. The catalog builds and tests every plugin from source on each pull request, with no secrets; a maintainer publishes a release by pushing a tag `<folder>-v<version>`, and the release workflow signs it into the index with `cargo hexa index` (the key comes from `cargo hexa keygen`). An older version never replaces a newer one there. Plugins kept in their own repository aren't in the signed index yet.
 
 ## Goals
 
@@ -318,10 +320,10 @@ Done in 0.5 as `request-password`; see [Saved passwords](#what-plugins-can-do-in
 3. **Terminal and host sources** (done in 0.3, which replaced 0.2): watching SSH and Telnet output, typing the saved password at a prompt, and plugin-owned host groups, with Auto Sudo and Proxmox Import in the catalog.
 4. **Appearance** (done in 0.4, which replaced 0.3): the window backdrop and plugin color schemes, also a plain setting in Settings, with the Glass example in the catalog. Particles and sprites came in 0.1.
 5. **The rest of the permissions** (done in 0.5, which replaced 0.4): typing into terminals, reading the host list, HTTPS to listed hosts, a private folder and file dialogs, and asking for a saved password.
-6. **Distribution:** a list of plugins in Settings with install and update, and signed packages.
+6. **Distribution** (done, no API change): the catalog on the Plugins page with install and update, checked against an index the catalog signs.
 
 ## Open questions
 
-- Should plugins be signed, and by whom? Unsigned plugins could need an extra confirmation.
+- Decided in phase 5: the catalog signs, with one key held by its release workflow; a file from elsewhere installs with a warning. Author keys, for plugins outside the catalog, are still open.
 - Does `terminal.read` need a per-host scope (for example "only hosts tagged `lab`")?
 - Decided in 0.1: plugins get no WASI file system, sockets, environment, or arguments; only clocks, random numbers, and stdout/stderr into their log.

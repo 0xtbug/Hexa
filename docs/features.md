@@ -32,7 +32,7 @@ Saved commands with `{{name}}` variables. Values are asked for when the snippet 
 
 ## Plugins
 
-The Plugins page lists installed plugins with what each may do, whether it is running, and its CPU time and memory. **Install from file…** takes a `.hexa-plugin` file or a plugin folder and asks you to allow its permissions first. Each plugin can be turned off, restarted after it stopped, or removed, and its log opened. Plugin commands show in the command palette under "Plugins". See [plugins.md](plugins.md) for what plugins can do and how to make one.
+The Plugins page lists installed plugins with what each may do, whether it is running, and its CPU time and memory. Its **Catalog** section lists the plugins in [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins) with **Install** and **Update**, and plugins that match the catalog's signed list show **Verified**. **Install from file…** takes a `.hexa-plugin` file or a plugin folder. Either way Hexa asks you to allow its permissions first. Each plugin can be turned off, restarted after it stopped, or removed, and its log opened. Plugin commands show in the command palette under "Plugins". See [plugins.md](plugins.md) for what plugins can do and how to make one.
 
 - **Status bar:** plugins can put short items at the bottom of the window, such as System Monitor's `CPU 12% · RAM 3.1/7.7 GB`. Clicking one opens that plugin's panel.
 - **Plugins side tab:** appears in the side bar while some plugin has a panel. With several, a row of buttons picks one.
