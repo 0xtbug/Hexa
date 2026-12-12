@@ -17,7 +17,7 @@
 //! }
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,13 +25,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use hexa_plugin_runtime::{
     CallError, CommandSpec, Effect, Engine, Event, HostCtx, Instance, LocalSource, Manifest,
-    Permission, exec_done_event, load_component, session_activated_event,
+    Permission, exec_done_event, load_component, password_prompt, password_sent_event,
+    session_activated_event, synced_event, terminal_output_event, watch_done_event,
 };
 use serde_json::{Value, json};
 
 pub use hexa_plugin_runtime::{
-    DecorChange, Disk, Level, LocalStats, Panel, RemoteOutput, SessionInfo, SessionKind,
-    StatusItem, TraceEntry, Widget, WorldState,
+    DecorChange, Disk, HostEntry, Level, LocalStats, Panel, RemoteOutput, SessionInfo, SessionKind,
+    StatusItem, SyncSummary, TraceEntry, Widget, WorldState,
 };
 
 /// The plugin a crate builds with `cargo hexa build`.
@@ -103,8 +104,19 @@ pub struct Harness {
     active: Option<u64>,
     fakes: Vec<FakeExec>,
     approve: bool,
-    /// Exec results waiting for the next `advance`.
-    answers: Vec<(u32, Result<RemoteOutput, String>)>,
+    /// Answers and terminal output waiting for the next `advance`.
+    answers: Vec<Event>,
+    /// Sessions the plugin watches, in the order it asked.
+    watched: Vec<u64>,
+    /// The text under each session's cursor.
+    cursor_lines: HashMap<u64, String>,
+    /// Each session's login: the user, and whether it is a password.
+    logins: HashMap<u64, (String, bool)>,
+    vault_locked: bool,
+    passwords_sent: Vec<u64>,
+    synced: Vec<(String, Option<u64>, Vec<HostEntry>)>,
+    /// The answer to the next sync, instead of the counted one.
+    sync_result: Option<Result<SyncSummary, String>>,
     execs: Vec<(String, String)>,
     status: BTreeMap<u8, StatusItem>,
     panel: Option<Panel>,
@@ -166,6 +178,13 @@ impl Harness {
             fakes: Vec::new(),
             approve: true,
             answers: Vec::new(),
+            watched: Vec::new(),
+            cursor_lines: HashMap::new(),
+            logins: HashMap::new(),
+            vault_locked: false,
+            passwords_sent: Vec::new(),
+            synced: Vec::new(),
+            sync_result: None,
             execs: Vec::new(),
             status: BTreeMap::new(),
             panel: None,
@@ -208,6 +227,8 @@ impl Harness {
 
     /// Replaces the open sessions; none is in front.
     pub fn sessions(&mut self, list: Vec<SessionInfo>) {
+        // A closed session's watch ends with it.
+        self.watched.retain(|id| list.iter().any(|s| s.id == *id));
         self.sessions = list;
         self.active = None;
         self.push_sessions();
@@ -247,8 +268,9 @@ impl Harness {
         });
     }
 
-    /// Whether the user allows commands on servers (default yes). With no,
-    /// every request ends with "denied by the user".
+    /// Whether the user allows commands on servers and reading their
+    /// terminals (default yes). With no, every request ends with "denied by
+    /// the user".
     pub fn approve_hosts(&mut self, approve: bool) {
         self.approve = approve;
     }
@@ -260,6 +282,7 @@ impl Harness {
     /// Locks or unlocks the vault; unlocking hands the plugin what it
     /// stored so far.
     pub fn set_vault_locked(&mut self, locked: bool) {
+        self.vault_locked = locked;
         if locked {
             self.instance.lock_kv();
         } else {
@@ -270,8 +293,8 @@ impl Harness {
     /// Moves the clock on: answers to earlier commands arrive first, then
     /// timers fire in order up to the new time.
     pub fn advance(&mut self, by: Duration) {
-        for (request, result) in std::mem::take(&mut self.answers) {
-            self.call(|i| i.call_event(exec_done_event(request, result)));
+        for event in std::mem::take(&mut self.answers) {
+            self.call(|i| i.call_event(event));
         }
         let until = self.now + by;
         while let Some(due) = self.instance.next_timer().filter(|due| *due <= until) {
@@ -285,6 +308,97 @@ impl Harness {
             }
         }
         self.now = until;
+    }
+
+    /// The session prints `text`; a plugin watching it gets it at the next
+    /// [`Harness::advance`], others never do.
+    pub fn terminal_output(&mut self, session: u64, text: &str) {
+        if self.watched.contains(&session) {
+            self.answers
+                .push(terminal_output_event(session, text.to_string()));
+        }
+    }
+
+    /// The text on the session's cursor row, checked before a password is
+    /// typed.
+    pub fn set_cursor_line(&mut self, session: u64, line: &str) {
+        self.cursor_lines.insert(session, line.to_string());
+    }
+
+    /// The session logged in as `user`, with a saved password or (with
+    /// `password` false) a key.
+    pub fn set_login(&mut self, session: u64, user: &str, password: bool) {
+        self.logins.insert(session, (user.to_string(), password));
+    }
+
+    /// Sessions a password was typed into, in order.
+    pub fn passwords_sent(&self) -> Vec<u64> {
+        self.passwords_sent.clone()
+    }
+
+    /// Sessions the plugin watches now.
+    pub fn watched(&self) -> Vec<u64> {
+        self.watched.clone()
+    }
+
+    /// Every sync that succeeded: group, `via` session and entries.
+    pub fn synced(&self) -> Vec<(String, Option<u64>, Vec<HostEntry>)> {
+        self.synced.clone()
+    }
+
+    /// What the next sync answers. Without this, it answers the counts
+    /// against the group's previous sync.
+    pub fn sync_result(&mut self, result: Result<SyncSummary, String>) {
+        self.sync_result = Some(result);
+    }
+
+    /// What Hexa answers to `send-password`, checked in Hexa's order.
+    fn password_answer(&mut self, session: u64) -> Result<(), String> {
+        if !self.sessions.iter().any(|s| s.id == session) {
+            return Err("the session is closed".into());
+        }
+        if !self.watched.contains(&session) {
+            return Err("the session isn't watched".into());
+        }
+        let (user, password) = self
+            .logins
+            .get(&session)
+            .cloned()
+            .ok_or("no saved login for this session")?;
+        if self.vault_locked {
+            return Err("the vault is locked".into());
+        }
+        if !password {
+            return Err("the login uses a key, not a password".into());
+        }
+        let line = self.cursor_lines.get(&session).cloned().unwrap_or_default();
+        password_prompt(&line, Some(&user))?;
+        self.passwords_sent.push(session);
+        Ok(())
+    }
+
+    /// The counts a sync of `group` to `entries` gives after its last one.
+    fn sync_counts(&self, group: &str, entries: &[HostEntry]) -> SyncSummary {
+        let before: Vec<HostEntry> = self
+            .synced
+            .iter()
+            .rev()
+            .find(|(g, _, _)| g == group)
+            .map(|(_, _, e)| e.clone())
+            .unwrap_or_default();
+        let mut summary = SyncSummary::default();
+        for entry in entries {
+            match before.iter().find(|b| b.key == entry.key) {
+                None => summary.added += 1,
+                Some(old) if old != entry => summary.updated += 1,
+                Some(_) => {}
+            }
+        }
+        summary.removed = before
+            .iter()
+            .filter(|b| !entries.iter().any(|e| e.key == b.key))
+            .count() as u32;
+        summary
     }
 
     /// One frame for a plugin that draws decorations.
@@ -458,13 +572,39 @@ impl Harness {
                         )
                 };
                 self.execs.push((label, command));
-                self.answers.push((request, result));
+                self.answers.push(exec_done_event(request, result));
             }
-            // Answered once the harness fakes terminals and host syncs.
-            Effect::Watch { .. }
-            | Effect::Unwatch { .. }
-            | Effect::SendPassword { .. }
-            | Effect::SyncHosts { .. } => {}
+            Effect::Watch { request, session } => {
+                let result = if self.approve {
+                    if !self.watched.contains(&session) {
+                        self.watched.push(session);
+                    }
+                    Ok(())
+                } else {
+                    Err("denied by the user".to_string())
+                };
+                self.answers.push(watch_done_event(request, result));
+            }
+            Effect::Unwatch { session } => self.watched.retain(|s| *s != session),
+            Effect::SendPassword { request, session } => {
+                let result = self.password_answer(session);
+                self.answers.push(password_sent_event(request, result));
+            }
+            Effect::SyncHosts {
+                request,
+                group,
+                via,
+                entries,
+            } => {
+                let result = self
+                    .sync_result
+                    .take()
+                    .unwrap_or_else(|| Ok(self.sync_counts(&group, &entries)));
+                if result.is_ok() {
+                    self.synced.push((group, via, entries));
+                }
+                self.answers.push(synced_event(request, result));
+            }
         }
     }
 }
