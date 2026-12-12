@@ -31,6 +31,8 @@ fn ctx(
         kv,
         log_path: dir.path().join("plugin-test.log"),
         local: None,
+        network: Vec::new(),
+        files_dir: None,
     }
 }
 

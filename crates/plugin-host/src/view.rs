@@ -244,6 +244,11 @@ impl PluginsView {
                 Capability::TerminalRead,
                 t("Reads terminal on:", "Membaca terminal di:"),
             ),
+            (
+                Permission::TerminalWrite,
+                Capability::TerminalWrite,
+                t("Types into terminals on:", "Mengetik ke terminal di:"),
+            ),
         ] {
             let hosts = host.host_grants(&id, capability);
             if plugin.granted().contains(&permission) && !hosts.is_empty() {

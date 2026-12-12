@@ -18,6 +18,7 @@ use crate::Permission;
 use crate::decor::DecorState;
 use crate::dev::DevWatcher;
 use crate::exec::{Approval, Capability, GateDecision, GrantKey, HostGate, Pending as ExecPending};
+use crate::http::{Fetcher, curl_fetch};
 use crate::registry::{Installed, Pending, Registry};
 use crate::terminal::{OutputTap, Watchers};
 use crate::ui_state::UiState;
@@ -28,7 +29,11 @@ use hexa_plugin_runtime::{
     session_activated_event, session_opened_event, synced_event, terminal_output_event,
     watch_done_event,
 };
-use hexa_plugin_runtime::{append_line, parse_schemes};
+use hexa_plugin_runtime::{
+    FILE_MAX, Fetch, FetchResponse, HTTP_IN_FLIGHT, SavedHostInfo, append_line, credential_event,
+    file_picked_event, file_saved_event, hosts_listed_event, http_done_event, input_sent_event,
+    parse_schemes,
+};
 use hexa_session::WeakConnection;
 
 /// How often the host collects what plugins produced.
@@ -133,7 +138,44 @@ pub enum PluginHostEvent {
         backdrop: Backdrop,
         opacity: f32,
     },
+    /// Type `text` into the session; answer with
+    /// [`PluginHost::answer_input`]. Sent once the user allowed the host.
+    SendInput {
+        plugin_id: String,
+        request: u32,
+        session: u64,
+        text: String,
+    },
+    /// Show the open dialog; answer with [`PluginHost::answer_pick_open`].
+    PickOpen {
+        plugin_id: String,
+        plugin_name: String,
+        request: u32,
+        title: String,
+    },
+    /// Show the save dialog for `data`; answer with
+    /// [`PluginHost::answer_pick_save`].
+    PickSave {
+        plugin_id: String,
+        plugin_name: String,
+        request: u32,
+        name: String,
+        data: Vec<u8>,
+    },
+    /// Ask the user whether the plugin may have this saved host's
+    /// password; answer with [`PluginHost::answer_credential`].
+    RequestPassword {
+        plugin_id: String,
+        plugin_name: String,
+        request: u32,
+        host_id: i64,
+        host_label: String,
+        reason: String,
+    },
 }
+
+/// A finished `http.fetch`: plugin id, request id, result.
+type FetchResult = (String, u32, Result<FetchResponse, String>);
 
 /// A finished command: plugin id, request id, result.
 type ExecResult = (String, u32, Result<RemoteOutput, String>);
@@ -164,6 +206,15 @@ pub struct PluginHost {
     watchers: Watchers,
     dev_watcher: DevWatcher,
     last_dev_check: Instant,
+    /// Plugins' private folders live under here, one per id.
+    plugin_data: PathBuf,
+    fetcher: Fetcher,
+    /// Requests run on their own threads and report back here.
+    fetch_done: (mpsc::Sender<FetchResult>, mpsc::Receiver<FetchResult>),
+    /// Requests each plugin has in flight.
+    fetching: HashMap<String, usize>,
+    /// Input the user just allowed: plugin, request, session, text.
+    allowed_input: Vec<(String, u32, u64, String)>,
 }
 
 impl EventEmitter<PluginHostEvent> for PluginHost {}
@@ -173,7 +224,7 @@ impl PluginHost {
     pub fn new(store: Rc<Store>, data_dir: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut host = PluginHost {
             store,
-            registry: Registry::new(data_dir),
+            registry: Registry::new(data_dir.clone()),
             workers: HashMap::new(),
             seen: HashMap::new(),
             book: CommandBook::default(),
@@ -190,6 +241,11 @@ impl PluginHost {
             watchers: Watchers::default(),
             dev_watcher: DevWatcher::default(),
             last_dev_check: Instant::now(),
+            plugin_data: data_dir.join("plugin-data"),
+            fetcher: Arc::new(curl_fetch),
+            fetch_done: mpsc::channel(),
+            fetching: HashMap::new(),
+            allowed_input: Vec::new(),
         };
         host.rescan();
         host.kv_sent = host.store.can_read_sealed();
@@ -257,6 +313,11 @@ impl PluginHost {
                 .granted()
                 .contains(&Permission::LocalStats)
                 .then(|| SystemSource::shared() as Arc<dyn LocalSource>),
+            network: plugin.manifest.network.clone(),
+            files_dir: plugin
+                .granted()
+                .contains(&Permission::Files)
+                .then(|| self.plugin_data.join(id)),
         };
         let worker = Worker::spawn(
             id.to_string(),
@@ -277,7 +338,11 @@ impl PluginHost {
                 vec![plugin.wasm.clone(), plugin.dir.join("plugin.toml")],
             );
         }
-        for capability in [Capability::RemoteExec, Capability::TerminalRead] {
+        for capability in [
+            Capability::RemoteExec,
+            Capability::TerminalRead,
+            Capability::TerminalWrite,
+        ] {
             let saved = self
                 .store
                 .host_grants(id, capability.as_str())
@@ -329,6 +394,7 @@ impl PluginHost {
 
     fn stop(&mut self, id: &str) {
         self.workers.remove(id);
+        self.fetching.remove(id);
         hexa_terminal::unregister_plugin_schemes(id);
         self.book.remove_plugin(id);
         self.decor.remove_plugin(id);
@@ -450,6 +516,38 @@ impl PluginHost {
                             opacity,
                         });
                     }
+                    Effect::SendInput {
+                        request,
+                        session,
+                        text,
+                    } => self.request_input(&id, &name, request, session, text, cx),
+                    Effect::ListHosts { request } => {
+                        let result = self.saved_hosts();
+                        self.send_event(&id, hosts_listed_event(request, result));
+                    }
+                    Effect::Fetch { request, fetch } => self.spawn_fetch(&id, request, fetch),
+                    Effect::PickOpen { request, title } => cx.emit(PluginHostEvent::PickOpen {
+                        plugin_id: id.clone(),
+                        plugin_name: name.clone(),
+                        request,
+                        title,
+                    }),
+                    Effect::PickSave {
+                        request,
+                        name: file,
+                        data,
+                    } => cx.emit(PluginHostEvent::PickSave {
+                        plugin_id: id.clone(),
+                        plugin_name: name.clone(),
+                        request,
+                        name: file,
+                        data,
+                    }),
+                    Effect::RequestPassword {
+                        request,
+                        host,
+                        reason,
+                    } => self.request_password(&id, &name, request, host, reason, cx),
                 }
             }
             if self.seen.get(&id) != Some(&status) {
@@ -470,6 +568,16 @@ impl PluginHost {
         }
         for (plugin_id, session, text) in self.watchers.take_ready(Instant::now()) {
             self.send_event(&plugin_id, terminal_output_event(session, text));
+        }
+        for (plugin_id, request, session, text) in std::mem::take(&mut self.allowed_input) {
+            self.start_input(&plugin_id, request, session, text, cx);
+        }
+        let fetched: Vec<FetchResult> = self.fetch_done.1.try_iter().collect();
+        for (plugin_id, request, result) in fetched {
+            if let Some(n) = self.fetching.get_mut(&plugin_id) {
+                *n = n.saturating_sub(1);
+            }
+            self.send_event(&plugin_id, http_done_event(request, result));
         }
         let finished: Vec<ExecResult> = self.exec_done.1.try_iter().collect();
         for (plugin_id, request, result) in finished {
@@ -577,6 +685,198 @@ impl PluginHost {
         for (request, session) in answered.watch_allowed {
             self.start_watch(plugin_id, request, session);
         }
+        for request in answered.input_denied {
+            self.send_event(
+                plugin_id,
+                input_sent_event(request, Err("denied by the user".into())),
+            );
+        }
+        // Sent on the next poll, which can emit to the app.
+        for (request, session, text) in answered.input_allowed {
+            self.allowed_input
+                .push((plugin_id.to_string(), request, session, text));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one effect's fields")]
+    fn request_input(
+        &mut self,
+        plugin_id: &str,
+        plugin_name: &str,
+        request: u32,
+        session: u64,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(info) = self.sessions.iter().find(|s| s.id == session).cloned() else {
+            self.send_event(
+                plugin_id,
+                input_sent_event(request, Err("the session is closed".into())),
+            );
+            return;
+        };
+        match self.gate.request_input(plugin_id, request, &info, &text) {
+            GateDecision::Run => self.start_input(plugin_id, request, session, text, cx),
+            GateDecision::Ask { host_label } => cx.emit(PluginHostEvent::ApproveHost {
+                plugin_id: plugin_id.to_string(),
+                plugin_name: plugin_name.to_string(),
+                host_label,
+                key: GrantKey::of(&info),
+                capability: Capability::TerminalWrite,
+            }),
+            GateDecision::Queue => {}
+        }
+    }
+
+    /// Hands allowed input to the window holding the session.
+    fn start_input(
+        &mut self,
+        plugin_id: &str,
+        request: u32,
+        session: u64,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sessions.iter().any(|s| s.id == session) {
+            self.send_event(
+                plugin_id,
+                input_sent_event(request, Err("the session is closed".into())),
+            );
+            return;
+        }
+        cx.emit(PluginHostEvent::SendInput {
+            plugin_id: plugin_id.to_string(),
+            request,
+            session,
+            text,
+        });
+    }
+
+    /// The app typed (or couldn't type) a plugin's input.
+    pub fn answer_input(&self, plugin_id: &str, request: u32, result: Result<(), String>) {
+        self.send_event(plugin_id, input_sent_event(request, result));
+    }
+
+    /// Every saved host without credentials, for `hosts.list`.
+    fn saved_hosts(&self) -> Result<Vec<SavedHostInfo>, String> {
+        if !self.store.can_read_sealed() {
+            return Err("the vault is locked".into());
+        }
+        let groups: HashMap<i64, String> = self
+            .store
+            .groups()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|g| (g.id, g.name))
+            .collect();
+        let hosts = self.store.hosts().map_err(|e| e.to_string())?;
+        Ok(hosts
+            .into_iter()
+            .map(|h| SavedHostInfo {
+                id: h.id as u64,
+                label: h.label,
+                address: h.address,
+                port: h.port,
+                username: h.username,
+                group: h.group_id.and_then(|g| groups.get(&g).cloned()),
+                tags: h.tags,
+            })
+            .collect())
+    }
+
+    /// Replaces how `http.fetch` runs, for tests.
+    pub fn set_fetcher(&mut self, fetcher: Fetcher) {
+        self.fetcher = fetcher;
+    }
+
+    fn spawn_fetch(&mut self, plugin_id: &str, request: u32, fetch: Fetch) {
+        let in_flight = self.fetching.entry(plugin_id.to_string()).or_default();
+        if *in_flight >= HTTP_IN_FLIGHT {
+            self.send_event(
+                plugin_id,
+                http_done_event(
+                    request,
+                    Err(format!("at most {HTTP_IN_FLIGHT} requests at a time")),
+                ),
+            );
+            return;
+        }
+        *in_flight += 1;
+        append_line(
+            &self.registry.log_path(plugin_id),
+            &format!("http: {} {}", fetch.method, fetch.url),
+        );
+        let fetcher = self.fetcher.clone();
+        let done = self.fetch_done.0.clone();
+        let plugin_id = plugin_id.to_string();
+        std::thread::spawn(move || {
+            let result = fetcher(&fetch);
+            let _ = done.send((plugin_id, request, result));
+        });
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one effect's fields")]
+    fn request_password(
+        &mut self,
+        plugin_id: &str,
+        plugin_name: &str,
+        request: u32,
+        host: u64,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) {
+        let found = i64::try_from(host)
+            .ok()
+            .and_then(|id| self.store.host(id).ok().flatten());
+        let Some(saved) = found else {
+            self.send_event(
+                plugin_id,
+                credential_event(request, Err(format!("no saved host {host}"))),
+            );
+            return;
+        };
+        cx.emit(PluginHostEvent::RequestPassword {
+            plugin_id: plugin_id.to_string(),
+            plugin_name: plugin_name.to_string(),
+            request,
+            host_id: saved.id,
+            host_label: saved.label,
+            reason,
+        });
+    }
+
+    /// The user's answer to a password request: the login name and
+    /// password, or why not.
+    pub fn answer_credential(
+        &self,
+        plugin_id: &str,
+        request: u32,
+        result: Result<(String, &str), String>,
+    ) {
+        self.send_event(plugin_id, credential_event(request, result));
+    }
+
+    /// The file the user opened for a plugin, or why not. Files over
+    /// [`FILE_MAX`] are refused here.
+    pub fn answer_pick_open(
+        &self,
+        plugin_id: &str,
+        request: u32,
+        result: Result<(String, Vec<u8>), String>,
+    ) {
+        let result = result.and_then(|(name, data)| {
+            if data.len() > FILE_MAX {
+                Err("the file is over 8 MB".to_string())
+            } else {
+                Ok((name, data))
+            }
+        });
+        self.send_event(plugin_id, file_picked_event(request, result));
+    }
+
+    /// Where the user saved a plugin's file (its name only), or why not.
+    pub fn answer_pick_save(&self, plugin_id: &str, request: u32, result: Result<String, String>) {
+        self.send_event(plugin_id, file_saved_event(request, result));
     }
 
     fn request_watch(
@@ -764,12 +1064,12 @@ impl PluginHost {
         self.store
             .revoke_host(plugin_id, host_id, capability.as_str())?;
         self.gate.revoke(plugin_id, capability, host_id);
-        if capability == Capability::TerminalRead {
-            // Stops at once, unsent output included.
-            for session in self.sessions.iter().filter(|s| s.host_id == Some(host_id)) {
+        for session in self.sessions.iter().filter(|s| s.host_id == Some(host_id)) {
+            if capability == Capability::TerminalRead {
+                // Stops at once, unsent output included.
                 self.watchers.unwatch(plugin_id, session.id);
-                self.gate.forget_once(plugin_id, capability, session.id);
             }
+            self.gate.forget_once(plugin_id, capability, session.id);
         }
         Ok(())
     }
@@ -888,6 +1188,14 @@ impl PluginHost {
         let dev = self.registry.get(id).is_some_and(|p| p.dev);
         self.stop(id);
         self.registry.remove(id, &self.store)?;
+        if !dev {
+            // Its private folder goes with it; a dev unload keeps it for the
+            // installed copy.
+            let folder = self.plugin_data.join(id);
+            if folder.exists() {
+                std::fs::remove_dir_all(&folder)?;
+            }
+        }
         if dev {
             self.scan();
             if self.registry.get(id).is_some_and(|p| p.record.enabled) {

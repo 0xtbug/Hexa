@@ -31,6 +31,8 @@ fn instance(name: &str, granted: &[Permission]) -> (Instance, tempfile::TempDir)
         kv: Some(BTreeMap::new()),
         log_path: dir.path().join("plugin-test.log"),
         local: Some(Arc::new(Fixed)),
+        network: vec!["api.example.com".into(), "*.lab.example".into()],
+        files_dir: Some(dir.path().join("files")),
     };
     let instance = Instance::new(engine, &component, ctx).unwrap();
     (instance, dir)
@@ -68,12 +70,12 @@ fn event_reaches_plugin() {
 }
 
 #[test]
-fn manifest_accepts_only_api_0_4() {
+fn manifest_accepts_only_api_0_5() {
     assert_eq!(
-        Manifest::parse(&manifest("0.4")).unwrap().api,
-        ApiVersion::V0_4
+        Manifest::parse(&manifest("0.5")).unwrap().api,
+        ApiVersion::V0_5
     );
-    for old_or_new in ["0.3", "0.5"] {
+    for old_or_new in ["0.4", "0.6"] {
         let err = Manifest::parse(&manifest(old_or_new)).unwrap_err();
         assert!(format!("{err:#}").contains(old_or_new), "{err:#}");
     }
@@ -575,5 +577,226 @@ fn new_events_reach_plugin() {
             .iter()
             .any(|n| n.contains("TerminalOutput") && n.contains("hi")),
         "{notes:?}"
+    );
+}
+
+/// Whether a note starts with `prefix` and mentions `text`.
+fn noted(notes: &[String], prefix: &str, text: &str) -> bool {
+    notes
+        .iter()
+        .any(|n| n.starts_with(prefix) && n.contains(text))
+}
+
+#[test]
+fn new_calls_need_their_permissions() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[]);
+    for (click_id, prefix, permission) in [
+        ("input:5:ls\r", "input Err", "terminal.write"),
+        ("hosts-list", "hosts-list Err", "hosts.read"),
+        (
+            "fetch:GET:https://api.example.com/x",
+            "fetch Err",
+            "network",
+        ),
+        ("file-write:a.txt:hi", "file-write Err", "files"),
+        ("pick-open", "pick-open Err", "files"),
+        ("secret:3:deploy", "secret Err", "secrets.request"),
+    ] {
+        let (notes, effects) = click(&mut plugin, click_id);
+        assert!(noted(&notes, prefix, permission), "{click_id}: {notes:?}");
+        assert!(
+            effects.iter().all(|e| matches!(e, Effect::Notify(..))),
+            "{click_id}: {effects:?}"
+        );
+    }
+}
+
+#[test]
+fn new_permissions_and_their_risk() {
+    for (name, permission, risk) in [
+        ("hosts.read", Permission::HostsRead, Risk::Normal),
+        ("terminal.write", Permission::TerminalWrite, Risk::High),
+        ("network", Permission::Network, Risk::High),
+        ("files", Permission::Files, Risk::Normal),
+        ("secrets.request", Permission::SecretsRequest, Risk::High),
+    ] {
+        assert_eq!(Permission::parse(name), Some(permission));
+        assert_eq!(permission.risk(), risk, "{name}");
+        assert!(!permission.granted_by_default(), "{name}");
+    }
+}
+
+#[test]
+fn send_input_is_an_effect() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::TerminalWrite]);
+    let (notes, effects) = click(&mut plugin, "input:5:uptime\r");
+    assert!(notes.iter().any(|n| n == "input Ok(1)"), "{notes:?}");
+    assert!(
+        effects.contains(&Effect::SendInput {
+            request: 1,
+            session: 5,
+            text: "uptime\r".into(),
+        }),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn send_input_checks_size_and_session() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::TerminalWrite]);
+    let (notes, _) = click(&mut plugin, "big-input");
+    assert!(noted(&notes, "input Err", "64 KB"), "{notes:?}");
+    let (notes, _) = click(&mut plugin, "input:99:ls");
+    assert!(noted(&notes, "input Err", "no open session"), "{notes:?}");
+    let (mut local, _dir) = with_session(SessionKind::Local, &[Permission::TerminalWrite]);
+    let (notes, _) = click(&mut local, "input:5:ls");
+    assert!(
+        noted(
+            &notes,
+            "input Err",
+            "typing is only available for SSH and Telnet sessions"
+        ),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn hosts_list_is_an_effect() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::HostsRead]);
+    let (notes, effects) = click(&mut plugin, "hosts-list");
+    assert!(notes.iter().any(|n| n == "hosts-list Ok(1)"), "{notes:?}");
+    assert!(
+        effects.contains(&Effect::ListHosts { request: 1 }),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn fetch_goes_only_to_listed_https_hosts() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::Network]);
+    let (notes, effects) = click(&mut plugin, "fetch:GET:https://api.example.com/v1/x?y=1");
+    assert!(notes.iter().any(|n| n == "fetch Ok(1)"), "{notes:?}");
+    let fetch = effects.iter().find_map(|e| match e {
+        Effect::Fetch { request: 1, fetch } => Some(fetch.clone()),
+        _ => None,
+    });
+    let fetch = fetch.expect("a Fetch effect");
+    assert_eq!(fetch.method, "GET");
+    assert_eq!(fetch.url, "https://api.example.com/v1/x?y=1");
+    assert_eq!(
+        fetch.headers,
+        [("Accept".to_string(), "application/json".to_string())]
+    );
+    assert_eq!(fetch.body, b"ping");
+
+    let (notes, _) = click(&mut plugin, "fetch:POST:https://db.lab.example/q");
+    assert!(notes.iter().any(|n| n == "fetch Ok(2)"), "{notes:?}");
+
+    for (url, why) in [
+        ("http://api.example.com/x", "https"),
+        ("https://evil.example.org/x", "evil.example.org"),
+        ("https://lab.example/x", "lab.example"),
+        (
+            "https://api.example.com.evil.org/x",
+            "api.example.com.evil.org",
+        ),
+        ("https://user@evil.org/x", "evil.org"),
+        ("not a url", "https"),
+    ] {
+        let (notes, effects) = click(&mut plugin, &format!("fetch:GET:{url}"));
+        assert!(noted(&notes, "fetch Err", why), "{url}: {notes:?}");
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Fetch { .. })),
+            "{url}"
+        );
+    }
+    let (notes, _) = click(&mut plugin, "fetch:TRACE:https://api.example.com/x");
+    assert!(noted(&notes, "fetch Err", "TRACE"), "{notes:?}");
+    let (notes, _) = click(&mut plugin, "fetch:BIG:https://api.example.com/x");
+    assert!(noted(&notes, "fetch Err", "1 MB"), "{notes:?}");
+}
+
+#[test]
+fn files_live_in_the_plugin_folder() {
+    let (mut plugin, dir) = with_session(SessionKind::Ssh, &[Permission::Files]);
+    let (notes, _) = click(&mut plugin, "file-write:notes/today.txt:hello");
+    assert!(notes.iter().any(|n| n == "file-write Ok(())"), "{notes:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("files/notes/today.txt")).unwrap(),
+        "hello"
+    );
+    let (notes, _) = click(&mut plugin, "file-read:notes/today.txt");
+    assert!(
+        notes.iter().any(|n| n == "file-read Ok(\"hello\")"),
+        "{notes:?}"
+    );
+    click(&mut plugin, "file-write:top.txt:x");
+    let (notes, _) = click(&mut plugin, "file-list:");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n == "file-list Ok([\"notes/\", \"top.txt\"])"),
+        "{notes:?}"
+    );
+    let (notes, _) = click(&mut plugin, "file-remove:notes/today.txt");
+    assert!(notes.iter().any(|n| n == "file-remove Ok(())"), "{notes:?}");
+    let (notes, _) = click(&mut plugin, "file-read:notes/today.txt");
+    assert!(noted(&notes, "file-read Err", ""), "{notes:?}");
+}
+
+#[test]
+fn file_paths_and_sizes_are_checked() {
+    let (mut plugin, dir) = with_session(SessionKind::Ssh, &[Permission::Files]);
+    for bad in [
+        "../x",
+        "a/../../x",
+        "/etc/passwd",
+        "a//b",
+        "C:/x",
+        "a\\b",
+        ".",
+    ] {
+        let (notes, _) = click(&mut plugin, &format!("file-write:{bad}:x"));
+        assert!(
+            noted(&notes, "file-write Err", "path"),
+            "{bad:?}: {notes:?}"
+        );
+    }
+    let (notes, _) = click(&mut plugin, "file-big:big.bin");
+    assert!(noted(&notes, "file-write Err", "8 MB"), "{notes:?}");
+    assert!(!dir.path().join("files/big.bin").exists());
+}
+
+#[test]
+fn pickers_and_secrets_are_effects() {
+    let (mut plugin, _dir) = with_session(
+        SessionKind::Ssh,
+        &[Permission::Files, Permission::SecretsRequest],
+    );
+    let (_, effects) = click(&mut plugin, "pick-open");
+    assert!(
+        effects.contains(&Effect::PickOpen {
+            request: 1,
+            title: "Pick one".into(),
+        }),
+        "{effects:?}"
+    );
+    let (_, effects) = click(&mut plugin, "pick-save");
+    assert!(
+        effects.contains(&Effect::PickSave {
+            request: 2,
+            name: "out.txt".into(),
+            data: b"hello".to_vec(),
+        }),
+        "{effects:?}"
+    );
+    let (_, effects) = click(&mut plugin, "secret:3:deploy the site");
+    assert!(
+        effects.contains(&Effect::RequestPassword {
+            request: 3,
+            host: 3,
+            reason: "deploy the site".into(),
+        }),
+        "{effects:?}"
     );
 }

@@ -3,10 +3,12 @@
 //! [`Effect`] for the UI.
 
 use super::bindings::hexa::plugin::{
-    appearance, commands, decorations, events, host, hosts, local, remote, sessions, storage,
-    terminal, timers, types, ui,
+    appearance, commands, decorations, events, files, host, hosts, http, local, remote, secrets,
+    sessions, storage, terminal, timers, types, ui,
 };
-use super::{CommandSpec, DecorChange, Effect, HostEntry, KV_LIMIT, MAX_SYNC_ENTRIES, State};
+use super::{
+    CommandSpec, DecorChange, Effect, Fetch, HostEntry, KV_LIMIT, MAX_SYNC_ENTRIES, State,
+};
 use crate::{
     Panel, Permission, STATUS_SLOTS, SessionInfo, SessionKind, StatusItem, Widget, append_line,
     clip_panel, clip_status, short,
@@ -252,7 +254,9 @@ impl State {
     }
 
     /// The open session `id`, if it is one whose terminal Hexa can tap.
-    fn terminal_session(&self, id: u64) -> Result<&SessionInfo, String> {
+    /// The SSH or Telnet session `id`; `what` names the call in the error
+    /// ("terminal output", "typing").
+    fn terminal_session(&self, id: u64, what: &str) -> Result<&SessionInfo, String> {
         let session = self
             .sessions
             .iter()
@@ -261,7 +265,9 @@ impl State {
         if matches!(session.kind, SessionKind::Ssh | SessionKind::Telnet) {
             Ok(session)
         } else {
-            Err("terminal output is only available for SSH and Telnet sessions".into())
+            Err(format!(
+                "{what} is only available for SSH and Telnet sessions"
+            ))
         }
     }
 }
@@ -270,7 +276,7 @@ impl terminal::Host for State {
     fn watch(&mut self, session: u64) -> Result<u32, String> {
         self.traced("terminal.watch", format!("session {session}"), |this| {
             this.allowed(Permission::TerminalRead)?;
-            this.terminal_session(session)?;
+            this.terminal_session(session, "terminal output")?;
             let request = this.next_request();
             this.effects.push(Effect::Watch { request, session });
             Ok(request)
@@ -290,14 +296,35 @@ impl terminal::Host for State {
             format!("session {session}"),
             |this| {
                 this.allowed(Permission::TerminalPassword)?;
-                this.terminal_session(session)?;
+                this.terminal_session(session, "terminal output")?;
                 let request = this.next_request();
                 this.effects.push(Effect::SendPassword { request, session });
                 Ok(request)
             },
         )
     }
+
+    fn send_input(&mut self, session: u64, text: String) -> Result<u32, String> {
+        let detail = format!("session {session} ({} bytes)", text.len());
+        self.traced("terminal.send-input", detail, |this| {
+            this.allowed(Permission::TerminalWrite)?;
+            if text.len() > INPUT_MAX {
+                return Err("at most 64 KB of input per call".into());
+            }
+            this.terminal_session(session, "typing")?;
+            let request = this.next_request();
+            this.effects.push(Effect::SendInput {
+                request,
+                session,
+                text,
+            });
+            Ok(request)
+        })
+    }
 }
+
+/// Most bytes one `terminal.send-input` may type.
+const INPUT_MAX: usize = 64 * 1024;
 
 /// Field limits of the host form, which imported hosts must fit too.
 const LABEL_MAX: usize = 200;
@@ -365,6 +392,122 @@ impl hosts::Host for State {
                 group: clip(group, LABEL_MAX, &mut cut),
                 via,
                 entries,
+            });
+            Ok(request)
+        })
+    }
+
+    fn list(&mut self) -> Result<u32, String> {
+        self.traced("hosts.list", String::new(), |this| {
+            this.allowed(Permission::HostsRead)?;
+            let request = this.next_request();
+            this.effects.push(Effect::ListHosts { request });
+            Ok(request)
+        })
+    }
+}
+
+impl http::Host for State {
+    fn fetch(&mut self, request: http::Request) -> Result<u32, String> {
+        let detail = format!("{} {}", short(&request.method), short(&request.url));
+        self.traced("http.fetch", detail, |this| {
+            this.allowed(Permission::Network)?;
+            let method = request.method.to_ascii_uppercase();
+            if !crate::HTTP_METHODS.contains(&method.as_str()) {
+                return Err(format!("method {method} is not allowed"));
+            }
+            crate::allowed_url(&request.url, &this.ctx.network)?;
+            if request.body.len() > crate::HTTP_BODY_MAX {
+                return Err("a request body may be at most 1 MB".into());
+            }
+            if request
+                .headers
+                .iter()
+                .any(|(k, v)| k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n']))
+            {
+                return Err("a header name or value has a line break or colon".into());
+            }
+            let id = this.next_request();
+            this.effects.push(Effect::Fetch {
+                request: id,
+                fetch: Fetch {
+                    method,
+                    url: request.url,
+                    headers: request.headers,
+                    body: request.body,
+                },
+            });
+            Ok(id)
+        })
+    }
+}
+
+impl files::Host for State {
+    fn read(&mut self, path: String) -> Result<Vec<u8>, String> {
+        self.traced("files.read", short(&path), |this| {
+            crate::files::read(&this.files_root()?, &path)
+        })
+    }
+
+    fn write(&mut self, path: String, data: Vec<u8>) -> Result<(), String> {
+        let detail = format!("{} ({} bytes)", short(&path), data.len());
+        self.traced("files.write", detail, |this| {
+            crate::files::write(&this.files_root()?, &path, &data)
+        })
+    }
+
+    fn remove(&mut self, path: String) -> Result<(), String> {
+        self.traced("files.remove", short(&path), |this| {
+            crate::files::remove(&this.files_root()?, &path)
+        })
+    }
+
+    fn list(&mut self, dir: String) -> Result<Vec<String>, String> {
+        self.traced("files.list", short(&dir), |this| {
+            crate::files::list(&this.files_root()?, &dir)
+        })
+    }
+
+    fn pick_open(&mut self, title: String) -> Result<u32, String> {
+        self.traced("files.pick-open", short(&title), |this| {
+            this.allowed(Permission::Files)?;
+            let request = this.next_request();
+            this.effects.push(Effect::PickOpen { request, title });
+            Ok(request)
+        })
+    }
+
+    fn pick_save(&mut self, name: String, data: Vec<u8>) -> Result<u32, String> {
+        let detail = format!("{} ({} bytes)", short(&name), data.len());
+        self.traced("files.pick-save", detail, |this| {
+            this.allowed(Permission::Files)?;
+            if data.len() > crate::FILE_MAX {
+                return Err("a file may hold at most 8 MB".into());
+            }
+            let request = this.next_request();
+            this.effects.push(Effect::PickSave {
+                request,
+                name,
+                data,
+            });
+            Ok(request)
+        })
+    }
+}
+
+impl secrets::Host for State {
+    fn request_password(&mut self, host: u64, reason: String) -> Result<u32, String> {
+        let detail = format!("host {host}: {}", short(&reason));
+        self.traced("secrets.request-password", detail, |this| {
+            this.allowed(Permission::SecretsRequest)?;
+            if reason.trim().is_empty() {
+                return Err("say why the password is needed".into());
+            }
+            let request = this.next_request();
+            this.effects.push(Effect::RequestPassword {
+                request,
+                host,
+                reason: reason.chars().take(300).collect(),
             });
             Ok(request)
         })

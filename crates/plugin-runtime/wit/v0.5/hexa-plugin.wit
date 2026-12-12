@@ -1,4 +1,4 @@
-package hexa:plugin@0.4.0;
+package hexa:plugin@0.5.0;
 
 /// Shapes shared by the host and plugins.
 interface types {
@@ -180,6 +180,12 @@ interface terminal {
   /// password prompt. The plugin never sees the password. The answer
   /// arrives as `event.password-sent`.
   send-password: func(session: u64) -> result<u32, string>;
+  /// Permission `terminal.write`: types `text` into the session as if the
+  /// user had (add "\r" for Enter), at most 64 KB. The first input on a
+  /// host waits for the user's approval; the answer arrives as
+  /// `event.input-sent`. Fails right away when the session doesn't exist
+  /// or isn't SSH or Telnet.
+  send-input: func(session: u64, text: string) -> result<u32, string>;
 }
 
 /// Permission `hosts.write`: groups of hosts the plugin keeps up to date.
@@ -208,6 +214,85 @@ interface hosts {
   /// for an entry without a key, or over 2000 entries; fields longer than
   /// the host form allows are cut.
   sync: func(group: string, via: option<u64>, entries: list<entry>) -> result<u32, string>;
+
+  /// A saved host as `list` gives it: never its identity, password, key,
+  /// jump host or environment.
+  record saved-host {
+    id: u64,
+    label: string,
+    address: string,
+    port: u16,
+    username: option<string>,
+    group: option<string>,
+    tags: list<string>,
+  }
+
+  /// Permission `hosts.read`: every saved host. The answer arrives as
+  /// `event.hosts-listed`; it fails while the vault is locked.
+  %list: func() -> result<u32, string>;
+}
+
+/// Permission `network`: HTTPS requests to the hosts listed under
+/// `network` in `plugin.toml`.
+interface http {
+  record request {
+    /// GET, POST, PUT, PATCH, DELETE or HEAD.
+    method: string,
+    /// `https://` only; the host must be on the manifest's list.
+    url: string,
+    headers: list<tuple<string, string>>,
+    /// At most 1 MB.
+    body: list<u8>,
+  }
+
+  record response {
+    status: u16,
+    headers: list<tuple<string, string>>,
+    /// Cut at 1 MB.
+    body: list<u8>,
+  }
+
+  /// Sends the request; the answer arrives as `event.http-done`. Redirects
+  /// are not followed. Times out after 30 s; at most 4 at a time. Fails
+  /// right away for a URL that isn't https or whose host isn't listed.
+  fetch: func(request: request) -> result<u32, string>;
+}
+
+/// Permission `files`: a private folder, and files the user picks.
+interface files {
+  /// Paths are relative to the plugin's folder, separated by "/", without
+  /// "..". At most 8 MB a file and 64 MB in all.
+  read: func(path: string) -> result<list<u8>, string>;
+  write: func(path: string, data: list<u8>) -> result<_, string>;
+  remove: func(path: string) -> result<_, string>;
+  /// The names in a folder ("" for the top); folders end in "/".
+  %list: func(dir: string) -> result<list<string>, string>;
+
+  record picked {
+    /// The file's name, without its folder.
+    name: string,
+    data: list<u8>,
+  }
+
+  /// Shows the system's open dialog; the file (8 MB at most) arrives as
+  /// `event.file-picked`, or an error when the user cancels.
+  pick-open: func(title: string) -> result<u32, string>;
+  /// Shows the save dialog for `data`, suggesting `name`; the chosen file
+  /// name arrives as `event.file-saved`.
+  pick-save: func(name: string, data: list<u8>) -> result<u32, string>;
+}
+
+/// Permission `secrets.request`: one saved password, each time the user
+/// allows it in a dialog that names the plugin, the host and the reason.
+interface secrets {
+  record credential {
+    username: string,
+    password: string,
+  }
+
+  /// Asks for the password of saved host `host`; the answer arrives as
+  /// `event.credential`. Hosts that log in with a key give an error.
+  request-password: func(host: u64, reason: string) -> result<u32, string>;
 }
 
 /// Permission `appearance`: the window's backdrop. Color schemes come from
@@ -292,7 +377,10 @@ interface ui {
 interface events {
   use sessions.{session};
   use remote.{output};
-  use hosts.{summary};
+  use hosts.{summary, saved-host};
+  use http.{response};
+  use files.{picked};
+  use secrets.{credential};
 
   variant event {
     timer(u32),
@@ -317,6 +405,18 @@ interface events {
     password-sent(tuple<u32, result<_, string>>),
     /// The answer to `hosts.sync`.
     synced(tuple<u32, result<summary, string>>),
+    /// The answer to `terminal.send-input`.
+    input-sent(tuple<u32, result<_, string>>),
+    /// The answer to `hosts.list`.
+    hosts-listed(tuple<u32, result<list<saved-host>, string>>),
+    /// The answer to `http.fetch`.
+    http-done(tuple<u32, result<response, string>>),
+    /// The answer to `files.pick-open`.
+    file-picked(tuple<u32, result<picked, string>>),
+    /// The answer to `files.pick-save`: the chosen file's name.
+    file-saved(tuple<u32, result<string, string>>),
+    /// The answer to `secrets.request-password`.
+    credential(tuple<u32, result<credential, string>>),
   }
 }
 
@@ -334,6 +434,9 @@ world plugin {
   import terminal;
   import hosts;
   import appearance;
+  import http;
+  import files;
+  import secrets;
   import ui;
 
   /// Called once after loading.

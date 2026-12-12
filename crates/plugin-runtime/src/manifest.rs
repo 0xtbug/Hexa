@@ -12,26 +12,26 @@ use serde::Deserialize;
 use crate::Permission;
 
 /// The plugin API versions this Hexa runs, as `api` in the manifest.
-pub const SUPPORTED_APIS: &[&str] = &["0.4"];
+pub const SUPPORTED_APIS: &[&str] = &["0.5"];
 
 /// Which plugin API, and so which WIT world, a plugin was built for. A new
 /// API version adds a variant here and a folder under `wit/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ApiVersion {
-    V0_4,
+    V0_5,
 }
 
 impl ApiVersion {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            "0.4" => Some(Self::V0_4),
+            "0.5" => Some(Self::V0_5),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::V0_4 => "0.4",
+            Self::V0_5 => "0.5",
         }
     }
 }
@@ -51,6 +51,9 @@ pub struct Manifest {
     /// Terminal color schemes the plugin adds, as paths under `assets/` in
     /// the `themes/terminal.json` format. Needs the `appearance` permission.
     pub themes: Vec<String>,
+    /// The hosts `http.fetch` may reach, such as `api.github.com` or
+    /// `*.example.com`. Goes with the `network` permission.
+    pub network: Vec<String>,
 }
 
 /// `plugin.toml` as written, before checking.
@@ -68,6 +71,8 @@ struct Raw {
     min_hexa: Option<String>,
     #[serde(default)]
     themes: Vec<String>,
+    #[serde(default)]
+    network: Vec<String>,
     #[serde(default)]
     permissions: BTreeMap<String, bool>,
 }
@@ -90,6 +95,40 @@ fn theme_path_problem(path: &str) -> Option<String> {
             "theme {path:?} must be a .json file under assets/, such as \"assets/ocean.json\""
         ))
     }
+}
+
+/// Whether `host` is a plain lowercase host name with a dot, optionally
+/// after `*.` for its subdomains: `api.github.com`, `*.example.com`.
+fn valid_network_host(host: &str) -> bool {
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && l.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    name.contains('.') && name.len() <= 253 && name.split('.').all(label_ok)
+}
+
+/// The problems with `raw`'s network list: it and the `network`
+/// permission go together, and each entry is a host name.
+fn network_problems(raw: &Raw) -> Vec<String> {
+    let mut problems: Vec<String> = raw
+        .network
+        .iter()
+        .filter(|h| !valid_network_host(h))
+        .map(|h| format!("network host {h:?} must be a host name such as \"api.github.com\" or \"*.example.com\""))
+        .collect();
+    let permission = raw.permissions.get(Permission::Network.as_str()) == Some(&true);
+    if permission && raw.network.is_empty() {
+        problems.push("the \"network\" permission needs a network list of hosts".into());
+    }
+    if !permission && !raw.network.is_empty() {
+        problems.push("a network list needs the \"network\" permission".into());
+    }
+    problems
 }
 
 /// The problems with `raw`'s theme list: bad paths, and themes without the
@@ -135,6 +174,13 @@ impl Manifest {
                 SUPPORTED_APIS.join(", ")
             ));
         };
+        if let Some(problem) = network_problems(&raw).into_iter().next() {
+            anyhow::bail!(hexa_i18n::tf!(
+                "the plugin's network list is invalid: {}",
+                "daftar jaringan plugin ini tidak valid: {}",
+                problem
+            ));
+        }
         if let Some(problem) = theme_problems(&raw).into_iter().next() {
             anyhow::bail!(hexa_i18n::tf!(
                 "the plugin's themes are invalid: {}",
@@ -162,6 +208,7 @@ impl Manifest {
             min_hexa: raw.min_hexa,
             permissions,
             themes: raw.themes,
+            network: raw.network,
         })
     }
 
@@ -193,6 +240,7 @@ impl Manifest {
             }
         }
         problems.extend(theme_problems(&raw));
+        problems.extend(network_problems(&raw));
         problems
     }
 
@@ -213,7 +261,7 @@ mod tests {
 id = "dev.example.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.4"
+api = "0.5"
 description = "Falling snow and a pixel cat."
 author = "Example"
 homepage = "https://example.dev"
@@ -234,7 +282,7 @@ storage = false
         assert_eq!(m.id, "dev.example.snow-cat");
         assert_eq!(m.name, "Snow Cat");
         assert_eq!(m.version, "1.0.0");
-        assert_eq!(m.api, ApiVersion::V0_4);
+        assert_eq!(m.api, ApiVersion::V0_5);
         assert_eq!(m.description, "Falling snow and a pixel cat.");
         assert_eq!(m.author.as_deref(), Some("Example"));
         assert_eq!(m.homepage.as_deref(), Some("https://example.dev"));
@@ -244,10 +292,10 @@ storage = false
 
     #[test]
     fn rejects_other_api_version() {
-        let err = Manifest::parse(&FULL.replace("api = \"0.4\"", "api = \"9.0\""))
+        let err = Manifest::parse(&FULL.replace("api = \"0.5\"", "api = \"9.0\""))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("9.0") && err.contains("0.4"), "{err}");
+        assert!(err.contains("9.0") && err.contains("0.5"), "{err}");
     }
 
     #[test]
@@ -260,10 +308,10 @@ storage = false
 
     #[test]
     fn rejects_unknown_permission() {
-        let err = Manifest::parse(&format!("{FULL}network = true\n"))
+        let err = Manifest::parse(&format!("{FULL}telepathy = true\n"))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("network"), "{err}");
+        assert!(err.contains("telepathy"), "{err}");
     }
 
     fn with_themes(themes: &str, appearance: bool) -> String {
@@ -319,6 +367,60 @@ storage = false
                 !Manifest::problems(&text).is_empty(),
                 "{bad:?} not a problem"
             );
+        }
+    }
+
+    fn with_network(list: Option<&str>, permission: bool) -> String {
+        let mut text = FULL.to_string();
+        if let Some(list) = list {
+            text = text.replace(
+                "[permissions]",
+                &format!("network = {list}\n\n[permissions]"),
+            );
+        }
+        if permission {
+            text.push_str("network = true\n");
+        }
+        text
+    }
+
+    #[test]
+    fn parses_network_hosts() {
+        let m = Manifest::parse(&with_network(
+            Some(r#"["api.github.com", "*.example.com"]"#),
+            true,
+        ))
+        .unwrap();
+        assert_eq!(m.network, ["api.github.com", "*.example.com"]);
+        assert!(m.permissions.contains(&Permission::Network));
+    }
+
+    #[test]
+    fn network_list_and_permission_go_together() {
+        for text in [
+            with_network(Some(r#"["api.github.com"]"#), false),
+            with_network(None, true),
+            with_network(Some("[]"), true),
+        ] {
+            assert!(Manifest::parse(&text).is_err(), "{text}");
+            assert!(!Manifest::problems(&text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn network_hosts_are_plain_names() {
+        for bad in [
+            "https://x.com",
+            "x.com/path",
+            "*",
+            "*.com",
+            "x.com:443",
+            "",
+            "a b.com",
+            "*x.com",
+        ] {
+            let text = with_network(Some(&format!("[{bad:?}]")), true);
+            assert!(Manifest::parse(&text).is_err(), "{bad:?} accepted");
         }
     }
 

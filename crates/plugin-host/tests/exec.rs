@@ -32,6 +32,8 @@ fn plugin(granted: &[Permission]) -> (Instance, tempfile::TempDir) {
         kv: Some(BTreeMap::new()),
         log_path: dir.path().join("plugin-test.log"),
         local: None,
+        network: Vec::new(),
+        files_dir: None,
     };
     let mut instance = Instance::new(engine, &component, ctx).unwrap();
     instance.call_init().unwrap();

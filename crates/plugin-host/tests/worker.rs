@@ -25,6 +25,8 @@ fn spawn(name: &str, dir: &tempfile::TempDir, kv: Option<BTreeMap<String, Vec<u8
         kv,
         log_path: dir.path().join(format!("plugin-{name}.log")),
         local: None,
+        network: Vec::new(),
+        files_dir: None,
     };
     Worker::spawn(
         name.into(),
@@ -149,6 +151,8 @@ fn interval_timer_delivers_events() {
         kv: None,
         log_path: dir.path().join("plugin-events.log"),
         local: None,
+        network: Vec::new(),
+        files_dir: None,
     };
     let worker = Worker::spawn(
         "events".into(),

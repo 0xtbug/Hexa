@@ -1,4 +1,4 @@
-//! The Rust SDK for Hexa plugins (plugin API 0.4). Implement [`Plugin`] for
+//! The Rust SDK for Hexa plugins (plugin API 0.5). Implement [`Plugin`] for
 //! a type and pass it to [`export_plugin!`]; the host APIs are in [`host`],
 //! [`commands`], [`storage`], [`decorations`], [`timers`], [`sessions`],
 //! [`local`], [`remote`] and [`ui`]. Build with `cargo hexa build`, or
@@ -7,7 +7,7 @@
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../plugin-runtime/wit/v0.4",
+        path: "../plugin-runtime/wit/v0.5",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "__hexa_export_bindings",
@@ -21,7 +21,7 @@ pub mod ui;
 pub use bindings::WorldState;
 pub use bindings::hexa::plugin::events::Event;
 pub use bindings::hexa::plugin::{
-    appearance, commands, decorations, host, hosts, local, remote, sessions, storage, terminal, timers, types,
+    appearance, commands, decorations, files, host, hosts, http, secrets, local, remote, sessions, storage, terminal, timers, types,
 };
 pub use types::Level;
 
@@ -121,6 +121,38 @@ pub trait Plugin {
     fn on_synced(request: u32, result: Result<hosts::Summary, String>) {
         let _ = (request, result);
     }
+
+    /// The answer to [`terminal::send_input`]: an error when the user said
+    /// no or the session closed.
+    fn on_input_sent(request: u32, result: Result<(), String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`hosts::list`].
+    fn on_hosts_listed(request: u32, result: Result<Vec<hosts::SavedHost>, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`http::fetch`].
+    fn on_http_done(request: u32, result: Result<http::Response, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`files::pick_open`]: an error when the user cancelled.
+    fn on_file_picked(request: u32, result: Result<files::Picked, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`files::pick_save`]: the file's name.
+    fn on_file_saved(request: u32, result: Result<String, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`secrets::request_password`]. Keep the password only
+    /// as long as you need it.
+    fn on_credential(request: u32, result: Result<secrets::Credential, String>) {
+        let _ = (request, result);
+    }
 }
 
 /// Calls the [`Plugin`] method for `event`. Used by [`export_plugin!`].
@@ -143,6 +175,12 @@ pub fn dispatch<P: Plugin>(event: Event) {
         Event::TerminalOutput((session, text)) => P::on_terminal_output(session, text),
         Event::PasswordSent((request, result)) => P::on_password_sent(request, result),
         Event::Synced((request, result)) => P::on_synced(request, result),
+        Event::InputSent((request, result)) => P::on_input_sent(request, result),
+        Event::HostsListed((request, result)) => P::on_hosts_listed(request, result),
+        Event::HttpDone((request, result)) => P::on_http_done(request, result),
+        Event::FilePicked((request, result)) => P::on_file_picked(request, result),
+        Event::FileSaved((request, result)) => P::on_file_saved(request, result),
+        Event::Credential((request, result)) => P::on_credential(request, result),
     }
 }
 

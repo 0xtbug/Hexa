@@ -25,14 +25,17 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use hexa_plugin_runtime::{
     CallError, CommandSpec, Effect, Engine, Event, HostCtx, Instance, LocalSource, Manifest,
-    Permission, exec_done_event, load_component, password_prompt, password_sent_event,
-    session_activated_event, synced_event, terminal_output_event, watch_done_event,
+    Permission, credential_event, exec_done_event, file_picked_event, file_saved_event,
+    hosts_listed_event, http_done_event, input_sent_event, load_component, password_prompt,
+    password_sent_event, session_activated_event, synced_event, terminal_output_event,
+    watch_done_event,
 };
 use serde_json::{Value, json};
 
 pub use hexa_plugin_runtime::{
-    Backdrop, DecorChange, Disk, HostEntry, Level, LocalStats, Panel, RemoteOutput, SessionInfo,
-    SessionKind, StatusItem, SyncSummary, TraceEntry, Widget, WorldState,
+    Backdrop, DecorChange, Disk, Fetch, FetchResponse, HostEntry, Level, LocalStats, Panel,
+    RemoteOutput, SavedHostInfo, SessionInfo, SessionKind, StatusItem, SyncSummary, TraceEntry,
+    Widget, WorldState,
 };
 
 /// The plugin a crate builds with `cargo hexa build`.
@@ -118,6 +121,17 @@ pub struct Harness {
     backdrop: Option<(Backdrop, f32)>,
     /// The answer to the next sync, instead of the counted one.
     sync_result: Option<Result<SyncSummary, String>>,
+    /// Text typed into each session, in order.
+    typed: Vec<(u64, String)>,
+    saved_hosts: Vec<SavedHostInfo>,
+    /// Fake servers: a URL prefix and what it answers; the newest wins.
+    http: Vec<(String, Result<FetchResponse, String>)>,
+    fetches: Vec<Fetch>,
+    /// The file the next open dialog picks; `None` cancels it.
+    open_file: Option<(String, Vec<u8>)>,
+    saved_files: Vec<(String, Vec<u8>)>,
+    /// Saved hosts' logins: user and password.
+    credentials: HashMap<u64, (String, String)>,
     execs: Vec<(String, String)>,
     status: BTreeMap<u8, StatusItem>,
     panel: Option<Panel>,
@@ -134,7 +148,7 @@ pub struct Harness {
 impl Harness {
     /// Loads the plugin and runs its `init`. The API version and
     /// permissions come from the `plugin.toml` in the nearest folder above
-    /// `wasm`; without one it is a 0.4 plugin asking for every permission.
+    /// `wasm`; without one it is a 0.5 plugin asking for every permission.
     /// Like an installed plugin, it starts with every permission it asks
     /// for; [`Harness::grant`] narrows them.
     pub fn load(wasm: impl AsRef<Path>) -> Result<Harness> {
@@ -166,6 +180,11 @@ impl Harness {
             kv: Some(BTreeMap::new()),
             log_path: dir.path().join("plugin.log"),
             local: Some(local.clone()),
+            network: manifest
+                .as_ref()
+                .map(|m| m.network.clone())
+                .unwrap_or_default(),
+            files_dir: Some(dir.path().join("files")),
         };
         let instance = Instance::new(engine, &component, ctx)?;
         let mut harness = Harness {
@@ -187,6 +206,13 @@ impl Harness {
             synced: Vec::new(),
             backdrop: None,
             sync_result: None,
+            typed: Vec::new(),
+            saved_hosts: Vec::new(),
+            http: Vec::new(),
+            fetches: Vec::new(),
+            open_file: None,
+            saved_files: Vec::new(),
+            credentials: HashMap::new(),
             execs: Vec::new(),
             status: BTreeMap::new(),
             panel: None,
@@ -358,6 +384,65 @@ impl Harness {
     /// against the group's previous sync.
     pub fn sync_result(&mut self, result: Result<SyncSummary, String>) {
         self.sync_result = Some(result);
+    }
+
+    /// Text the plugin typed into each session, in order.
+    pub fn typed(&self) -> Vec<(u64, String)> {
+        self.typed.clone()
+    }
+
+    /// The saved hosts `hosts.list` answers with.
+    pub fn saved_hosts(&mut self, hosts: Vec<SavedHostInfo>) {
+        self.saved_hosts = hosts;
+    }
+
+    /// Requests to URLs starting with `prefix` answer `status` and `body`.
+    /// When several rules match, the newest wins.
+    pub fn on_http(&mut self, prefix: &str, status: u16, body: &[u8]) {
+        self.on_http_response(
+            prefix,
+            FetchResponse {
+                status,
+                headers: Vec::new(),
+                body: body.to_vec(),
+            },
+        );
+    }
+
+    pub fn on_http_response(&mut self, prefix: &str, response: FetchResponse) {
+        self.http.push((prefix.to_string(), Ok(response)));
+    }
+
+    /// Requests to URLs starting with `prefix` fail with `message`.
+    pub fn on_http_error(&mut self, prefix: &str, message: &str) {
+        self.http
+            .push((prefix.to_string(), Err(message.to_string())));
+    }
+
+    /// Every request the plugin sent, in order.
+    pub fn fetches(&self) -> Vec<Fetch> {
+        self.fetches.clone()
+    }
+
+    /// The file the next open dialog picks. Without one, it is cancelled.
+    pub fn pick_file(&mut self, name: &str, data: &[u8]) {
+        self.open_file = Some((name.to_string(), data.to_vec()));
+    }
+
+    /// Files saved through the save dialog: name and bytes.
+    pub fn saved_files(&self) -> Vec<(String, Vec<u8>)> {
+        self.saved_files.clone()
+    }
+
+    /// The saved host's login, for `secrets.request-password`.
+    pub fn set_credential(&mut self, host: u64, user: &str, password: &str) {
+        self.credentials
+            .insert(host, (user.to_string(), password.to_string()));
+    }
+
+    /// The plugin's private folder (`files`).
+    pub fn files_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("files")
     }
 
     /// What Hexa answers to `send-password`, checked in Hexa's order.
@@ -614,6 +699,64 @@ impl Harness {
                 self.answers.push(synced_event(request, result));
             }
             Effect::SetBackdrop { backdrop, opacity } => self.backdrop = Some((backdrop, opacity)),
+            Effect::SendInput {
+                request,
+                session,
+                text,
+            } => {
+                let result = if !self.sessions.iter().any(|s| s.id == session) {
+                    Err("the session is closed".to_string())
+                } else if !self.approve {
+                    Err("denied by the user".to_string())
+                } else {
+                    self.typed.push((session, text));
+                    Ok(())
+                };
+                self.answers.push(input_sent_event(request, result));
+            }
+            Effect::ListHosts { request } => {
+                let result = if self.vault_locked {
+                    Err("the vault is locked".to_string())
+                } else {
+                    Ok(self.saved_hosts.clone())
+                };
+                self.answers.push(hosts_listed_event(request, result));
+            }
+            Effect::Fetch { request, fetch } => {
+                let result = self
+                    .http
+                    .iter()
+                    .rev()
+                    .find(|(prefix, _)| fetch.url.starts_with(prefix.as_str()))
+                    .map(|(_, result)| result.clone())
+                    .unwrap_or_else(|| Err(format!("no fake server for {}", fetch.url)));
+                self.fetches.push(fetch);
+                self.answers.push(http_done_event(request, result));
+            }
+            Effect::PickOpen { request, .. } => {
+                let result = self.open_file.take().ok_or_else(|| "cancelled".to_string());
+                self.answers.push(file_picked_event(request, result));
+            }
+            Effect::PickSave {
+                request,
+                name,
+                data,
+            } => {
+                self.saved_files.push((name.clone(), data));
+                self.answers.push(file_saved_event(request, Ok(name)));
+            }
+            Effect::RequestPassword { request, host, .. } => {
+                let event = match self.credentials.get(&host) {
+                    None => credential_event(request, Err(format!("no saved host {host}"))),
+                    Some(_) if !self.approve => {
+                        credential_event(request, Err("denied by the user".into()))
+                    }
+                    Some((user, password)) => {
+                        credential_event(request, Ok((user.clone(), password.as_str())))
+                    }
+                };
+                self.answers.push(event);
+            }
         }
     }
 }

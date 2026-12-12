@@ -3,7 +3,7 @@
 //! tests can drive each API through `on-event`.
 
 use hexa_plugin_sdk::{
-    Event, Level, Plugin, appearance, export_plugin, host, hosts, local, remote, sessions, terminal, timers,
+    Event, Level, Plugin, appearance, export_plugin, files, host, http, secrets, hosts, local, remote, sessions, terminal, timers,
     ui,
 };
 
@@ -63,6 +63,13 @@ impl Plugin for Fixture {
                 ];
                 say(format!("sync {:?}", hosts::sync("Lab", Some(5), &entries)));
             }
+            "hosts-list" => say(format!("hosts-list {:?}", hosts::list())),
+            "pick-open" => say(format!("pick-open {:?}", files::pick_open("Pick one"))),
+            "pick-save" => say(format!("pick-save {:?}", files::pick_save("out.txt", b"hello"))),
+            "big-input" => {
+                let text = "x".repeat(64 * 1024 + 1);
+                say(format!("input {:?}", terminal::send_input(5, &text)));
+            }
             "sync-blank-key" => {
                 let entries = vec![entry(" ", "blank", "10.0.0.3")];
                 say(format!("sync {:?}", hosts::sync("Lab", None, &entries)));
@@ -95,6 +102,54 @@ impl Plugin for Fixture {
                     };
                     let opacity = opacity.parse().unwrap_or(f32::NAN);
                     say(format!("backdrop {:?}", appearance::set_backdrop(kind, opacity)));
+                }
+                // "input:<session>:<text>"
+                else if let Some(rest) = other.strip_prefix("input:")
+                    && let Some((session, text)) = rest.split_once(':')
+                {
+                    let session = session.parse().unwrap_or(0);
+                    say(format!("input {:?}", terminal::send_input(session, text)));
+                }
+                // "fetch:<method>:<url>"
+                else if let Some(rest) = other.strip_prefix("fetch:")
+                    && let Some((method, url)) = rest.split_once(':')
+                {
+                    let body = if method == "BIG" {
+                        vec![0u8; 1024 * 1024 + 1]
+                    } else {
+                        b"ping".to_vec()
+                    };
+                    let request = http::Request {
+                        method: if method == "BIG" { "POST".into() } else { method.into() },
+                        url: url.into(),
+                        headers: vec![("Accept".into(), "application/json".into())],
+                        body,
+                    };
+                    say(format!("fetch {:?}", http::fetch(&request)));
+                }
+                // "file-write:<path>:<text>", "file-read:<path>", "file-list:<dir>",
+                // "file-remove:<path>", "file-big:<path>"
+                else if let Some(rest) = other.strip_prefix("file-write:")
+                    && let Some((path, text)) = rest.rsplit_once(':')
+                {
+                    say(format!("file-write {:?}", files::write(path, text.as_bytes())));
+                } else if let Some(path) = other.strip_prefix("file-read:") {
+                    let read = files::read(path).map(|d| String::from_utf8_lossy(&d).into_owned());
+                    say(format!("file-read {read:?}"));
+                } else if let Some(dir) = other.strip_prefix("file-list:") {
+                    say(format!("file-list {:?}", files::list(dir)));
+                } else if let Some(path) = other.strip_prefix("file-remove:") {
+                    say(format!("file-remove {:?}", files::remove(path)));
+                } else if let Some(path) = other.strip_prefix("file-big:") {
+                    let data = vec![0u8; 8 * 1024 * 1024 + 1];
+                    say(format!("file-write {:?}", files::write(path, &data)));
+                }
+                // "secret:<host>:<reason>"
+                else if let Some(rest) = other.strip_prefix("secret:")
+                    && let Some((host, reason)) = rest.split_once(':')
+                {
+                    let host = host.parse().unwrap_or(0);
+                    say(format!("secret {:?}", secrets::request_password(host, reason)));
                 }
                 // "exec:<session>:<command>"
                 else if let Some(rest) = other.strip_prefix("exec:")

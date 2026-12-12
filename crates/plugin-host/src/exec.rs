@@ -16,6 +16,7 @@ pub const MAX_RUNNING: usize = 4;
 pub enum Capability {
     RemoteExec,
     TerminalRead,
+    TerminalWrite,
 }
 
 impl Capability {
@@ -24,6 +25,7 @@ impl Capability {
         match self {
             Self::RemoteExec => "remote.exec",
             Self::TerminalRead => "terminal.read",
+            Self::TerminalWrite => "terminal.write",
         }
     }
 }
@@ -71,13 +73,15 @@ enum Waiter {
     Exec(Pending),
     /// A `terminal.watch`: request id and session.
     Watch(u32, u64),
+    /// A `terminal.send-input`: request id, session and text.
+    Input(u32, u64, String),
 }
 
 impl Waiter {
     fn session(&self) -> u64 {
         match self {
             Self::Exec(pending) => pending.session,
-            Self::Watch(_, session) => *session,
+            Self::Watch(_, session) | Self::Input(_, session, _) => *session,
         }
     }
 }
@@ -103,6 +107,10 @@ pub struct Answered {
     pub watch_allowed: Vec<(u32, u64)>,
     /// Watches denied: request id and session.
     pub watch_denied: Vec<(u32, u64)>,
+    /// Input to type now: request id, session and text.
+    pub input_allowed: Vec<(u32, u64, String)>,
+    /// Input refused: request ids.
+    pub input_denied: Vec<u32>,
 }
 
 /// Which hosts each plugin may use each capability on, and the running
@@ -242,6 +250,25 @@ impl HostGate {
         )
     }
 
+    /// A `terminal.send-input`: `Run` when the host is already allowed.
+    pub fn request_input(
+        &mut self,
+        plugin_id: &str,
+        request: u32,
+        session: &SessionInfo,
+        text: &str,
+    ) -> GateDecision {
+        if self.allowed(plugin_id, Capability::TerminalWrite, session) {
+            return GateDecision::Run;
+        }
+        self.wait(
+            plugin_id,
+            Capability::TerminalWrite,
+            session,
+            Waiter::Input(request, session.id, text.to_string()),
+        )
+    }
+
     /// Takes a slot for the request, or queues it. Returns it if it may
     /// run now.
     fn admit(&mut self, pending: Pending) -> Option<Pending> {
@@ -281,6 +308,7 @@ impl HostGate {
                     Waiter::Watch(request, session) => {
                         answered.watch_denied.push((request, session));
                     }
+                    Waiter::Input(request, ..) => answered.input_denied.push(request),
                 }
             }
             return answered;
@@ -308,6 +336,9 @@ impl HostGate {
                 }
                 Waiter::Watch(request, session) => {
                     answered.watch_allowed.push((request, session));
+                }
+                Waiter::Input(request, session, text) => {
+                    answered.input_allowed.push((request, session, text));
                 }
             }
         }

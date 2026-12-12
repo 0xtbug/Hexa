@@ -3,8 +3,10 @@
 //! Hexa's host and the authors' test harness both run this code.
 
 mod appearance;
+mod files;
 mod log;
 mod manifest;
+mod net;
 mod permission;
 mod prompt;
 mod sessions;
@@ -24,10 +26,12 @@ mod runtime;
 pub use appearance::{Backdrop, MIN_OPACITY, plugin_opacity};
 #[cfg(feature = "engine")]
 pub use cache::sha256_hex;
+pub use files::{FILE_MAX, FOLDER_MAX};
 #[cfg(feature = "engine")]
 pub use local::{Disk, LocalSource, LocalStats, SystemSource};
 pub use log::append_line;
 pub use manifest::{ApiVersion, Manifest, SUPPORTED_APIS};
+pub use net::{HTTP_BODY_MAX, HTTP_IN_FLIGHT, HTTP_METHODS, HTTP_TIMEOUT_SECS, allowed_url};
 pub use permission::{Permission, Risk, new_permissions};
 pub use prompt::password_prompt;
 #[cfg(feature = "engine")]
@@ -37,6 +41,11 @@ pub use runtime::{
     SyncSummary, TICK_BUDGET, WorldState, exec_done_event, load_component, password_sent_event,
     session_activated_event, session_opened_event, synced_event, terminal_output_event,
     watch_done_event,
+};
+#[cfg(feature = "engine")]
+pub use runtime::{
+    Fetch, FetchResponse, SavedHostInfo, credential_event, file_picked_event, file_saved_event,
+    hosts_listed_event, http_done_event, input_sent_event,
 };
 pub use sessions::{RemoteOutput, SessionInfo, SessionKind};
 pub use theme::{SCHEMES_PER_FILE, ThemeScheme, parse_schemes};

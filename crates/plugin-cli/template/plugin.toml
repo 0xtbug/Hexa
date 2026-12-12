@@ -3,7 +3,7 @@ id = "com.example.my-plugin"
 name = "My Plugin"
 version = "0.1.0"
 # The plugin API this was built for.
-api = "0.4"
+api = "0.5"
 description = "What the plugin does, in one sentence."
 author = "Your name"
 

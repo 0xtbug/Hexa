@@ -31,6 +31,8 @@ fn events_worker(dir: &tempfile::TempDir) -> Worker {
         kv: None,
         log_path: dir.path().join("plugin-events.log"),
         local: None,
+        network: Vec::new(),
+        files_dir: None,
     };
     let worker = Worker::spawn(
         "events".into(),

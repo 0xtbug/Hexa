@@ -20,6 +20,8 @@ pub struct Rig {
     pub host: Entity<PluginHost>,
     pub events: Rc<RefCell<Vec<PluginHostEvent>>>,
     pub store: Rc<Store>,
+    /// Hexa's data folder for this rig.
+    pub data: PathBuf,
     _tmp: tempfile::TempDir,
 }
 
@@ -36,6 +38,7 @@ pub fn web(id: u64) -> SessionInfo {
 pub fn rig(cx: &mut TestAppContext) -> Rig {
     install(
         cx,
+        "",
         "",
         "",
         BTreeSet::from([
@@ -61,12 +64,44 @@ pub fn themed_rig(cx: &mut TestAppContext, grant: bool) -> Rig {
     if grant {
         approved.insert(Permission::Appearance);
     }
-    install(cx, "themes = [\"assets/ocean.json\"]\n", &theme, approved)
+    install(
+        cx,
+        "themes = [\"assets/ocean.json\"]\n",
+        &theme,
+        "",
+        approved,
+    )
+}
+
+/// The rig with every 0.5 permission asked for and approved: `hosts.read`,
+/// `terminal.write`, `network` (to `api.example.com`), `files` and
+/// `secrets.request`.
+pub fn full_rig(cx: &mut TestAppContext) -> Rig {
+    install(
+        cx,
+        "network = [\"api.example.com\"]\n",
+        "",
+        "\"hosts.read\" = true\n\"terminal.write\" = true\nnetwork = true\nfiles = true\n\"secrets.request\" = true\n",
+        BTreeSet::from([
+            Permission::Sessions,
+            Permission::HostsRead,
+            Permission::TerminalWrite,
+            Permission::Network,
+            Permission::Files,
+            Permission::SecretsRequest,
+        ]),
+    )
 }
 
 /// Installs the `events` fixture; with a non-empty `theme`, it is written
 /// to `assets/ocean.json` and the plugin asks for `appearance`.
-fn install(cx: &mut TestAppContext, top: &str, theme: &str, approved: BTreeSet<Permission>) -> Rig {
+fn install(
+    cx: &mut TestAppContext,
+    top: &str,
+    theme: &str,
+    permissions: &str,
+    approved: BTreeSet<Permission>,
+) -> Rig {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("src");
     std::fs::create_dir_all(source.join("assets")).unwrap();
@@ -79,9 +114,9 @@ fn install(cx: &mut TestAppContext, top: &str, theme: &str, approved: BTreeSet<P
     std::fs::write(
         source.join("plugin.toml"),
         format!(
-            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.4\"\n{top}\n\
+            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.5\"\n{top}\n\
              [permissions]\nsessions = true\n\"terminal.read\" = true\n\
-             \"terminal.password\" = true\n\"hosts.write\" = true\n{appearance}"
+             \"terminal.password\" = true\n\"hosts.write\" = true\n{appearance}{permissions}"
         ),
     )
     .unwrap();
@@ -93,7 +128,7 @@ fn install(cx: &mut TestAppContext, top: &str, theme: &str, approved: BTreeSet<P
     .unwrap();
     let store = Rc::new(Store::open_in_memory().unwrap());
     let data = tmp.path().join("data");
-    let host = cx.new(|cx| PluginHost::new(store.clone(), data, cx));
+    let host = cx.new(|cx| PluginHost::new(store.clone(), data.clone(), cx));
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|app| {
@@ -111,6 +146,7 @@ fn install(cx: &mut TestAppContext, top: &str, theme: &str, approved: BTreeSet<P
         host,
         events,
         store,
+        data,
         _tmp: tmp,
     }
 }

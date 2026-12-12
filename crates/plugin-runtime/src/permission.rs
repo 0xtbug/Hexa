@@ -16,6 +16,11 @@ pub enum Permission {
     TerminalPassword,
     HostsWrite,
     Appearance,
+    HostsRead,
+    TerminalWrite,
+    Network,
+    Files,
+    SecretsRequest,
 }
 
 /// How much a permission lets a plugin do, for the install dialog.
@@ -28,7 +33,7 @@ pub enum Risk {
 }
 
 impl Permission {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 16] = [
         Self::Commands,
         Self::Storage,
         Self::Decorations,
@@ -40,6 +45,11 @@ impl Permission {
         Self::TerminalPassword,
         Self::HostsWrite,
         Self::Appearance,
+        Self::HostsRead,
+        Self::TerminalWrite,
+        Self::Network,
+        Self::Files,
+        Self::SecretsRequest,
     ];
 
     /// The name used in `plugin.toml` and in the store.
@@ -56,6 +66,11 @@ impl Permission {
             Self::TerminalPassword => "terminal.password",
             Self::HostsWrite => "hosts.write",
             Self::Appearance => "appearance",
+            Self::HostsRead => "hosts.read",
+            Self::TerminalWrite => "terminal.write",
+            Self::Network => "network",
+            Self::Files => "files",
+            Self::SecretsRequest => "secrets.request",
         }
     }
 
@@ -110,12 +125,37 @@ impl Permission {
                 "Change the window background and add color themes",
                 "Mengubah latar jendela dan menambah tema warna",
             ),
+            Self::HostsRead => hexa_i18n::t(
+                "See your saved hosts: names, addresses, users and tags, never passwords or keys",
+                "Melihat host tersimpan: nama, alamat, user, dan tag, tanpa password atau kunci",
+            ),
+            Self::TerminalWrite => hexa_i18n::t(
+                "Type anything into your terminals, on servers you approve",
+                "Mengetik apa pun ke terminal kamu, di server yang kamu izinkan",
+            ),
+            Self::Network => hexa_i18n::t(
+                "Send data over the internet to the sites it lists",
+                "Mengirim data lewat internet ke situs yang dicantumkannya",
+            ),
+            Self::Files => hexa_i18n::t(
+                "Keep files in its own folder, and open or save files you pick",
+                "Menyimpan file di foldernya sendiri, dan membuka atau menyimpan file yang kamu pilih",
+            ),
+            Self::SecretsRequest => hexa_i18n::t(
+                "Ask for a saved password; you approve each request",
+                "Meminta password tersimpan; kamu menyetujui setiap permintaan",
+            ),
         }
     }
 
     pub fn risk(self) -> Risk {
         match self {
-            Self::RemoteExec | Self::TerminalRead | Self::TerminalPassword => Risk::High,
+            Self::RemoteExec
+            | Self::TerminalRead
+            | Self::TerminalPassword
+            | Self::TerminalWrite
+            | Self::Network
+            | Self::SecretsRequest => Risk::High,
             _ => Risk::Normal,
         }
     }
@@ -156,7 +196,7 @@ mod tests {
         for p in Permission::ALL {
             assert_eq!(Permission::parse(p.as_str()), Some(p));
         }
-        assert_eq!(Permission::parse("network"), None);
+        assert_eq!(Permission::parse("telepathy"), None);
         assert!(Permission::Commands.granted_by_default());
         assert!(Permission::Storage.granted_by_default());
         assert!(!Permission::Decorations.granted_by_default());

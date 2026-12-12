@@ -19,7 +19,7 @@ use crate::log::append_line;
 /// The plugin world, generated from the WIT of the API version Hexa runs.
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit/v0.4",
+        path: "wit/v0.5",
         world: "plugin",
         additional_derives: [PartialEq],
     });
@@ -87,6 +87,41 @@ pub struct HostCtx {
     pub log_path: PathBuf,
     /// Where `local.stats()` reads from; `None` makes it fail.
     pub local: Option<Arc<dyn LocalSource>>,
+    /// The manifest's `network` list.
+    pub network: Vec<String>,
+    /// The plugin's private folder for `files`; `None` makes those calls
+    /// fail.
+    pub files_dir: Option<PathBuf>,
+}
+
+/// An `http.fetch` request, checked: an allowed https URL, a known method,
+/// a body within [`crate::HTTP_BODY_MAX`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fetch {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// What an `http.fetch` got back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FetchResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// A saved host as `hosts.list` gives it: no credentials.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedHostInfo {
+    pub id: u64,
+    pub label: String,
+    pub address: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub group: Option<String>,
+    pub tags: Vec<String>,
 }
 
 /// Most entries one `hosts.sync` may carry.
@@ -209,6 +244,40 @@ pub enum Effect {
         backdrop: crate::Backdrop,
         opacity: f32,
     },
+    /// Type `text` into a session once the host is approved; answered with
+    /// `input-sent`.
+    SendInput {
+        request: u32,
+        session: u64,
+        text: String,
+    },
+    /// List saved hosts; answered with `hosts-listed`.
+    ListHosts {
+        request: u32,
+    },
+    /// Send an HTTP request; answered with `http-done`.
+    Fetch {
+        request: u32,
+        fetch: Fetch,
+    },
+    /// Show the open dialog; answered with `file-picked`.
+    PickOpen {
+        request: u32,
+        title: String,
+    },
+    /// Show the save dialog for `data`; answered with `file-saved`.
+    PickSave {
+        request: u32,
+        name: String,
+        data: Vec<u8>,
+    },
+    /// Ask the user for a saved host's password; answered with
+    /// `credential`.
+    RequestPassword {
+        request: u32,
+        host: u64,
+        reason: String,
+    },
 }
 
 /// `session-activated`: the active session changed (`None`: none is).
@@ -241,6 +310,12 @@ fn event_name(event: &Event) -> &'static str {
         Event::TerminalOutput(_) => "terminal-output",
         Event::PasswordSent(_) => "password-sent",
         Event::Synced(_) => "synced",
+        Event::InputSent(_) => "input-sent",
+        Event::HostsListed(_) => "hosts-listed",
+        Event::HttpDone(_) => "http-done",
+        Event::FilePicked(_) => "file-picked",
+        Event::FileSaved(_) => "file-saved",
+        Event::Credential(_) => "credential",
     }
 }
 
@@ -291,6 +366,64 @@ pub fn terminal_output_event(session: u64, text: String) -> Event {
 /// The answer to `terminal.send-password`.
 pub fn password_sent_event(request: u32, result: Result<(), String>) -> Event {
     Event::PasswordSent((request, result))
+}
+
+/// The answer to `terminal.send-input`.
+pub fn input_sent_event(request: u32, result: Result<(), String>) -> Event {
+    Event::InputSent((request, result))
+}
+
+/// The answer to `hosts.list`.
+pub fn hosts_listed_event(request: u32, result: Result<Vec<SavedHostInfo>, String>) -> Event {
+    use bindings::hexa::plugin::hosts::SavedHost;
+    let result = result.map(|hosts| {
+        hosts
+            .into_iter()
+            .map(|h| SavedHost {
+                id: h.id,
+                label: h.label,
+                address: h.address,
+                port: h.port,
+                username: h.username,
+                group: h.group,
+                tags: h.tags,
+            })
+            .collect()
+    });
+    Event::HostsListed((request, result))
+}
+
+/// The answer to `http.fetch`.
+pub fn http_done_event(request: u32, result: Result<FetchResponse, String>) -> Event {
+    use bindings::hexa::plugin::http::Response;
+    let result = result.map(|r| Response {
+        status: r.status,
+        headers: r.headers,
+        body: r.body,
+    });
+    Event::HttpDone((request, result))
+}
+
+/// The answer to `files.pick-open`: the file's name and bytes.
+pub fn file_picked_event(request: u32, result: Result<(String, Vec<u8>), String>) -> Event {
+    use bindings::hexa::plugin::files::Picked;
+    Event::FilePicked((request, result.map(|(name, data)| Picked { name, data })))
+}
+
+/// The answer to `files.pick-save`: the chosen file's name.
+pub fn file_saved_event(request: u32, result: Result<String, String>) -> Event {
+    Event::FileSaved((request, result))
+}
+
+/// The answer to `secrets.request-password`. The password is copied into
+/// the plugin; the caller's copy should be zeroized.
+pub fn credential_event(request: u32, result: Result<(String, &str), String>) -> Event {
+    use bindings::hexa::plugin::secrets::Credential;
+    let result = result.map(|(username, password)| Credential {
+        username,
+        password: password.to_string(),
+    });
+    Event::Credential((request, result))
 }
 
 /// The answer to `hosts.sync`.
@@ -397,6 +530,15 @@ impl State {
     }
 
     /// A line in the plugin's own log.
+    /// The private folder, once `files` is granted.
+    pub(crate) fn files_root(&self) -> Result<PathBuf, String> {
+        self.allowed(Permission::Files)?;
+        self.ctx
+            .files_dir
+            .clone()
+            .ok_or_else(|| "files are unavailable here".to_string())
+    }
+
     pub(crate) fn warn(&self, text: &str) {
         append_line(&self.ctx.log_path, &format!("warning: {text}"));
     }

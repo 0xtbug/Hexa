@@ -357,6 +357,30 @@ impl Workspace {
                 }
                 return;
             }
+            PluginHostEvent::SendInput {
+                plugin_id,
+                request,
+                session,
+                text,
+            } => {
+                let terminal = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id().as_u64() == *session)
+                    .map(|tab| tab.terminal(cx));
+                if let Some(terminal) = terminal {
+                    let result = match terminal {
+                        Some(terminal) => {
+                            terminal.update(cx, |t, cx| t.send_input(text.as_bytes(), cx));
+                            Ok(())
+                        }
+                        None => Err("the session is closed".to_string()),
+                    };
+                    self.plugins
+                        .update(cx, |host, _| host.answer_input(plugin_id, *request, result));
+                }
+                return;
+            }
             PluginHostEvent::HostsSynced {
                 plugin_name,
                 summary,
@@ -480,9 +504,153 @@ impl Workspace {
                 cx,
             ),
             // Handled above.
+            PluginHostEvent::PickOpen {
+                plugin_id,
+                plugin_name,
+                request,
+                title,
+            } => pick_open(
+                host,
+                plugin_id.clone(),
+                format!("{plugin_name}: {title}"),
+                *request,
+                cx,
+            ),
+            PluginHostEvent::PickSave {
+                plugin_id,
+                request,
+                name,
+                data,
+                ..
+            } => pick_save(host, plugin_id.clone(), name, data.clone(), *request, cx),
+            PluginHostEvent::RequestPassword {
+                plugin_id,
+                plugin_name,
+                request,
+                host_id,
+                host_label,
+                reason,
+            } => self.ask_password(
+                plugin_id.clone(),
+                plugin_name,
+                *request,
+                *host_id,
+                host_label,
+                reason,
+                window,
+                cx,
+            ),
             PluginHostEvent::SendPassword { .. }
+            | PluginHostEvent::SendInput { .. }
             | PluginHostEvent::HostsSynced { .. }
             | PluginHostEvent::SetBackdrop { .. } => {}
+        }
+    }
+
+    /// Asks whether a plugin may have a saved host's password, and hands it
+    /// over only on Allow. Nothing is remembered: each request asks.
+    #[allow(clippy::too_many_arguments, reason = "one dialog's inputs")]
+    fn ask_password(
+        &mut self,
+        plugin_id: String,
+        plugin_name: &str,
+        request: u32,
+        host_id: i64,
+        host_label: &str,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title: SharedString = hexa_i18n::tf!(
+            "Give {} the password for {}?",
+            "Berikan password {} ke {}?",
+            host_label,
+            plugin_name
+        )
+        .into();
+        let text: SharedString = hexa_i18n::tf!(
+            "It says: \u{201c}{}\u{201d}. The plugin gets the password itself and can keep or send it anywhere it is allowed to. Allow only if you trust it with this server.",
+            "Alasannya: \u{201c}{}\u{201d}. Plugin menerima password-nya langsung dan bisa menyimpan atau mengirimnya ke mana pun yang diizinkan. Izinkan hanya jika Anda memercayainya untuk server ini.",
+            reason
+        )
+        .into();
+        let ws = cx.entity().downgrade();
+        let once = Once::default();
+        let answer = Rc::new(move |allow: bool, cx: &mut App| {
+            if !once.take() {
+                return;
+            }
+            let plugin_id = plugin_id.clone();
+            let _ = ws.update(cx, |ws, cx| {
+                let result = if allow {
+                    ws.saved_password(host_id, cx)
+                } else {
+                    Err("denied by the user".to_string())
+                };
+                let result = result
+                    .as_ref()
+                    .map(|(user, password)| (user.clone(), password.as_str()))
+                    .map_err(Clone::clone);
+                ws.plugins.update(cx, |host, _| {
+                    host.answer_credential(&plugin_id, request, result)
+                });
+            });
+        });
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
+            alert
+                .title(title.clone())
+                .description(text.clone())
+                .confirm()
+                .ok_text(hexa_i18n::t("Allow", "Izinkan"))
+                .cancel_text(hexa_i18n::t("Deny", "Tolak"))
+                .on_ok(move |_, _, cx| {
+                    ok(true, cx);
+                    true
+                })
+                .on_cancel(move |_, _, cx| {
+                    cancel(false, cx);
+                    true
+                })
+                .on_close(move |_, _, cx| close(false, cx))
+        });
+    }
+
+    /// The login name and password a saved host connects with.
+    fn saved_password(
+        &mut self,
+        host_id: i64,
+        cx: &mut Context<Self>,
+    ) -> Result<(String, Zeroizing<String>), String> {
+        if !self.vault.read(cx).is_unlocked() {
+            return Err("the vault is locked".into());
+        }
+        let host = self
+            .store
+            .host(host_id)
+            .map_err(|e| e.to_string())?
+            .ok_or("the host was deleted")?;
+        let (username, identity) = self
+            .store
+            .effective_login(&host)
+            .map_err(|e| e.to_string())?;
+        let identity = identity.ok_or("the host has no saved login")?;
+        let record_user = self
+            .store
+            .identities()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|r| r.id == identity)
+            .and_then(|r| r.username);
+        let username = username
+            .or(record_user)
+            .ok_or("the host has no user name")?;
+        match self.vault.update(cx, |vault, _| vault.secret(identity)) {
+            Ok(Secret::Password(password)) => Ok((username, password)),
+            Ok(Secret::Key(_)) => {
+                Err("the host logs in with a key; plugins only get passwords".into())
+            }
+            Err(err) => Err(err.to_string()),
         }
     }
 
@@ -686,6 +854,17 @@ fn approve_host(
                 "Plugin melihat semua yang tampil di sesi ini, termasuk rahasia apa pun yang tercetak di sana.",
             ),
         ),
+        Capability::TerminalWrite => (
+            hexa_i18n::tf!(
+                "Let {plugin} type into the terminal on {server}?",
+                "Izinkan {plugin} mengetik ke terminal di {server}?"
+            )
+            .into(),
+            hexa_i18n::t(
+                "It can type anything there as if it were you, including commands that change or delete things.",
+                "Plugin bisa mengetik apa pun di sana seolah-olah Anda, termasuk perintah yang mengubah atau menghapus sesuatu.",
+            ),
+        ),
     };
     let once = Once::default();
     let answer = Rc::new(move |approval: Approval, cx: &mut App| {
@@ -742,4 +921,85 @@ fn approve_host(
                     }),
             )
     });
+}
+
+/// Shows the open dialog for a plugin and sends it the file's name and
+/// bytes; it never learns the folder.
+fn pick_open(
+    host: WeakEntity<PluginHost>,
+    plugin_id: String,
+    title: String,
+    request: u32,
+    cx: &mut App,
+) {
+    let paths = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(title.into()),
+    });
+    cx.spawn(async move |cx| {
+        let picked = match paths.await {
+            Ok(Ok(Some(paths))) => paths.into_iter().next(),
+            _ => None,
+        };
+        let result = match picked {
+            None => Err("cancelled".to_string()),
+            Some(path) => match std::fs::metadata(&path) {
+                Ok(meta) if meta.len() > hexa_plugin_host::FILE_MAX as u64 => {
+                    Err("the file is over 8 MB".to_string())
+                }
+                _ => std::fs::read(&path)
+                    .map(|data| {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        (name, data)
+                    })
+                    .map_err(|e| e.to_string()),
+            },
+        };
+        let _ = host.update(cx, |host, _| {
+            host.answer_pick_open(&plugin_id, request, result)
+        });
+    })
+    .detach();
+}
+
+/// Shows the save dialog for a plugin's file and writes it where the user
+/// chose; the plugin gets only the file's name.
+fn pick_save(
+    host: WeakEntity<PluginHost>,
+    plugin_id: String,
+    name: &str,
+    data: Vec<u8>,
+    request: u32,
+    cx: &mut App,
+) {
+    let home = dirs_home();
+    let path = cx.prompt_for_new_path(&home, Some(name));
+    cx.spawn(async move |cx| {
+        let result = match path.await {
+            Ok(Ok(Some(path))) => std::fs::write(&path, &data)
+                .map(|()| {
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                })
+                .map_err(|e| e.to_string()),
+            _ => Err("cancelled".to_string()),
+        };
+        let _ = host.update(cx, |host, _| {
+            host.answer_pick_save(&plugin_id, request, result)
+        });
+    })
+    .detach();
+}
+
+/// Where save dialogs start.
+fn dirs_home() -> std::path::PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default()
 }

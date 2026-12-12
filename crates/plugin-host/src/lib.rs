@@ -7,6 +7,7 @@ mod decor_view;
 mod dev;
 mod exec;
 mod host;
+mod http;
 mod inspector;
 mod registry;
 mod terminal;
@@ -22,6 +23,7 @@ pub use exec::{
     Pending as ExecPending, run as run_exec,
 };
 pub use host::{CommandBook, PluginCommand, PluginHost, PluginHostEvent};
+pub use http::{Fetcher, curl_args, curl_fetch, parse_response};
 pub use registry::{Installed, Pending, Registry};
 pub use terminal::{OutputBuffer, OutputTap, Watchers, strip_escapes};
 pub use ui_state::UiState;
