@@ -1,10 +1,10 @@
 # Plugins
 
-Status: plugin API **0.5** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, panels and dialogs, reading terminal output, typing the login password at a prompt, typing into terminals, reading and syncing hosts, HTTPS requests to listed hosts, a private folder and file dialogs, asking for a saved password, the window backdrop and color themes, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.5 plugins only; a plugin built for 0.4 is refused at install and must be rebuilt with the 0.5 SDK (its calls are the same). Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin-runtime/wit/v0.5`](../crates/plugin-runtime/wit/v0.5).
+Status: plugin API **0.6** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, up to four panels and dialogs, reading terminal output (local shells and serial ports included), typing the login password at a prompt, typing into terminals, reading and syncing hosts, HTTPS requests to listed hosts, a private folder and file dialogs, asking for a saved password, the window backdrop and color themes, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.6 plugins only; a plugin built for 0.5 is refused at install and must be rebuilt with the 0.6 SDK. Two calls changed: `set-panel` and `clear-panel` take a panel id, and a status item's `opens-panel` names the panel to open instead of being a flag; `ui::PanelBuilder` and `ui::status` hide both (they use the panel `main`). Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin-runtime/wit/v0.6`](../crates/plugin-runtime/wit/v0.6).
 
 Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins): System Monitor, Auto Sudo, Proxmox Import and the examples (Hello Command, Snow Cat) are there.
 
-## What plugins can do in 0.5
+## What plugins can do in 0.6
 
 | Interface | Permission | Risk | What it does |
 |---|---|---|---|
@@ -12,15 +12,15 @@ Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/H
 | `commands` | `commands` (granted) | | Add entries to the `Ctrl+K` / `⌘K` palette, shown as "Plugin name: title". |
 | `storage` | `storage` (granted) | | A key/value store of up to 1 MB per plugin, encrypted with the vault key. While the vault is locked, `get` returns nothing and `set` fails. |
 | `timers` | none | | `set-interval` and `set-timeout` (at least 250 ms), delivered as `timer` events. |
-| `ui` | `ui` (granted) | | Up to 3 status bar items (80 characters each); one panel in the side bar built from headings, text, stats, bars, charts (120 points), buttons, inputs, toggles and separators (200 widgets, redrawn at most 10 times a second); confirm and prompt dialogs. |
+| `ui` | `ui` (granted) | | Up to 3 status bar items (80 characters each); up to 4 panels in the side bar, each with an id, built from headings, text, stats, bars, charts (120 points), buttons, inputs, toggles, separators, clickable rows (100 per list) and images from the plugin's `assets/` folder (200 widgets, redrawn at most 10 times a second per plugin); confirm and prompt dialogs. |
 | `sessions` | `sessions` (granted) | | The open sessions (SSH, Telnet, serial, local) and which tab is active, never addresses or credentials. |
 | `local` | `local.stats` (asked) | | This PC's CPU, memory, swap, disks, network totals and uptime, sampled once a second. |
 | `remote` | `remote.exec` (asked) | **high** | Run a command on an SSH session's server and get its exit code, stdout and stderr (1 MB each). Hexa asks once per server; see below. |
 | `decorations` | `decorations` (asked) | | Particles (snow) and pixel-art sprites drawn over the window by Hexa, at most 500 particles and 16 sprites per plugin. |
-| `terminal` | `terminal.read` (asked) | **high** | `watch` and `unwatch` an SSH or Telnet session's output, approved per host like `remote.exec`. |
+| `terminal` | `terminal.read` (asked) | **high** | `watch` and `unwatch` any session's output (SSH, Telnet, serial, local shell), approved per host like `remote.exec`, or per session for those with no saved host. |
 | `terminal` | `terminal.password` (asked) | **high** | `send-password`: Hexa types the session's saved login password at the prompt on screen. The plugin never sees it. |
 | `hosts` | `hosts.write` (asked) | | `sync`: make the plugin's own host group hold a list of hosts (up to 2,000), each with a key, label, address, port, username and tags. |
-| `terminal` | `terminal.write` (asked) | **high** | `send-input`: type text (up to 64 KB a call) into an SSH or Telnet session, approved per host like `remote.exec`. |
+| `terminal` | `terminal.write` (asked) | **high** | `send-input`: type text (up to 64 KB a call) into any session, approved per host like `remote.exec`, or per session for those with no saved host. |
 | `hosts` | `hosts.read` (asked) | | `list`: the saved hosts with id, label, address, port, username, group and tags; never passwords or keys. |
 | `http` | `network` (asked) | **high** | `fetch`: an HTTPS request to a host listed under `network` in `plugin.toml`. |
 | `files` | `files` (asked) | | `read`, `write`, `remove` and `list` in the plugin's own folder; `pick-open` and `pick-save` show Hexa's file dialogs. |
@@ -52,15 +52,17 @@ Calls that wait on something (a command on a server, a dialog) return a request 
 
 **Commands on servers.** The first time a plugin runs a command on a server, Hexa asks: allow always, allow once, or deny. "Always" is kept per saved host and listed on the Plugins page under "Runs commands on", with a Revoke button; quick connections only get once or deny. At most 4 commands per plugin run at a time. Every command is written to the plugin's log with the session it ran on. The install dialog shows `remote.exec` in red: it can run any command on the servers you approve.
 
-**Reading terminals.** `watch` works on SSH and Telnet sessions; local shells and serial ports fail with "terminal output is only available for SSH and Telnet sessions". The first watch on a server asks, as for commands, with its own answer: allowing commands on a server doesn't allow reading its terminal. "Always" is listed on the Plugins page under "Reads terminal on". Output comes as text with escape sequences removed and `\r\n` turned into `\n`, gathered per session and sent at most every 100 ms, at most 64 KB at a time; past that, the oldest text is dropped and the batch starts with `[… N bytes skipped]`. Revoking a server or closing the session stops the output at once, text not yet sent included.
+**Reading terminals.** `watch` works on every kind of session. The first watch on a server asks, as for commands, with its own answer: allowing commands on a server doesn't allow reading its terminal. "Always" is listed on the Plugins page under "Reads terminal on". Output comes as text with escape sequences removed and `\r\n` turned into `\n`, gathered per session and sent at most every 100 ms, at most 64 KB at a time; past that, the oldest text is dropped and the batch starts with `[… N bytes skipped]`. Revoking a server or closing the session stops the output at once, text not yet sent included. A local shell or serial port has no saved host, so Hexa asks again for each session and offers only "allow once"; the dialog says in red that a local shell runs commands on this PC with the user's rights, outside the plugin's sandbox.
 
-**Typing the password.** `send-password` only works on a session the plugin watches. Hexa then checks, in order: the session is open; it logged in with a saved vault identity (not a password typed on the connection page); the vault is unlocked; the identity is a password, not a key; and the line under the cursor ends with `:`, mentions "password", and, if it says "password for <name>", names the user the session logged in as; ssh's own `user@host's password:` prompt is always refused, since it logs in to another server. Only then does it type the password and Enter. Each failure answers with its reason, such as "the vault is locked" or "the prompt is for another user". Two risks remain, and the install dialog's red label is there for them: after a nested `ssh` to another server as a user of the same name, that server's sudo prompt gets this session's password, and any program can print a line that looks like a prompt.
+**Typing the password.** `send-password` only works on an SSH or Telnet session the plugin watches. Hexa then checks, in order: the session is open; it logged in with a saved vault identity (not a password typed on the connection page); the vault is unlocked; the identity is a password, not a key; and the line under the cursor ends with `:`, mentions "password", and, if it says "password for <name>", names the user the session logged in as; ssh's own `user@host's password:` prompt is always refused, since it logs in to another server. Only then does it type the password and Enter. Each failure answers with its reason, such as "the vault is locked" or "the prompt is for another user". Two risks remain, and the install dialog's red label is there for them: after a nested `ssh` to another server as a user of the same name, that server's sudo prompt gets this session's password, and any program can print a line that looks like a prompt.
 
 **Host groups.** `sync(group, via, entries)` makes the plugin's group `group` hold exactly `entries`: hosts are added for new keys, updated when their label, address, port, username or tags changed, and deleted when their key is gone. New hosts connect through the host of session `via` (a jump host), none for a quick connection. Hexa never touches hosts the user made, hosts moved out of the group, or what the user changed on a synced host (identity, color, snippet and the rest); set the username and identity once on the group. The vault must be unlocked, since host names and addresses are encrypted. Hexa notifies "Plugin: 3 added, 1 updated, 0 removed" and refreshes the host list. Removing the plugin keeps the hosts and the group as ordinary ones.
 
 **Window background and themes.** `set-backdrop(backdrop, opacity)` changes every Hexa window at once and is saved as if the user had picked it in **Settings → Appearance → Window background**; Hexa says which plugin changed it, and the user changes it back there (removing the plugin doesn't undo it). `opacity` is how solid the window's own surfaces stay (background, title bar, tab bar, side bar and lists; dialogs, menus and buttons stay solid); values from 0.0 to 1.0 are accepted and raised to 0.5, anything else fails. Mica and Mica Alt need Windows 11; elsewhere they show as blurred. Color schemes are files, not calls: list them in `plugin.toml` as `themes = ["assets/ocean.json"]`, in the format of Hexa's [`themes/terminal.json`](../themes/terminal.json) (up to 32 schemes per file). While the plugin is enabled, they appear in every scheme list (Terminal appearance, the host form), and since Hexa takes its window colors from the session in front, they theme the whole window. A scheme whose name is already taken (built-in, the user's themes folder, another plugin) is skipped with a line in the plugin's log. Disabling or removing the plugin removes its schemes; sessions using one go back to Hexa's own colors at the next start, and get it back if the plugin returns.
 
-**Typing into terminals.** `send-input` sends text as if typed, including `\r` for Enter and control characters, so it can run any command the logged-in user can. It works on SSH and Telnet sessions, asks per server like `remote.exec` with its own answer, and "Always" is listed on the Plugins page under "Types into terminals on". It doesn't need a watch: a plugin can type without reading.
+**Typing into terminals.** `send-input` sends text as if typed, including `\r` for Enter and control characters, so it can run any command the logged-in user can. It works on every kind of session, asks per server like `remote.exec` with its own answer (per session, "once" only, for local shells and serial ports, as for watching), and "Always" is listed on the Plugins page under "Types into terminals on". It doesn't need a watch: a plugin can type without reading.
+
+**Panels.** `set-panel(id, title, widgets)` shows or replaces the panel `id` (1 to 32 lowercase letters, digits and dashes) and `clear-panel(id)` removes it. A plugin shows at most 4 at once; a fifth id fails until one is cleared. The side bar lists every plugin's panels by plugin name and title. A status item's `opens-panel` names the panel a click opens (`none` opens nothing). A `rows` widget is a list of up to 100 rows, each with a title, an optional detail line under it and an optional text on the right; clicking one sends `click(row id)`. An `image` widget shows a file from the plugin's own `assets/` folder (PNG, JPEG, GIF, WebP or SVG, at most 1 MB) at 1 to 512 pixels each way; Hexa checks the file when the panel is set, and a path outside `assets/` fails. In the harness, `panel()` is the panel `main` and `panel_by_id(id)` any other.
 
 **Saved hosts.** `hosts.list` answers with every saved host, including ones other plugins synced, with its id, label, address, port, username, group name and tags. Passwords, keys and identities are never part of it. Since labels and addresses are encrypted, it fails with "the vault is locked" while the vault is locked.
 
@@ -188,12 +190,12 @@ The manifest declares what a plugin needs. On install, Hexa lists the permission
 | `sessions` | Seeing which sessions are open and which tab is active, and being told when they open or close (granted without asking). | 0.2 |
 | `local.stats` | This PC's CPU, memory, disk and network use. | 0.2 |
 | `remote.exec` | Running commands on servers the user approves, per server. | 0.2 |
-| `terminal.read` | Reading SSH and Telnet output in batches, per server. | 0.3 |
+| `terminal.read` | Reading terminal output in batches, per server (local shells and serial ports since 0.6, per session). | 0.3 |
 | `terminal.password` | Having Hexa type the session's saved login password at a prompt. | 0.3 |
 | `hosts.write` | Keeping a group of hosts the plugin owns. | 0.3 |
 | `appearance` | Changing the window backdrop, and adding color schemes. | 0.4 |
 | `hosts.read` | Reading the saved hosts (labels, addresses, groups; never passwords or keys). | 0.5 |
-| `terminal.write` | Typing into SSH and Telnet sessions, per server. | 0.5 |
+| `terminal.write` | Typing into terminals, per server (local shells and serial ports since 0.6, per session). | 0.5 |
 | `network` | HTTPS requests to the hosts listed in the manifest. | 0.5 |
 | `files` | A private folder, and other files only through dialogs the user answers. | 0.5 |
 | `secrets.request` | Asking for one saved password; the user approves each request. | 0.5 |
@@ -242,7 +244,7 @@ Events are delivered on a background queue, never on the UI thread. A slow plugi
 
 ### Terminal
 
-Done in 0.3 as `watch`, `unwatch` and `send-password`; see [What plugins can do](#what-plugins-can-do-in-05). 0.5 added free typing (`terminal.write`). Later: output of local shells and serial ports.
+Done in 0.3 as `watch`, `unwatch` and `send-password`; see [What plugins can do](#what-plugins-can-do-in-06). 0.5 added free typing (`terminal.write`), and 0.6 opened both to local shells and serial ports, asked per session.
 
 ### Host sources
 
@@ -250,11 +252,11 @@ Done in 0.3 as `hosts.sync` into a group the plugin owns; Proxmox Import uses it
 
 ### UI
 
-Done in 0.2 as status items, one panel per plugin, and confirm and prompt dialogs; see [What plugins can do](#what-plugins-can-do-in-05). Plugins describe UI as data and Hexa renders it with its own components, so it follows the theme, the language setting, and keyboard rules. Later: lists, rows and images in panels, and more than one panel per plugin.
+Done in 0.2 as status items, one panel per plugin, and confirm and prompt dialogs; see [What plugins can do](#what-plugins-can-do-in-06). Plugins describe UI as data and Hexa renders it with its own components, so it follows the theme, the language setting, and keyboard rules. 0.6 added clickable rows, images from the plugin's `assets/` folder, and up to four panels per plugin.
 
 ### Appearance
 
-Done in 0.4: `appearance.set-backdrop` and the manifest's `themes` list, also a plain **Window background** setting in Settings → Appearance; see [Window background and themes](#what-plugins-can-do-in-05). Full UI themes in GPUI Kit's format were left out: Hexa's window already takes its colors from the terminal scheme in front, so a scheme is the theme.
+Done in 0.4: `appearance.set-backdrop` and the manifest's `themes` list, also a plain **Window background** setting in Settings → Appearance; see [Window background and themes](#what-plugins-can-do-in-06). Full UI themes in GPUI Kit's format were left out: Hexa's window already takes its colors from the terminal scheme in front, so a scheme is the theme.
 
 ### Decorations
 
@@ -309,7 +311,7 @@ A per-plugin key-value store, kept in `hexa.db` and sealed with the vault key li
 
 ### Secrets
 
-Done in 0.5 as `request-password`; see [Saved passwords](#what-plugins-can-do-in-05). Only passwords are handed out; private keys stay in the vault.
+Done in 0.5 as `request-password`; see [Saved passwords](#what-plugins-can-do-in-06). Only passwords are handed out; private keys stay in the vault.
 
 ## Performance rules
 
@@ -324,7 +326,8 @@ Done in 0.5 as `request-password`; see [Saved passwords](#what-plugins-can-do-in
 3. **Terminal and host sources** (done in 0.3, which replaced 0.2): watching SSH and Telnet output, typing the saved password at a prompt, and plugin-owned host groups, with Auto Sudo and Proxmox Import in the catalog.
 4. **Appearance** (done in 0.4, which replaced 0.3): the window backdrop and plugin color schemes, also a plain setting in Settings, with the Glass example in the catalog. Particles and sprites came in 0.1.
 5. **The rest of the permissions** (done in 0.5, which replaced 0.4): typing into terminals, reading the host list, HTTPS to listed hosts, a private folder and file dialogs, and asking for a saved password.
-6. **Distribution** (done, no API change): the catalog on the Plugins page with install and update, checked against an index the catalog signs.
+6. **Panels and local terminals** (done in 0.6, which replaced 0.5): rows, images and up to four panels per plugin; reading and typing into local shells and serial ports, asked per session.
+7. **Distribution** (done, no API change): the catalog on the Plugins page with install and update, checked against an index the catalog signs.
 
 ## Open questions
 
