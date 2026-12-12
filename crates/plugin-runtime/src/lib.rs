@@ -3,6 +3,7 @@
 //! Hexa's host and the authors' test harness both run this code.
 
 mod appearance;
+mod author;
 mod catalog;
 #[cfg(feature = "engine")]
 mod files;
@@ -26,6 +27,7 @@ mod local;
 mod runtime;
 
 pub use appearance::{Backdrop, MIN_OPACITY, plugin_opacity};
+pub use author::{SIGNATURE_FILE, folder_files, key_fingerprint, sign_package, verify_package};
 pub use catalog::{
     CATALOG_KEY, CATALOG_URL, CatalogEntry, INDEX_ENTRIES_MAX, INDEX_MAX, Index, PACKAGE_MAX,
     newer, public_key, sha256_hex, sign_index, verify_index,

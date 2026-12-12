@@ -189,6 +189,9 @@ const MIGRATIONS: &[&str] = &[
         pin TEXT NOT NULL
     );
 "#,
+    r#"
+    ALTER TABLE plugins ADD COLUMN author_key TEXT;
+"#,
 ];
 
 pub struct Store {
@@ -914,9 +917,9 @@ impl Store {
     }
 
     pub fn plugins(&self) -> Result<Vec<PluginRecord>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, version, enabled, granted, wasm_hash FROM plugins ORDER BY id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, version, enabled, granted, wasm_hash, author_key FROM plugins ORDER BY id",
+        )?;
         let rows = stmt.query_map([], |r| {
             let granted: String = r.get(3)?;
             Ok(PluginRecord {
@@ -929,6 +932,7 @@ impl Store {
                     .map(str::to_owned)
                     .collect(),
                 wasm_hash: r.get(4)?,
+                author_key: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -937,14 +941,15 @@ impl Store {
     /// Adds the plugin or replaces what is stored for its id.
     pub fn save_plugin(&self, plugin: &PluginRecord) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO plugins (id, version, enabled, granted, wasm_hash)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO plugins (id, version, enabled, granted, wasm_hash, author_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 plugin.id,
                 plugin.version,
                 plugin.enabled,
                 plugin.granted.join(","),
-                plugin.wasm_hash
+                plugin.wasm_hash,
+                plugin.author_key
             ],
         )?;
         Ok(())
@@ -1347,6 +1352,7 @@ mod tests {
             enabled: true,
             granted: vec!["commands".into(), "decorations".into()],
             wasm_hash: "abc".into(),
+            author_key: Some("key=".into()),
         }
     }
 

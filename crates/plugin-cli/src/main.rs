@@ -10,7 +10,10 @@ mod pack;
 use std::path::Path;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+
+/// The environment variable holding an author's secret key, for `pack`.
+const AUTHOR_KEY_ENV: &str = "HEXA_AUTHOR_KEY";
 
 const USAGE: &str = "\
 cargo hexa: make and build Hexa plugins
@@ -19,11 +22,12 @@ Usage:
   cargo hexa new <name> [--id <id>]   make a plugin from the template
   cargo hexa check                    list every problem in plugin.toml
   cargo hexa build                    build target/hexa/plugin.wasm
-  cargo hexa pack                     build, then write <id>-<version>.hexa-plugin
+  cargo hexa pack [--key <file>]      build, then write <id>-<version>.hexa-plugin,
+                                      signed with your author key (or $HEXA_AUTHOR_KEY)
+  cargo hexa keygen <file>            write a new signing key, print its public key
   cargo hexa dev                      rebuild on every save, for Hexa's development mode
 
 For the catalog's release workflow:
-  cargo hexa keygen <file>            write a new catalog signing key, print its public key
   cargo hexa index <index.json> <package> <url>
                                       add a package to the index and sign it with $HEXA_CATALOG_KEY";
 
@@ -84,9 +88,36 @@ fn run(args: &[String]) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some("pack") => {
+            // The author key: `--key <file>`, or its contents in
+            // $HEXA_AUTHOR_KEY (for CI).
+            let secret = match args.iter().position(|a| a == "--key") {
+                Some(ix) => {
+                    let Some(file) = args.get(ix + 1) else {
+                        anyhow::bail!("usage: cargo hexa pack [--key <file>]");
+                    };
+                    Some(zeroize::Zeroizing::new(
+                        std::fs::read_to_string(file)
+                            .with_context(|| format!("reading the key {file}"))?,
+                    ))
+                }
+                None => std::env::var(AUTHOR_KEY_ENV)
+                    .ok()
+                    .map(zeroize::Zeroizing::new),
+            };
             build::build(here)?;
-            let out = pack::pack(here, hexa_plugin_runtime::PLUGIN_SIZE_LIMIT)?;
+            let out = pack::pack(
+                here,
+                hexa_plugin_runtime::PLUGIN_SIZE_LIMIT,
+                secret.as_deref().map(String::as_str),
+            )?;
             println!("packed {}", out.display());
+            if let Some(secret) = &secret {
+                let key = hexa_plugin_runtime::public_key(secret)?;
+                println!(
+                    "signed with the author key {}",
+                    hexa_plugin_runtime::key_fingerprint(&key)
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         Some("keygen") => {

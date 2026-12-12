@@ -152,6 +152,24 @@ pub fn sign_index(json: &[u8], secret: &str) -> Result<String> {
     Ok(BASE64.encode(key.sign(json).to_bytes()))
 }
 
+/// Signs `message` with `secret` (a base64 32-byte seed); base64.
+pub(crate) fn sign_bytes(message: &[u8], secret: &str) -> Result<String> {
+    Ok(BASE64.encode(signing_key(secret)?.sign(message).to_bytes()))
+}
+
+/// Checks the base64 `sig` over `message` with the base64 `key`.
+pub(crate) fn verify_bytes(message: &[u8], sig: &str, key: &str) -> Result<()> {
+    let key: [u8; 32] = decode(key.trim())?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("the key isn't 32 bytes"))?;
+    let key = VerifyingKey::from_bytes(&key)?;
+    let sig: [u8; 64] = decode(sig.trim())?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("the signature isn't 64 bytes"))?;
+    key.verify_strict(message, &Signature::from_bytes(&sig))
+        .map_err(|_| anyhow::anyhow!("the signature doesn't match"))
+}
+
 /// The public key (base64) for `secret`.
 pub fn public_key(secret: &str) -> Result<String> {
     Ok(BASE64.encode(signing_key(secret)?.verifying_key().to_bytes()))

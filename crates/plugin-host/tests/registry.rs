@@ -385,3 +385,100 @@ fn dev_wasm_prefers_target_hexa() {
     std::fs::remove_file(dev.join("plugin.wasm")).unwrap();
     assert_eq!(dev_wasm(&dev), None);
 }
+
+const AUTHOR: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+const STRANGER: &str = "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA=";
+
+/// `source` with a `plugin.sig` by `secret` over its files.
+fn signed_source(root: &Path, version: &str, secret: &str) -> PathBuf {
+    let dir = source(root, version, &["commands"]);
+    let dir = {
+        let to = root.join(format!("signed-{version}-{}", &secret[..4]));
+        std::fs::rename(&dir, &to).unwrap();
+        to
+    };
+    let files = hexa_plugin_host::folder_files(&dir).unwrap();
+    let sig = hexa_plugin_host::sign_package("dev.test.hello", version, &files, secret).unwrap();
+    std::fs::write(dir.join(hexa_plugin_host::SIGNATURE_FILE), sig).unwrap();
+    dir
+}
+
+fn install(registry: &mut Registry, store: &Store, source: &Path) -> anyhow::Result<()> {
+    let pending = registry.prepare_install(source)?;
+    registry.commit_install(pending, all(&[Permission::Commands]), store)
+}
+
+#[test]
+fn a_signed_package_remembers_its_author() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    let pending = registry
+        .prepare_install(&signed_source(tmp.path(), "1.0.0", AUTHOR))
+        .unwrap();
+    let key = hexa_plugin_host::public_key(AUTHOR).unwrap();
+    assert_eq!(pending.author_key.as_deref(), Some(key.as_str()));
+    assert!(!pending.same_author, "nothing installed yet");
+    registry
+        .commit_install(pending, all(&[Permission::Commands]), &store)
+        .unwrap();
+    assert_eq!(store.plugins().unwrap()[0].author_key, Some(key.clone()));
+
+    let update = registry
+        .prepare_install(&signed_source(tmp.path(), "1.1.0", AUTHOR))
+        .unwrap();
+    assert!(update.same_author);
+    update.discard();
+}
+
+#[test]
+fn an_update_by_another_key_or_unsigned_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    install(
+        &mut registry,
+        &store,
+        &signed_source(tmp.path(), "1.0.0", AUTHOR),
+    )
+    .unwrap();
+    for source in [
+        signed_source(tmp.path(), "1.1.0", STRANGER),
+        source(tmp.path(), "1.2.0", &["commands"]),
+    ] {
+        let err = format!("{:#}", registry.prepare_install(&source).err().unwrap());
+        assert!(err.contains("remove the plugin"), "{err}");
+    }
+    assert_eq!(registry.installed()[0].manifest.version, "1.0.0");
+}
+
+#[test]
+fn a_tampered_package_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = Registry::new(tmp.path().join("data"));
+    let dir = signed_source(tmp.path(), "1.0.0", AUTHOR);
+    std::fs::write(dir.join("assets/readme.txt"), "changed").unwrap();
+    let err = format!("{:#}", registry.prepare_install(&dir).err().unwrap());
+    assert!(err.contains("signature"), "{err}");
+}
+
+#[test]
+fn an_unsigned_plugin_can_start_signing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut registry = Registry::new(tmp.path().join("data"));
+    install(
+        &mut registry,
+        &store,
+        &source(tmp.path(), "1.0.0", &["commands"]),
+    )
+    .unwrap();
+    assert_eq!(store.plugins().unwrap()[0].author_key, None);
+    install(
+        &mut registry,
+        &store,
+        &signed_source(tmp.path(), "1.1.0", AUTHOR),
+    )
+    .unwrap();
+    assert!(store.plugins().unwrap()[0].author_key.is_some());
+}

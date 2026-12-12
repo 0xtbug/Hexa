@@ -1,16 +1,19 @@
 //! `cargo hexa pack`: a built plugin as a `.hexa-plugin` file.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use hexa_plugin_runtime::Manifest;
+use hexa_plugin_runtime::{Manifest, SIGNATURE_FILE, sign_package};
 use zip::write::SimpleFileOptions;
 
 /// Writes `<id>-<version>.hexa-plugin` in `dir` from `plugin.toml`, the
-/// built `plugin.wasm` and `assets/`. Refuses when the files add up to more
+/// built `plugin.wasm` and `assets/`, signed with the author's `secret` key
+/// (from `cargo hexa keygen`) when one is given: Hexa then only takes
+/// updates signed with the same key. Refuses when the files add up to more
 /// than `limit` bytes, the most Hexa unpacks.
-pub fn pack(dir: &Path, limit: u64) -> Result<PathBuf> {
+pub fn pack(dir: &Path, limit: u64, secret: Option<&str>) -> Result<PathBuf> {
     let manifest = Manifest::load(dir)?;
     let mut files: Vec<(String, PathBuf)> = vec![
         ("plugin.toml".into(), dir.join("plugin.toml")),
@@ -33,9 +36,17 @@ pub fn pack(dir: &Path, limit: u64) -> Result<PathBuf> {
     let file = std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?;
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut contents = BTreeMap::new();
     for (name, path) in &files {
+        contents.insert(name.clone(), std::fs::read(path)?);
+    }
+    if let Some(secret) = secret {
+        let sig = sign_package(&manifest.id, &manifest.version, &contents, secret)?;
+        contents.insert(SIGNATURE_FILE.to_string(), sig.into_bytes());
+    }
+    for (name, bytes) in &contents {
         zip.start_file(name.as_str(), options)?;
-        zip.write_all(&std::fs::read(path)?)?;
+        zip.write_all(bytes)?;
     }
     zip.finish()?;
     Ok(out)
@@ -77,7 +88,7 @@ mod tests {
     fn pack_writes_manifest_wasm_and_assets() {
         let tmp = tempfile::tempdir().unwrap();
         built(tmp.path());
-        let out = pack(tmp.path(), 1 << 20).unwrap();
+        let out = pack(tmp.path(), 1 << 20, None).unwrap();
         assert_eq!(out, tmp.path().join("dev.me.x-1.2.0.hexa-plugin"));
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let mut names: Vec<String> = (0..zip.len())
@@ -88,10 +99,29 @@ mod tests {
     }
 
     #[test]
+    fn a_key_signs_the_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        built(tmp.path());
+        let secret = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+        let out = pack(tmp.path(), 1 << 20, Some(secret)).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        let mut files = std::collections::BTreeMap::new();
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+            files.insert(entry.name().to_string(), bytes);
+        }
+        assert!(files.contains_key(hexa_plugin_runtime::SIGNATURE_FILE));
+        let key = hexa_plugin_runtime::verify_package("dev.me.x", "1.2.0", &files).unwrap();
+        assert_eq!(key, Some(hexa_plugin_runtime::public_key(secret).unwrap()));
+    }
+
+    #[test]
     fn pack_refuses_over_limit() {
         let tmp = tempfile::tempdir().unwrap();
         built(tmp.path());
-        let err = pack(tmp.path(), 1200).unwrap_err();
+        let err = pack(tmp.path(), 1200, None).unwrap_err();
         assert!(format!("{err:#}").contains("1200"), "{err:#}");
         assert!(!tmp.path().join("dev.me.x-1.2.0.hexa-plugin").exists());
     }

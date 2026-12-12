@@ -27,7 +27,7 @@ use crate::inspector::InspectorView;
 use crate::registry::{Installed, Pending};
 use crate::worker::Status;
 use crate::{CatalogEntry, SUPPORTED_APIS, newer};
-use crate::{Manifest, Permission};
+use crate::{Manifest, Permission, key_fingerprint};
 
 /// How often CPU and memory figures refresh while the page shows.
 const REFRESH: Duration = Duration::from_secs(2);
@@ -312,7 +312,15 @@ impl PluginsView {
                 return;
             }
         };
-        let verified = self.host.read(cx).catalog_vouches(&pending);
+        let source = if self.host.read(cx).catalog_vouches(&pending) {
+            Source::Catalog
+        } else {
+            match (&pending.author_key, pending.same_author) {
+                (Some(key), true) => Source::SameAuthor(key_fingerprint(key)),
+                (Some(key), false) => Source::NewAuthor(key_fingerprint(key)),
+                (None, _) => Source::Unknown,
+            }
+        };
         let m = &pending.manifest;
         let installed = self
             .host
@@ -336,7 +344,7 @@ impl PluginsView {
             title,
             about,
             asked.clone(),
-            Some(verified),
+            source,
             t("Allow and install", "Izinkan dan pasang"),
             move |window, cx| {
                 let Some(pending) = slot.borrow_mut().take() else {
@@ -383,7 +391,7 @@ impl PluginsView {
             tf!("Turn on {}?", "Nyalakan {}?", m.name),
             install_about(m),
             asked.clone(),
-            None,
+            Source::AlreadyHere,
             t("Allow and turn on", "Izinkan dan nyalakan"),
             move |window, cx| turn_on(asked.clone(), window, cx),
             || {},
@@ -425,6 +433,7 @@ impl PluginsView {
         let enabled = plugin.record.enabled;
         let m = &plugin.manifest;
         let byline = byline(m);
+        let author = plugin.record.author_key.as_deref().map(key_fingerprint);
         let permissions: Vec<&'static str> =
             plugin.granted().iter().map(|p| p.describe()).collect();
         let mut grants = Vec::new();
@@ -528,7 +537,15 @@ impl PluginsView {
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(byline),
-                            ),
+                            )
+                            .when_some(author, |this, fp| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tf!("Author key {}", "Kunci pembuat {}", fp)),
+                                )
+                            }),
                     )
                     .when_some(update, |this, entry| {
                         let id = id.clone();
@@ -815,6 +832,21 @@ fn byline(m: &Manifest) -> String {
     }
 }
 
+/// Where a package in the permission dialog comes from, as far as Hexa can
+/// tell.
+enum Source {
+    /// The catalog's signed index lists this build.
+    Catalog,
+    /// Signed by the key of the installed version (its fingerprint).
+    SameAuthor(String),
+    /// Signed by an author key Hexa hasn't seen for this plugin.
+    NewAuthor(String),
+    /// Unsigned and not in the catalog.
+    Unknown,
+    /// Turning on a plugin already installed.
+    AlreadyHere,
+}
+
 /// The byline, and what `network-ask` means when the plugin has it.
 fn install_about(m: &Manifest) -> String {
     let about = byline(m);
@@ -841,7 +873,7 @@ fn ask_permissions(
     title: String,
     about: String,
     asked: BTreeSet<Permission>,
-    verified: Option<bool>,
+    source: Source,
     ok_text: &'static str,
     on_allow: impl Fn(&mut Window, &mut App) + 'static,
     on_close: impl Fn() + 'static,
@@ -874,16 +906,26 @@ fn ask_permissions(
                             .child(format!("• {p}: {warning}")),
                     }))
             })
-            .map(|this| match verified {
-                Some(true) => this.child(div().text_color(theme.success).child(t(
+            .map(|this| match &source {
+                Source::Catalog => this.child(div().text_color(theme.success).child(t(
                     "This is the build the Hexa plugins catalog lists, checked against its signature.",
                     "Ini build yang terdaftar di katalog plugin Hexa, sudah dicek dengan tanda tangannya.",
                 ))),
-                Some(false) => this.child(div().text_color(theme.warning).child(t(
+                Source::SameAuthor(fp) => this.child(div().text_color(theme.success).child(tf!(
+                    "Signed with the same author key as the installed version ({}).",
+                    "Ditandatangani dengan kunci pembuat yang sama dengan versi terpasang ({}).",
+                    fp
+                ))),
+                Source::NewAuthor(fp) => this.child(div().text_color(theme.warning).child(tf!(
+                    "Signed with the author key {}. Hexa can't tell who holds it, but from now on it only takes updates signed with this key. Only install plugins you trust.",
+                    "Ditandatangani dengan kunci pembuat {}. Hexa tidak bisa memastikan pemiliknya, tapi mulai sekarang hanya menerima pembaruan yang ditandatangani kunci ini. Pasang hanya plugin yang kamu percaya.",
+                    fp
+                ))),
+                Source::Unknown => this.child(div().text_color(theme.warning).child(t(
                     "This file isn't from the Hexa plugins catalog, so Hexa can't check who made it. Only install plugins you trust.",
                     "File ini bukan dari katalog plugin Hexa, jadi Hexa tidak bisa memastikan pembuatnya. Pasang hanya plugin yang kamu percaya.",
                 ))),
-                None => this.child(div().text_color(theme.muted_foreground).child(t(
+                Source::AlreadyHere => this.child(div().text_color(theme.muted_foreground).child(t(
                     "Only allow what you trust this plugin with.",
                     "Izinkan hanya yang kamu percayakan pada plugin ini.",
                 ))),

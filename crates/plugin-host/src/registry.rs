@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use hexa_store::{PluginRecord, Store};
 
 use crate::dev::{DEV_FOLDERS_KEY, dev_wasm};
-use crate::{Manifest, Permission, new_permissions};
+use crate::{Manifest, Permission, folder_files, key_fingerprint, new_permissions, verify_package};
 
 /// A plugin found on disk.
 #[derive(Clone, Debug)]
@@ -43,6 +43,10 @@ pub struct Pending {
     pub needs_approval: BTreeSet<Permission>,
     /// SHA-256 of its `plugin.wasm`, to check against the catalog.
     pub wasm_hash: String,
+    /// The key (base64) that signed the package, when one did.
+    pub author_key: Option<String>,
+    /// Signed with the same key as the installed version.
+    pub same_author: bool,
     staging: PathBuf,
 }
 
@@ -185,10 +189,29 @@ impl Registry {
             let needs_approval = new_permissions(&manifest.permissions, &granted);
             let wasm_hash =
                 hexa_plugin_runtime::sha256_hex(&std::fs::read(staging.join("plugin.wasm"))?);
+            let files = folder_files(&staging)?;
+            let author_key = verify_package(&manifest.id, &manifest.version, &files)?;
+            let installed_key = self
+                .get(&manifest.id)
+                .filter(|p| !p.dev)
+                .and_then(|p| p.record.author_key.clone());
+            // Once an author signed a plugin, only that author may update
+            // it: someone else's build has to be installed fresh.
+            if let Some(known) = &installed_key
+                && author_key.as_ref() != Some(known)
+            {
+                anyhow::bail!(hexa_i18n::tf!(
+                    "this package isn't signed by the author of the installed version (key {}); to install it anyway, remove the plugin first",
+                    "paket ini tidak ditandatangani pembuat versi yang terpasang (kunci {}); untuk tetap memasangnya, hapus plugin dulu",
+                    key_fingerprint(known)
+                ));
+            }
             Ok(Pending {
                 manifest,
                 needs_approval,
                 wasm_hash,
+                same_author: installed_key.is_some(),
+                author_key,
                 staging: staging.clone(),
             })
         })();
@@ -230,6 +253,7 @@ impl Registry {
             enabled: true,
             granted,
             wasm_hash: hexa_plugin_runtime::sha256_hex(&wasm),
+            author_key: pending.author_key.clone(),
         };
         store.save_plugin(&record)?;
         self.installed.retain(|p| p.manifest.id != id);
@@ -341,6 +365,7 @@ fn read_installed(dir: &Path, records: &[PluginRecord]) -> Result<Installed> {
                 .map(|p| p.as_str().to_string())
                 .collect(),
             wasm_hash: String::new(),
+            author_key: None,
         },
     };
     Ok(Installed {
@@ -418,6 +443,7 @@ fn read_dev(folder: &Path, store: &Store) -> Result<Installed> {
         enabled: true,
         granted,
         wasm_hash: String::new(),
+        author_key: None,
     };
     Ok(Installed {
         manifest,

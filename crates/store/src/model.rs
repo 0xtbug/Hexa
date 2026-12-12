@@ -249,6 +249,9 @@ pub struct PluginRecord {
     pub granted: Vec<String>,
     /// SHA-256 of `plugin.wasm`, hex.
     pub wasm_hash: String,
+    /// The public key (base64) that signed the installed package, once
+    /// one did; updates must then be signed with it.
+    pub author_key: Option<String>,
 }
 
 /// A host a plugin keeps with `hosts.sync`.
