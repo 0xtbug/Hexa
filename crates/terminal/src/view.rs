@@ -105,6 +105,9 @@ enum Backend {
     },
 }
 
+/// Receives a remote session's output as [`TerminalView::feed`] gets it.
+pub type OutputTap = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 /// A terminal grid painted with GPUI Kit, fed by a local shell or a remote session.
 pub struct TerminalView {
     term: Arc<FairMutex<Term<Listener>>>,
@@ -129,6 +132,8 @@ pub struct TerminalView {
     /// The left button went down while the program asked for the mouse,
     /// so its release goes to the program too.
     reporting: bool,
+    /// Set while a plugin watches this session's output.
+    output_tap: Option<OutputTap>,
     _events: Task<()>,
 }
 
@@ -228,6 +233,7 @@ impl TerminalView {
             origin: Point::default(),
             selecting: false,
             reporting: false,
+            output_tap: None,
             _events: events,
         }
     }
@@ -296,10 +302,35 @@ impl TerminalView {
 
     /// Output from a remote session.
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if let Some(tap) = &self.output_tap {
+            tap(bytes);
+        }
         if let Backend::Remote { parser, .. } = &mut self.backend {
             parser.advance(&mut *self.term.lock(), bytes);
             cx.notify();
         }
+    }
+
+    /// Sends what [`Self::feed`] gets to `tap` as well, or stops with `None`.
+    pub fn set_output_tap(&mut self, tap: Option<OutputTap>) {
+        self.output_tap = tap;
+    }
+
+    /// Whether output goes to a tap.
+    pub fn has_output_tap(&self) -> bool {
+        self.output_tap.is_some()
+    }
+
+    /// The text of the grid row the cursor is on, trailing blanks kept.
+    pub fn cursor_line(&self) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let row = &grid[grid.cursor.point.line];
+        (0..term.columns())
+            .map(|col| &row[Column(col)])
+            .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+            .map(|cell| cell.c)
+            .collect()
     }
 
     /// Writes a dim status line (connection progress) into the grid.
@@ -1139,6 +1170,30 @@ mod tests {
             win.press(key, cx);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn output_tap_sees_fed_bytes_and_cursor_line(cx: &mut TestAppContext) {
+        let (terminal, _sent, _window) = terminal(cx);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tap_seen = seen.clone();
+        terminal.update(cx, |view, cx| {
+            view.set_output_tap(Some(std::sync::Arc::new(move |bytes: &[u8]| {
+                tap_seen.lock().unwrap().extend_from_slice(bytes);
+            })));
+            view.feed(b"$ sudo ls\r\n[sudo] password for budi: ", cx);
+        });
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            b"$ sudo ls\r\n[sudo] password for budi: "
+        );
+        let line = terminal.read_with(cx, |view, _| view.cursor_line());
+        assert_eq!(line.trim_end(), "[sudo] password for budi:");
+        terminal.update(cx, |view, cx| {
+            view.set_output_tap(None);
+            view.feed(b"x", cx);
+        });
+        assert_eq!(seen.lock().unwrap().len(), 37);
     }
 
     #[gpui_kit::test]

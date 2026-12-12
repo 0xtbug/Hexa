@@ -80,6 +80,25 @@ impl Workspace {
             .update(cx, |host, _| host.set_sessions(active, list, connections));
     }
 
+    /// Puts the plugins' output tap on the terminals of watched sessions and
+    /// takes it off the rest. Every window does this for its own tabs.
+    pub(super) fn sync_output_taps(&mut self, cx: &mut Context<Self>) {
+        let watched = self.plugins.read(cx).watched_sessions();
+        for tab in &self.tabs {
+            let SessionTab::Ssh(panel) = tab else {
+                continue;
+            };
+            let id = tab.id().as_u64();
+            let terminal = panel.read(cx).terminal();
+            let want = watched.contains(&id);
+            if terminal.read(cx).has_output_tap() == want {
+                continue;
+            }
+            let tap = want.then(|| self.plugins.read(cx).output_tap(id));
+            terminal.update(cx, |terminal, _| terminal.set_output_tap(tap));
+        }
+    }
+
     /// Makes one text field per `input` widget in the plugins' panels, and
     /// drops those whose widget is gone. A field keeps what the user typed
     /// even if the plugin sends a new value.
@@ -556,8 +575,10 @@ fn approve_host(
     let once = Once::default();
     let answer = Rc::new(move |approval: Approval, cx: &mut App| {
         if once.take() {
-            let _ = host.update(cx, |host, _| {
-                host.answer_host(&plugin_id, capability, key, approval)
+            let _ = host.update(cx, |host, cx| {
+                host.answer_host(&plugin_id, capability, key, approval);
+                // A watch it allowed needs the terminal tapped.
+                cx.notify();
             });
         }
     });

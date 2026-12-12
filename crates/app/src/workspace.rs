@@ -4849,6 +4849,7 @@ impl Render for Workspace {
         }
         self.sync_chrome(window, cx);
         self.sync_plugin_sessions(window, cx);
+        self.sync_output_taps(cx);
         self.sync_plugin_inputs(window, cx);
         v_flex()
             .id("hexa-workspace")

@@ -2,7 +2,7 @@
 //! effects on the UI thread, and offers what the app shows (palette
 //! commands, notifications, decorations, the Plugins page).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -19,12 +19,13 @@ use crate::decor::DecorState;
 use crate::dev::DevWatcher;
 use crate::exec::{Approval, Capability, GateDecision, GrantKey, HostGate, Pending as ExecPending};
 use crate::registry::{Installed, Pending, Registry};
+use crate::terminal::{OutputTap, Watchers};
 use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
 use hexa_plugin_runtime::{
     Effect, Event, HostCtx, Level, LocalSource, RemoteOutput, SessionInfo, SystemSource,
     TraceEntry, WorldState, exec_done_event, password_sent_event, session_activated_event,
-    session_opened_event, synced_event, watch_done_event,
+    session_opened_event, synced_event, terminal_output_event, watch_done_event,
 };
 use hexa_session::WeakConnection;
 
@@ -139,6 +140,8 @@ pub struct PluginHost {
     connections: HashMap<u64, WeakConnection>,
     /// Commands run on the session runtime and report back here.
     exec_done: (mpsc::Sender<ExecResult>, mpsc::Receiver<ExecResult>),
+    /// Plugins reading sessions' output.
+    watchers: Watchers,
     dev_watcher: DevWatcher,
     last_dev_check: Instant,
 }
@@ -164,6 +167,7 @@ impl PluginHost {
             active_session: None,
             connections: HashMap::new(),
             exec_done: mpsc::channel(),
+            watchers: Watchers::default(),
             dev_watcher: DevWatcher::default(),
             last_dev_check: Instant::now(),
         };
@@ -270,6 +274,7 @@ impl PluginHost {
         self.decor.remove_plugin(id);
         self.ui.remove_plugin(id);
         self.gate.forget_plugin(id);
+        self.watchers.forget_plugin(id);
         self.dev_watcher.unwatch(id);
     }
 
@@ -339,11 +344,15 @@ impl PluginHost {
                         command,
                         timeout_ms,
                     } => self.request_exec(&id, &name, request, session, &command, timeout_ms, cx),
-                    // Not wired to the app yet: every request fails.
-                    Effect::Watch { request, .. } => {
-                        self.send_event(&id, watch_done_event(request, Err(NOT_YET.into())))
+                    Effect::Watch { request, session } => {
+                        self.request_watch(&id, &name, request, session, cx);
+                        changed = true;
                     }
-                    Effect::Unwatch { .. } => {}
+                    Effect::Unwatch { session } => {
+                        self.watchers.unwatch(&id, session);
+                        changed = true;
+                    }
+                    // Not wired to the app yet: every request fails.
                     Effect::SendPassword { request, .. } => {
                         self.send_event(&id, password_sent_event(request, Err(NOT_YET.into())))
                     }
@@ -359,6 +368,7 @@ impl PluginHost {
                     self.decor.remove_plugin(&id);
                     self.ui.remove_plugin(&id);
                     self.gate.forget_plugin(&id);
+                    self.watchers.forget_plugin(&id);
                     cx.emit(PluginHostEvent::Notify(
                         Level::Error,
                         hexa_i18n::tf!("{} stopped: {}", "{} berhenti: {}", name, reason),
@@ -366,6 +376,9 @@ impl PluginHost {
                 }
                 self.seen.insert(id.clone(), status);
             }
+        }
+        for (plugin_id, session, text) in self.watchers.take_ready(Instant::now()) {
+            self.send_event(&plugin_id, terminal_output_event(session, text));
         }
         let finished: Vec<ExecResult> = self.exec_done.1.try_iter().collect();
         for (plugin_id, request, result) in finished {
@@ -475,9 +488,56 @@ impl PluginHost {
         }
     }
 
+    fn request_watch(
+        &mut self,
+        plugin_id: &str,
+        plugin_name: &str,
+        request: u32,
+        session: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(info) = self.sessions.iter().find(|s| s.id == session).cloned() else {
+            self.send_event(
+                plugin_id,
+                watch_done_event(request, Err("the session is closed".into())),
+            );
+            return;
+        };
+        match self.gate.request_watch(plugin_id, request, &info) {
+            GateDecision::Run => self.start_watch(plugin_id, request, session),
+            GateDecision::Ask { host_label } => cx.emit(PluginHostEvent::ApproveHost {
+                plugin_id: plugin_id.to_string(),
+                plugin_name: plugin_name.to_string(),
+                host_label,
+                key: GrantKey::of(&info),
+                capability: Capability::TerminalRead,
+            }),
+            GateDecision::Queue => {}
+        }
+    }
+
     /// Starts sending the session's output to the plugin.
-    fn start_watch(&mut self, plugin_id: &str, request: u32, _session: u64) {
-        self.send_event(plugin_id, watch_done_event(request, Err(NOT_YET.into())));
+    fn start_watch(&mut self, plugin_id: &str, request: u32, session: u64) {
+        if !self.sessions.iter().any(|s| s.id == session) {
+            self.send_event(
+                plugin_id,
+                watch_done_event(request, Err("the session is closed".into())),
+            );
+            return;
+        }
+        self.watchers.watch(plugin_id, session);
+        self.send_event(plugin_id, watch_done_event(request, Ok(())));
+    }
+
+    /// Sessions some plugin watches. The app puts [`Self::output_tap`] on
+    /// these sessions' terminals and takes it off the others.
+    pub fn watched_sessions(&self) -> HashSet<u64> {
+        self.watchers.sessions()
+    }
+
+    /// What the app puts on a watched session's terminal.
+    pub fn output_tap(&self, session: u64) -> OutputTap {
+        self.watchers.tap(session)
     }
 
     /// The app's open sessions changed (or the active one did). Plugins
@@ -508,6 +568,12 @@ impl PluginHost {
         self.sessions = list;
         self.active_session = active;
         self.connections = connections;
+        for event in &events {
+            if let Event::SessionClosed(session) = event {
+                self.watchers.forget_session(*session);
+                self.gate.forget_session(*session);
+            }
+        }
         if !changed {
             return;
         }
@@ -555,6 +621,13 @@ impl PluginHost {
         self.store
             .revoke_host(plugin_id, host_id, capability.as_str())?;
         self.gate.revoke(plugin_id, capability, host_id);
+        if capability == Capability::TerminalRead {
+            // Stops at once, unsent output included.
+            for session in self.sessions.iter().filter(|s| s.host_id == Some(host_id)) {
+                self.watchers.unwatch(plugin_id, session.id);
+                self.gate.forget_once(plugin_id, capability, session.id);
+            }
+        }
         Ok(())
     }
 

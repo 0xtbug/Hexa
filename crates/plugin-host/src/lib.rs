@@ -9,6 +9,7 @@ mod exec;
 mod host;
 mod inspector;
 mod registry;
+mod terminal;
 mod ui_state;
 mod view;
 mod worker;
@@ -22,6 +23,7 @@ pub use exec::{
 };
 pub use host::{CommandBook, PluginCommand, PluginHost, PluginHostEvent};
 pub use registry::{Installed, Pending, Registry};
+pub use terminal::{OutputBuffer, OutputTap, Watchers, strip_escapes};
 pub use ui_state::UiState;
 pub use view::PluginsView;
 pub use worker::{Request, Stats, Status, Worker};

@@ -147,6 +147,12 @@ impl HostGate {
         }
     }
 
+    /// Ends the plugin's "Allow once" for `capability` on a session.
+    pub fn forget_once(&mut self, plugin_id: &str, capability: Capability, session: u64) {
+        self.once
+            .remove(&(plugin_id.to_string(), capability, session));
+    }
+
     /// Ends "Allow once" approvals for a session, for every plugin.
     pub fn forget_session(&mut self, session: u64) {
         self.once.retain(|(_, _, id)| *id != session);
