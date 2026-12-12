@@ -32,12 +32,12 @@ Hosts, terminals, SFTP, port forwarding, and an encrypted vault in one app, writ
 | **Port forwarding** | Local, Remote, and Dynamic (SOCKS5) rules that can start with the host. |
 | **Snippets** | Saved commands with `{{variables}}`, sent to one session or many. |
 | **Vault** | Passwords and keys sealed with XChaCha20-Poly1305. Host details are encrypted too. |
-| **Plugins** | WebAssembly plugins add palette commands, status bar items, side panels, window decorations, terminal automation (such as filling sudo prompts) and imported host groups (such as a Proxmox cluster's guests), each sandboxed and limited to the permissions you allow. Find them in [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins), or [make one](docs/plugins.md#authoring-plugins) with `cargo hexa`. |
+| **Plugins** | WebAssembly plugins add palette commands, status bar items, side panels, window decorations, terminal automation (such as filling sudo prompts) and imported host groups (such as a Proxmox cluster's guests), color themes and a see-through window, each sandboxed and limited to the permissions you allow. Find them in [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins), or [make one](docs/plugins.md#authoring-plugins) with `cargo hexa`. |
 | **Speed** | Native GPU rendering through GPUI, a `Ctrl+K` / `⌘K` command palette, and shortcuts you can change. |
 
 ## Themes
 
-Pick light, dark, or system in **Settings → Appearance**. Terminal colors are set per session from the side panel's palette tab, and **Add theme** opens the folder where your own `.json` themes go:
+Pick light, dark, or system in **Settings → Appearance**, where **Window background** also makes the window see-through, blurred or Mica. Terminal colors are set per session from the side panel's palette tab, and **Add theme** opens the folder where your own `.json` themes go:
 
 ```json
 {

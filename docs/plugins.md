@@ -1,10 +1,10 @@
 # Plugins
 
-Status: plugin API **0.3** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, panels and dialogs, reading terminal output, typing the login password at a prompt, and keeping a group of hosts in sync, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.3 plugins only; a plugin built for 0.2 is refused at install and must be rebuilt with the 0.3 SDK (its calls are the same). Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin-runtime/wit/v0.3`](../crates/plugin-runtime/wit/v0.3).
+Status: plugin API **0.4** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, panels and dialogs, reading terminal output, typing the login password at a prompt, keeping a group of hosts in sync, the window backdrop and color themes, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.4 plugins only; a plugin built for 0.3 is refused at install and must be rebuilt with the 0.4 SDK (its calls are the same). Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin-runtime/wit/v0.4`](../crates/plugin-runtime/wit/v0.4).
 
 Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins): System Monitor, Auto Sudo, Proxmox Import and the examples (Hello Command, Snow Cat) are there.
 
-## What plugins can do in 0.3
+## What plugins can do in 0.4
 
 | Interface | Permission | Risk | What it does |
 |---|---|---|---|
@@ -20,6 +20,7 @@ Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/H
 | `terminal` | `terminal.read` (asked) | **high** | `watch` and `unwatch` an SSH or Telnet session's output, approved per host like `remote.exec`. |
 | `terminal` | `terminal.password` (asked) | **high** | `send-password`: Hexa types the session's saved login password at the prompt on screen. The plugin never sees it. |
 | `hosts` | `hosts.write` (asked) | | `sync`: make the plugin's own host group hold a list of hosts (up to 2,000), each with a key, label, address, port, username and tags. |
+| `appearance` | `appearance` (asked) | | `set-backdrop`: the window background (opaque, transparent, blurred, Mica, Mica Alt) and its opacity. The same permission lets the color schemes listed under `themes` in `plugin.toml` appear in Hexa. |
 
 A plugin exports `init`, `run-command` (one of its commands was picked), `tick` (about 10 times a second while it has decorations) and `on-event` for these events:
 
@@ -47,6 +48,8 @@ Calls that wait on something (a command on a server, a dialog) return a request 
 
 **Host groups.** `sync(group, via, entries)` makes the plugin's group `group` hold exactly `entries`: hosts are added for new keys, updated when their label, address, port, username or tags changed, and deleted when their key is gone. New hosts connect through the host of session `via` (a jump host), none for a quick connection. Hexa never touches hosts the user made, hosts moved out of the group, or what the user changed on a synced host (identity, color, snippet and the rest); set the username and identity once on the group. The vault must be unlocked, since host names and addresses are encrypted. Hexa notifies "Plugin: 3 added, 1 updated, 0 removed" and refreshes the host list. Removing the plugin keeps the hosts and the group as ordinary ones.
 
+**Window background and themes.** `set-backdrop(backdrop, opacity)` changes every Hexa window at once and is saved as if the user had picked it in **Settings → Appearance → Window background**; Hexa says which plugin changed it, and the user changes it back there (removing the plugin doesn't undo it). `opacity` is how solid the window's own surfaces stay (background, title bar, tab bar, side bar and lists; dialogs, menus and buttons stay solid); values from 0.0 to 1.0 are accepted and raised to 0.5, anything else fails. Mica and Mica Alt need Windows 11; elsewhere they show as blurred. Color schemes are files, not calls: list them in `plugin.toml` as `themes = ["assets/ocean.json"]`, in the format of Hexa's [`themes/terminal.json`](../themes/terminal.json) (up to 32 schemes per file). While the plugin is enabled, they appear in every scheme list (Terminal appearance, the host form), and since Hexa takes its window colors from the session in front, they theme the whole window. A scheme whose name is already taken (built-in, the user's themes folder, another plugin) is skipped with a line in the plugin's log. Disabling or removing the plugin removes its schemes; sessions using one go back to Hexa's own colors at the next start, and get it back if the plugin returns.
+
 **Limits.** `init` may run 1 s, `run-command` and each event 200 ms, and `tick` 5 ms; memory is capped at 64 MB, and a `.hexa-plugin` file may unpack to at most 64 MB. A plugin that runs over a limit, runs out of memory, or panics is stopped and shows as stopped on the Plugins page until you press Restart; Hexa keeps running. Plugins get no file system, network, environment, or vault access: only the interfaces above, plus a clock and random numbers.
 
 ## Authoring plugins
@@ -61,12 +64,12 @@ cargo install --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
 | Command | What it does |
 |---|---|
 | `cargo hexa new <name> [--id <id>]` | A new plugin from [the template](../crates/plugin-cli/template): a status item, a panel with a button, unit and harness tests, and a CI workflow that publishes a release on a `v*` tag. |
-| `cargo hexa check` | Lists every problem in `plugin.toml` at once, and warns when `Cargo.toml` won't build a `cdylib`. |
+| `cargo hexa check` | Lists every problem in `plugin.toml` and the theme files it names at once, and warns when `Cargo.toml` won't build a `cdylib`. |
 | `cargo hexa build` | Builds for `wasm32-wasip2` and copies the result to `target/hexa/plugin.wasm`. |
 | `cargo hexa pack` | Builds, then writes `<id>-<version>.hexa-plugin`: `plugin.toml`, `plugin.wasm` and `assets/`. |
 | `cargo hexa dev` | Rebuilds whenever `src/`, `Cargo.toml` or `plugin.toml` change. |
 
-In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a domain you own, such as `com.example.weather`), `name`, `version`, `description`, and the permissions the plugin needs; keep `api = "0.3"`. Then implement `hexa_plugin_sdk::Plugin` for a type and pass it to `export_plugin!`. Every method has a default, so implement only what you use: `on_timer`, `on_exec_done`, `on_click` and the other `on_*` methods each get one event. `ui::PanelBuilder` builds a panel in a line per widget, and `requests::Pending` remembers what each request id was for. Keep the logic in plain functions in their own module, as the template does, so `cargo test` checks them directly.
+In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a domain you own, such as `com.example.weather`), `name`, `version`, `description`, the permissions the plugin needs, and `themes` if it ships color schemes; keep `api = "0.4"`. Then implement `hexa_plugin_sdk::Plugin` for a type and pass it to `export_plugin!`. Every method has a default, so implement only what you use: `on_timer`, `on_exec_done`, `on_click` and the other `on_*` methods each get one event. `ui::PanelBuilder` builds a panel in a line per widget, and `requests::Pending` remembers what each request id was for. Keep the logic in plain functions in their own module, as the template does, so `cargo test` checks them directly.
 
 **Development mode.** Run `cargo hexa dev`, then in Hexa open **Plugins → Load from folder (development)…** and pick the plugin's folder. Hexa loads `target/hexa/plugin.wasm` from there, marks it "dev", and reloads it within half a second of each build. A dev plugin shadows an installed one with the same id without touching it; **Unload** brings the installed one back. If a rebuild asks for new permissions, Hexa stops it and asks you to turn it on again.
 
@@ -89,7 +92,7 @@ fn shows_cpu() {
 }
 ```
 
-A plugin starts with the permissions it asks for, as after installing; `grant` narrows them and `approve_hosts(false)` makes every server say no, to commands and to watching. For terminals, `terminal_output` makes a watched session print, `set_cursor_line` and `set_login` set what `send-password` checks, and `passwords_sent()` and `watched()` show the result; `synced()` lists each `hosts.sync`, answered with counts against the group's last sync unless `sync_result` says otherwise. `panel_json()` gives the panel as stable JSON for snapshot tests, and `notifications()`, `execs()`, `stored()`, `decor()` and `trace()` show what the plugin did. Build before testing: the tests load `target/hexa/plugin.wasm`.
+A plugin starts with the permissions it asks for, as after installing; `grant` narrows them and `approve_hosts(false)` makes every server say no, to commands and to watching. For terminals, `terminal_output` makes a watched session print, `set_cursor_line` and `set_login` set what `send-password` checks, and `passwords_sent()` and `watched()` show the result; `synced()` lists each `hosts.sync`, answered with counts against the group's last sync unless `sync_result` says otherwise; `backdrop()` is the last `set-backdrop`. Theme files are checked by `cargo hexa check`, not the harness. `panel_json()` gives the panel as stable JSON for snapshot tests, and `notifications()`, `execs()`, `stored()`, `decor()` and `trace()` show what the plugin did. Build before testing: the tests load `target/hexa/plugin.wasm`.
 
 While developing:
 
@@ -142,7 +145,7 @@ snow-cat/
 id = "dev.example.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.3"                  # the WIT package version it was built against
+api = "0.4"                  # the WIT package version it was built against
 description = "Falling snow and a pixel cat that wanders the tab bar."
 
 [permissions]
@@ -158,14 +161,14 @@ The manifest declares what a plugin needs. On install, Hexa lists the permission
 |---|---|
 | `commands` | Adding commands to the palette (granted by default). |
 | `ui` | Side panels, dialogs, notifications, and a status bar item. |
-| `hosts.read` / `hosts.write` | Reading or changing the host list (labels, addresses, groups; never passwords or keys). 0.3 has `hosts.write` for the plugin's own group only. |
+| `hosts.read` / `hosts.write` | Reading or changing the host list (labels, addresses, groups; never passwords or keys). 0.3 added `hosts.write` for the plugin's own group only. |
 | `sessions.events` | Being told when sessions open, close, or fail. |
 | `terminal.read` | Reading terminal output of sessions, in batches (done in 0.3, SSH and Telnet). |
 | `terminal.password` | Having Hexa type the session's login password at a prompt (done in 0.3). |
 | `terminal.write` | Sending any input to a session. |
 | `network` | HTTP requests to the hosts listed in the manifest. |
 | `files` | A private folder for the plugin; other paths only through a file picker the user confirms. |
-| `appearance` | Changing window transparency and backdrop, and registering themes. |
+| `appearance` | Changing window transparency and backdrop, and adding color themes (done in 0.4). |
 | `decorations` | Drawing sprites and particles in the decoration layer. |
 | `secrets.request` | Asking for one credential; the user approves each request in a dialog. |
 
@@ -213,7 +216,7 @@ Events are delivered on a background queue, never on the UI thread. A slow plugi
 
 ### Terminal
 
-Done in 0.3 as `watch`, `unwatch` and `send-password`; see [What plugins can do](#what-plugins-can-do-in-03). Later: free typing (`terminal.write`), and output of local shells and serial ports.
+Done in 0.3 as `watch`, `unwatch` and `send-password`; see [What plugins can do](#what-plugins-can-do-in-04). Later: free typing (`terminal.write`), and output of local shells and serial ports.
 
 ### Host sources
 
@@ -225,16 +228,7 @@ Done in 0.2 as status items, one panel per plugin, and confirm and prompt dialog
 
 ### Appearance
 
-With `appearance`, a plugin can register themes from its `assets/` and set the window backdrop:
-
-```wit
-interface appearance {
-  enum backdrop { opaque, transparent, blurred, mica, mica-alt }
-  set-backdrop: func(b: backdrop, opacity: f32) -> result<_, string>;
-}
-```
-
-GPUI supports all five: `Transparent` and `Blurred` on every platform where the window manager allows it, and `Mica`/`Mica Alt` on Windows 11. A transparent background is useful enough that it should also be a plain setting in Settings → Appearance, without any plugin.
+Done in 0.4: `appearance.set-backdrop` and the manifest's `themes` list, also a plain **Window background** setting in Settings → Appearance; see [Window background and themes](#what-plugins-can-do-in-04). Full UI themes in GPUI Kit's format were left out: Hexa's window already takes its colors from the terminal scheme in front, so a scheme is the theme.
 
 ### Decorations
 
@@ -308,7 +302,7 @@ interface secrets {
 1. **Runtime and commands** (done in 0.1): loader, manifest, permissions dialog, compile cache, palette commands, notifications, storage, decorations.
 2. **Status bar, panels, sessions, stats and server commands** (done in 0.2, which replaced 0.1), with `cargo hexa`, development mode, the inspector, the test harness and the catalog.
 3. **Terminal and host sources** (done in 0.3, which replaced 0.2): watching SSH and Telnet output, typing the saved password at a prompt, and plugin-owned host groups, with Auto Sudo and Proxmox Import in the catalog.
-4. **Appearance and decorations:** backdrop, themes, particles, sprites.
+4. **Appearance** (done in 0.4, which replaced 0.3): the window backdrop and plugin color schemes, also a plain setting in Settings, with the Glass example in the catalog. Particles and sprites came in 0.1.
 5. **Distribution:** a list of plugins in Settings with install and update, and signed packages.
 
 ## Open questions

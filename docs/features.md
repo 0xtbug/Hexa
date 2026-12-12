@@ -47,7 +47,7 @@ Plugins are published in the [Hexa-plugins](https://github.com/0xtbug/Hexa-plugi
 
 ### Light or dark
 
-**Settings → Appearance** picks **System** (follows the OS), **Dark**, or **Light**. The ☰ menu's **Switch light/dark theme** flips it. **Animations** turns plugin decorations, such as falling snow, on or off.
+**Settings → Appearance** picks **System** (follows the OS), **Dark**, or **Light**. The ☰ menu's **Switch light/dark theme** flips it. **Animations** turns plugin decorations, such as falling snow, on or off. **Window background** lets the desktop show through every Hexa window: **Opaque** (the default), **Transparent**, **Blurred**, and on Windows **Mica** and **Mica Alt** (Windows 11). **Opacity** (50–100 %, 85 % to start) sets how solid the window's background, title bar, tab bar, side bar and lists stay; dialogs, menus and buttons stay solid. Blur and Mica depend on the system: where they aren't available the window is plainly see-through. A plugin with the `appearance` permission can change this setting too, and Hexa says which one did.
 
 ### Terminal colors
 
