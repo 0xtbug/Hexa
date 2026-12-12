@@ -22,7 +22,7 @@ Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/H
 | `hosts` | `hosts.write` (asked) | | `sync`: make the plugin's own host group hold a list of hosts (up to 2,000), each with a key, label, address, port, username and tags. |
 | `terminal` | `terminal.write` (asked) | **high** | `send-input`: type text (up to 64 KB a call) into any session, approved per host like `remote.exec`, or per session for those with no saved host. |
 | `hosts` | `hosts.read` (asked) | | `list`: the saved hosts with id, label, address, port, username, group and tags; never passwords or keys. |
-| `http` | `network` (asked) | **high** | `fetch`: an HTTPS request to a host listed under `network` in `plugin.toml`. |
+| `http` | `network` (asked) | **high** | `fetch`: an HTTPS request to a host listed under `network` in `plugin.toml`, or, with `network-ask = true`, to a server the user approves. |
 | `files` | `files` (asked) | | `read`, `write`, `remove` and `list` in the plugin's own folder; `pick-open` and `pick-save` show Hexa's file dialogs. |
 | `secrets` | `secrets.request` (asked) | **high** | `request-password`: ask for a saved host's login name and password; the user allows or denies each request. |
 | `appearance` | `appearance` (asked) | | `set-backdrop`: the window background (opaque, transparent, blurred, Mica, Mica Alt) and its opacity. The same permission lets the color schemes listed under `themes` in `plugin.toml` appear in Hexa. |
@@ -67,6 +67,8 @@ Calls that wait on something (a command on a server, a dialog) return a request 
 **Saved hosts.** `hosts.list` answers with every saved host, including ones other plugins synced, with its id, label, address, port, username, group name and tags. Passwords, keys and identities are never part of it. Since labels and addresses are encrypted, it fails with "the vault is locked" while the vault is locked.
 
 **HTTP.** `fetch` only goes to the hosts listed in `plugin.toml`, such as `network = ["api.github.com", "*.example.com"]`, where `*.` matches subdomains but not the name itself. URLs must be `https://`, with no user name or password in them; redirects are not followed (a `3xx` comes back as it is). Methods are GET, HEAD, POST, PUT, PATCH and DELETE. Requests and responses carry at most 1 MB of body (a longer response is cut), each request may take 30 s, and a plugin may have 4 in flight. Every request is written to the plugin's log. Hexa runs them with the system's `curl`, which ships with Windows 10 and later, macOS and most Linux systems, ignoring the user's `.curlrc`.
+
+**Servers the user approves.** A plugin that talks to the user's own server, such as a Proxmox node at `192.168.1.10:8006`, can't list it in advance. With `network-ask = true` in `plugin.toml` (and the `network` permission; the `network` list may then be empty), `fetch` also accepts a host name, an IPv4 address or a bracketed IPv6 address with any port. The first request to such a server makes Hexa read the server's certificate and ask the user, showing its SHA-256 fingerprint to compare with the one the server shows. Self-signed certificates are fine: on Allow, Hexa pins the server's public key, and every later request runs with that pin, so a server whose key changes fails with "the certificate of … changed" until the user removes it on the Plugins page (under "Reaches") and allows it again. Requests wait for the answer and count toward the 4 in flight. Deny fails them, and later ones to that server, until the plugin restarts. The approved servers are stored sealed with the vault key, so while the vault is locked those requests fail with "the vault is locked".
 
 **Files.** With `files`, a plugin gets a folder of its own, `plugin-data/<id>` in Hexa's data folder, made on first write. Paths are relative, with `/` between parts; `..`, `\`, `:` and absolute paths fail. A file may hold 8 MB and the folder 64 MB. Removing the plugin deletes the folder. `pick-open(title)` shows the open dialog and gives the plugin the chosen file's name and bytes (at most 8 MB), and `pick-save(name, data)` shows the save dialog and writes the bytes where the user says; the plugin never learns the folder. Cancelling answers "cancelled".
 
@@ -196,7 +198,7 @@ The manifest declares what a plugin needs. On install, Hexa lists the permission
 | `appearance` | Changing the window backdrop, and adding color schemes. | 0.4 |
 | `hosts.read` | Reading the saved hosts (labels, addresses, groups; never passwords or keys). | 0.5 |
 | `terminal.write` | Typing into terminals, per server (local shells and serial ports since 0.6, per session). | 0.5 |
-| `network` | HTTPS requests to the hosts listed in the manifest. | 0.5 |
+| `network` | HTTPS requests to the hosts listed in the manifest, and with `network-ask` to servers the user approves one by one. | 0.5 |
 | `files` | A private folder, and other files only through dialogs the user answers. | 0.5 |
 | `secrets.request` | Asking for one saved password; the user approves each request. | 0.5 |
 
