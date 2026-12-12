@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use hexa_plugin_host::{
-    Approval, Effect, Engine, Event, ExecGate, GateDecision, GrantKey, HostCtx, Instance,
-    Permission, SessionInfo, SessionKind, exec_done_event, load_component, run_exec,
+    Approval, Capability, Effect, Engine, Event, GateDecision, GrantKey, HostCtx, HostGate,
+    Instance, Permission, SessionInfo, SessionKind, exec_done_event, load_component, run_exec,
 };
 use hexa_session::{Auth, Connection, Login, VerifyHostKey, WeakConnection, runtime, test_server};
 use zeroize::Zeroizing;
@@ -107,12 +107,20 @@ fn exec_approved(plugin: &mut Instance, weak: WeakConnection, command: &str) {
     else {
         panic!("no exec effect");
     };
-    let mut gate = ExecGate::default();
+    let mut gate = HostGate::default();
     assert!(matches!(
         gate.request("test", request, &session, &command, timeout_ms),
         GateDecision::Ask { .. }
     ));
-    for pending in gate.answer("test", GrantKey::Host(7), Approval::Always).run {
+    for pending in gate
+        .answer(
+            "test",
+            Capability::RemoteExec,
+            GrantKey::Host(7),
+            Approval::Always,
+        )
+        .run
+    {
         let result = runtime().block_on(run_exec(
             Some(weak.clone()),
             pending.command,

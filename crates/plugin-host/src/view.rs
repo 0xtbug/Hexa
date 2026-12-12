@@ -17,6 +17,7 @@ use gpui_kit::*;
 use hexa_i18n::{t, tf};
 use hexa_theme::ui;
 
+use crate::exec::Capability;
 use crate::host::PluginHost;
 use crate::inspector::InspectorView;
 use crate::registry::{Installed, Pending};
@@ -231,11 +232,24 @@ impl PluginsView {
         let byline = byline(m);
         let permissions: Vec<&'static str> =
             plugin.granted().iter().map(|p| p.describe()).collect();
-        let grants = if plugin.granted().contains(&Permission::RemoteExec) {
-            host.host_grants(&id)
-        } else {
-            Vec::new()
-        };
+        let mut grants = Vec::new();
+        for (permission, capability, heading) in [
+            (
+                Permission::RemoteExec,
+                Capability::RemoteExec,
+                t("Runs commands on:", "Menjalankan perintah di:"),
+            ),
+            (
+                Permission::TerminalRead,
+                Capability::TerminalRead,
+                t("Reads terminal on:", "Membaca terminal di:"),
+            ),
+        ] {
+            let hosts = host.host_grants(&id, capability);
+            if plugin.granted().contains(&permission) && !hosts.is_empty() {
+                grants.push((capability, heading, hosts));
+            }
+        }
         let state_line = match (&status, stats) {
             (None, _) => t("Off", "Mati").to_string(),
             (Some(Status::Starting), _) => t("Starting…", "Memulai…").to_string(),
@@ -331,43 +345,38 @@ impl PluginsView {
                         .children(permissions.iter().map(|p| div().child(format!("• {p}")))),
                 )
             })
-            .when(!grants.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .gap_1()
-                        .text_xs()
-                        .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child(t("Runs commands on:", "Menjalankan perintah di:")),
+            .children(grants.into_iter().map(|(capability, heading, hosts)| {
+                v_flex()
+                    .gap_1()
+                    .text_xs()
+                    .child(div().text_color(theme.muted_foreground).child(heading))
+                    .children(hosts.into_iter().map(|(host_id, label)| {
+                        let id = id.clone();
+                        h_flex().gap_2().child(div().flex_1().child(label)).child(
+                            Button::new(ElementId::Name(
+                                format!("plugin-revoke-{ix}-{}-{host_id}", capability.as_str())
+                                    .into(),
+                            ))
+                            .xsmall()
+                            .ghost()
+                            .label(t("Revoke", "Cabut"))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    let result = this.host.update(cx, |host, _| {
+                                        host.revoke_host(&id, capability, host_id)
+                                    });
+                                    if let Err(err) = result {
+                                        window.push_notification(
+                                            Notification::error(format!("{err:#}")),
+                                            cx,
+                                        );
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
-                        .children(grants.into_iter().map(|(host_id, label)| {
-                            let id = id.clone();
-                            h_flex().gap_2().child(div().flex_1().child(label)).child(
-                                Button::new(ElementId::Name(
-                                    format!("plugin-revoke-{ix}-{host_id}").into(),
-                                ))
-                                .xsmall()
-                                .ghost()
-                                .label(t("Revoke", "Cabut"))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        let result = this
-                                            .host
-                                            .update(cx, |host, _| host.revoke_host(&id, host_id));
-                                        if let Err(err) = result {
-                                            window.push_notification(
-                                                Notification::error(format!("{err:#}")),
-                                                cx,
-                                            );
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        })),
-                )
-            })
+                    }))
+            }))
             .child(
                 div()
                     .text_xs()

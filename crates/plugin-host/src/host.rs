@@ -17,7 +17,7 @@ use hexa_store::Store;
 use crate::Permission;
 use crate::decor::DecorState;
 use crate::dev::DevWatcher;
-use crate::exec::{Approval, ExecGate, GateDecision, GrantKey, Pending as ExecPending};
+use crate::exec::{Approval, Capability, GateDecision, GrantKey, HostGate, Pending as ExecPending};
 use crate::registry::{Installed, Pending, Registry};
 use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
@@ -100,13 +100,14 @@ pub enum PluginHostEvent {
         label: String,
         default: String,
     },
-    /// Ask whether the plugin may run commands on a server; answer with
-    /// [`PluginHost::answer_exec`].
-    ApproveExec {
+    /// Ask whether the plugin may use `capability` on a server; answer
+    /// with [`PluginHost::answer_host`].
+    ApproveHost {
         plugin_id: String,
         plugin_name: String,
         host_label: String,
         key: GrantKey,
+        capability: Capability,
     },
 }
 
@@ -131,7 +132,7 @@ pub struct PluginHost {
     /// Whether stored values were already handed to the plugins.
     kv_sent: bool,
     animations: bool,
-    gate: ExecGate,
+    gate: HostGate,
     /// The open sessions as the app last reported them.
     sessions: Vec<SessionInfo>,
     active_session: Option<u64>,
@@ -158,7 +159,7 @@ impl PluginHost {
             problems: Vec::new(),
             kv_sent: false,
             animations: true,
-            gate: ExecGate::default(),
+            gate: HostGate::default(),
             sessions: Vec::new(),
             active_session: None,
             connections: HashMap::new(),
@@ -252,11 +253,13 @@ impl PluginHost {
                 vec![plugin.wasm.clone(), plugin.dir.join("plugin.toml")],
             );
         }
-        let saved = self
-            .store
-            .host_grants(id, "remote.exec")
-            .unwrap_or_default();
-        self.gate.set_saved(id, saved);
+        for capability in [Capability::RemoteExec, Capability::TerminalRead] {
+            let saved = self
+                .store
+                .host_grants(id, capability.as_str())
+                .unwrap_or_default();
+            self.gate.set_saved(id, capability, saved);
+        }
         self.workers.insert(id.to_string(), worker);
         self.seen.remove(id);
     }
@@ -418,11 +421,12 @@ impl PluginHost {
                 command: command.to_string(),
                 timeout_ms,
             }),
-            GateDecision::Ask { host_label } => cx.emit(PluginHostEvent::ApproveExec {
+            GateDecision::Ask { host_label } => cx.emit(PluginHostEvent::ApproveHost {
                 plugin_id: plugin_id.to_string(),
                 plugin_name: plugin_name.to_string(),
                 host_label,
                 key: GrantKey::of(&info),
+                capability: Capability::RemoteExec,
             }),
             GateDecision::Queue => {}
         }
@@ -437,14 +441,20 @@ impl PluginHost {
         });
     }
 
-    /// The user answered an [`PluginHostEvent::ApproveExec`] dialog.
-    pub fn answer_exec(&mut self, plugin_id: &str, key: GrantKey, approval: Approval) {
+    /// The user answered an [`PluginHostEvent::ApproveHost`] dialog.
+    pub fn answer_host(
+        &mut self,
+        plugin_id: &str,
+        capability: Capability,
+        key: GrantKey,
+        approval: Approval,
+    ) {
         if let (Approval::Always, GrantKey::Host(host)) = (approval, key)
             && self.workers.contains_key(plugin_id)
         {
-            let _ = self.store.grant_host(plugin_id, host, "remote.exec");
+            let _ = self.store.grant_host(plugin_id, host, capability.as_str());
         }
-        let answered = self.gate.answer(plugin_id, key, approval);
+        let answered = self.gate.answer(plugin_id, capability, key, approval);
         for pending in answered.denied {
             self.send_event(
                 plugin_id,
@@ -454,6 +464,20 @@ impl PluginHost {
         for pending in answered.run {
             self.spawn_exec(pending);
         }
+        for (request, _) in answered.watch_denied {
+            self.send_event(
+                plugin_id,
+                watch_done_event(request, Err("denied by the user".into())),
+            );
+        }
+        for (request, session) in answered.watch_allowed {
+            self.start_watch(plugin_id, request, session);
+        }
+    }
+
+    /// Starts sending the session's output to the plugin.
+    fn start_watch(&mut self, plugin_id: &str, request: u32, _session: u64) {
+        self.send_event(plugin_id, watch_done_event(request, Err(NOT_YET.into())));
     }
 
     /// The app's open sessions changed (or the active one did). Plugins
@@ -505,11 +529,11 @@ impl PluginHost {
         }
     }
 
-    /// Saved hosts the plugin may run commands on, with their names.
-    pub fn host_grants(&self, plugin_id: &str) -> Vec<(i64, String)> {
+    /// Saved hosts the plugin may use `capability` on, with their names.
+    pub fn host_grants(&self, plugin_id: &str, capability: Capability) -> Vec<(i64, String)> {
         let hosts = self.store.hosts().unwrap_or_default();
         self.store
-            .host_grants(plugin_id, "remote.exec")
+            .host_grants(plugin_id, capability.as_str())
             .unwrap_or_default()
             .into_iter()
             .map(|id| {
@@ -522,9 +546,15 @@ impl PluginHost {
             .collect()
     }
 
-    pub fn revoke_host(&mut self, plugin_id: &str, host_id: i64) -> Result<()> {
-        self.store.revoke_host(plugin_id, host_id, "remote.exec")?;
-        self.gate.revoke(plugin_id, host_id);
+    pub fn revoke_host(
+        &mut self,
+        plugin_id: &str,
+        capability: Capability,
+        host_id: i64,
+    ) -> Result<()> {
+        self.store
+            .revoke_host(plugin_id, host_id, capability.as_str())?;
+        self.gate.revoke(plugin_id, capability, host_id);
         Ok(())
     }
 

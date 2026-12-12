@@ -15,7 +15,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_plugin_host::{
-    Approval, GrantKey, Panel, PluginHost, PluginHostEvent, SessionInfo, SessionKind, Widget,
+    Approval, Capability, GrantKey, Panel, PluginHost, PluginHostEvent, SessionInfo, SessionKind,
+    Widget,
 };
 
 use super::{ActiveTab, SessionTab, Workspace};
@@ -363,17 +364,19 @@ impl Workspace {
                     cx,
                 );
             }
-            PluginHostEvent::ApproveExec {
+            PluginHostEvent::ApproveHost {
                 plugin_id,
                 plugin_name,
                 host_label,
                 key,
-            } => approve_exec(
+                capability,
+            } => approve_host(
                 host,
                 plugin_id.clone(),
                 plugin_name,
                 host_label,
                 *key,
+                *capability,
                 window,
                 cx,
             ),
@@ -514,25 +517,48 @@ fn prompt(
     window.defer(cx, move |window, cx| focus.focus(window, cx));
 }
 
-fn approve_exec(
+#[allow(clippy::too_many_arguments)] // one per field of the event it answers
+fn approve_host(
     host: WeakEntity<PluginHost>,
     plugin_id: String,
     plugin_name: &str,
     host_label: &str,
     key: GrantKey,
+    capability: Capability,
     window: &mut Window,
     cx: &mut App,
 ) {
     let (plugin, server) = (plugin_name, host_label);
-    let title: SharedString = hexa_i18n::tf!(
-        "{plugin} wants to run commands on {server}",
-        "{plugin} ingin menjalankan perintah di {server}"
-    )
-    .into();
+    let (title, warning): (SharedString, &'static str) = match capability {
+        Capability::RemoteExec => (
+            hexa_i18n::tf!(
+                "{plugin} wants to run commands on {server}",
+                "{plugin} ingin menjalankan perintah di {server}"
+            )
+            .into(),
+            hexa_i18n::t(
+                "The plugin can run any command there, with your login's rights. Every command is written to the plugin's log.",
+                "Plugin bisa menjalankan perintah apa pun di sana, dengan hak akses login Anda. Setiap perintah dicatat di log plugin.",
+            ),
+        ),
+        Capability::TerminalRead => (
+            hexa_i18n::tf!(
+                "Let {plugin} read the terminal on {server}?",
+                "Izinkan {plugin} membaca terminal di {server}?"
+            )
+            .into(),
+            hexa_i18n::t(
+                "It sees everything this session shows, including anything secret printed there.",
+                "Plugin melihat semua yang tampil di sesi ini, termasuk rahasia apa pun yang tercetak di sana.",
+            ),
+        ),
+    };
     let once = Once::default();
     let answer = Rc::new(move |approval: Approval, cx: &mut App| {
         if once.take() {
-            let _ = host.update(cx, |host, _| host.answer_exec(&plugin_id, key, approval));
+            let _ = host.update(cx, |host, _| {
+                host.answer_host(&plugin_id, capability, key, approval)
+            });
         }
     });
     // A quick connection has no saved host to remember.
@@ -547,10 +573,7 @@ fn approve_exec(
         );
         dialog
             .title(title.clone())
-            .child(div().text_sm().text_color(danger).child(hexa_i18n::t(
-                "The plugin can run any command there, with your login's rights. Every command is written to the plugin's log.",
-                "Plugin bisa menjalankan perintah apa pun di sana, dengan hak akses login Anda. Setiap perintah dicatat di log plugin.",
-            )))
+            .child(div().text_sm().text_color(danger).child(warning))
             .on_close(move |_, _, cx| close(Approval::Deny, cx))
             .footer(
                 DialogFooter::new()
