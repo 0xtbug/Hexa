@@ -90,7 +90,8 @@ cargo install --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
 | `cargo hexa new <name> [--id <id>]` | A new plugin from [the template](../crates/plugin-cli/template): a status item, a panel with a button, unit and harness tests, and a CI workflow that publishes a release on a `v*` tag. |
 | `cargo hexa check` | Lists every problem in `plugin.toml` and the theme files it names at once, and warns when `Cargo.toml` won't build a `cdylib`. |
 | `cargo hexa build` | Builds for `wasm32-wasip2` and copies the result to `target/hexa/plugin.wasm`. |
-| `cargo hexa pack` | Builds, then writes `<id>-<version>.hexa-plugin`: `plugin.toml`, `plugin.wasm` and `assets/`. |
+| `cargo hexa pack [--key <file>]` | Builds, then writes `<id>-<version>.hexa-plugin`: `plugin.toml`, `plugin.wasm` and `assets/`. With `--key` (or the key's contents in `HEXA_AUTHOR_KEY`), also `plugin.sig`, signed with your author key. |
+| `cargo hexa keygen <file>` | Writes a new signing key to `file` and prints its public key: an author key for `pack`, or the catalog's key. |
 | `cargo hexa dev` | Rebuilds whenever `src/`, `Cargo.toml` or `plugin.toml` change. |
 
 In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a domain you own, such as `com.example.weather`), `name`, `version`, `description`, the permissions the plugin needs, and `themes` if it ships color schemes; keep `api = "0.5"`. Then implement `hexa_plugin_sdk::Plugin` for a type and pass it to `export_plugin!`. Every method has a default, so implement only what you use: `on_timer`, `on_exec_done`, `on_click` and the other `on_*` methods each get one event. `ui::PanelBuilder` builds a panel in a line per widget, and `requests::Pending` remembers what each request id was for. Keep the logic in plain functions in their own module, as the template does, so `cargo test` checks them directly.
@@ -133,6 +134,8 @@ The **Catalog** section of the Plugins page lists the plugins in [Hexa-plugins](
 **Signed catalog.** Each catalog release adds its package to `index.json` on the Hexa-plugins `catalog` release: the plugin's id, name, version, API, download URL, the package's size and SHA-256, and its `plugin.wasm`'s SHA-256. The release workflow signs the whole file with the catalog's Ed25519 key (`index.json.sig`), and Hexa holds the public key. Hexa checks the signature before reading the index, refuses a download whose size or hash differs from it, and keeps the last good index in `catalog/` in its data folder, checked again on every start. A plugin whose id, version and `plugin.wasm` match the index shows **Verified**; the install dialog says so, or warns that a file isn't from the catalog. Downloads use the system `curl`, `https` only, at most 32 MB.
 
 To list a plugin in the catalog, open a pull request on Hexa-plugins that adds either its folder, with tests, or an entry in `catalog.toml` naming your repository and a release tag. The catalog builds and tests every plugin from source on each pull request, with no secrets; a maintainer publishes a release by pushing a tag `<folder>-v<version>`, and the release workflow signs it into the index with `cargo hexa index` (the key comes from `cargo hexa keygen`). An older version never replaces a newer one there. Plugins kept in their own repository aren't in the signed index yet.
+
+Outside the catalog, sign your releases with an author key: run `cargo hexa keygen author.key` once, keep the file secret (and backed up), and pack with `cargo hexa pack --key author.key`. Hexa shows the key's fingerprint when someone first installs the plugin and from then on takes only updates signed with the same key. Losing the key means your users have to remove the plugin and install it again.
 
 ## Goals
 
@@ -333,6 +336,6 @@ Done in 0.5 as `request-password`; see [Saved passwords](#what-plugins-can-do-in
 
 ## Open questions
 
-- Decided in phase 5: the catalog signs, with one key held by its release workflow; a file from elsewhere installs with a warning. Author keys, for plugins outside the catalog, are still open.
+- Decided in phase 5: the catalog signs, with one key held by its release workflow; a file from elsewhere installs with a warning. Author keys came later: a package may carry `plugin.sig`, and once a signed version is installed only the same key may update it (trust on first use).
 - Does `terminal.read` need a per-host scope (for example "only hosts tagged `lab`")?
 - Decided in 0.1: plugins get no WASI file system, sockets, environment, or arguments; only clocks, random numbers, and stdout/stderr into their log.
