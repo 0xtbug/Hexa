@@ -179,20 +179,24 @@ appearance = false
 
 The manifest declares what a plugin needs. On install, Hexa lists the permissions in plain language and the user approves them. Any later change in permissions asks again. A call to an API the plugin has no permission for returns an error.
 
-| Permission | Allows |
-|---|---|
-| `commands` | Adding commands to the palette (granted by default). |
-| `ui` | Side panels, dialogs, notifications, and a status bar item. |
-| `hosts.read` / `hosts.write` | Reading or changing the host list (labels, addresses, groups; never passwords or keys). 0.3 added `hosts.write` for the plugin's own group only; 0.5 added `hosts.read`. |
-| `sessions.events` | Being told when sessions open, close, or fail. |
-| `terminal.read` | Reading terminal output of sessions, in batches (done in 0.3, SSH and Telnet). |
-| `terminal.password` | Having Hexa type the session's login password at a prompt (done in 0.3). |
-| `terminal.write` | Sending any input to a session (done in 0.5). |
-| `network` | HTTPS requests to the hosts listed in the manifest (done in 0.5). |
-| `files` | A private folder for the plugin; other paths only through a file picker the user confirms (done in 0.5). |
-| `appearance` | Changing window transparency and backdrop, and adding color themes (done in 0.4). |
-| `decorations` | Drawing sprites and particles in the decoration layer. |
-| `secrets.request` | Asking for one saved password; the user approves each request in a dialog (done in 0.5). |
+| Permission | Allows | Since |
+|---|---|---|
+| `commands` | Adding commands to the palette (granted without asking). | 0.1 |
+| `storage` | Its own key/value store, encrypted with the vault key (granted without asking). | 0.1 |
+| `decorations` | Drawing sprites and particles over the window. | 0.1 |
+| `ui` | Status bar items, a side panel, and dialogs (granted without asking). | 0.2 |
+| `sessions` | Seeing which sessions are open and which tab is active, and being told when they open or close (granted without asking). | 0.2 |
+| `local.stats` | This PC's CPU, memory, disk and network use. | 0.2 |
+| `remote.exec` | Running commands on servers the user approves, per server. | 0.2 |
+| `terminal.read` | Reading SSH and Telnet output in batches, per server. | 0.3 |
+| `terminal.password` | Having Hexa type the session's saved login password at a prompt. | 0.3 |
+| `hosts.write` | Keeping a group of hosts the plugin owns. | 0.3 |
+| `appearance` | Changing the window backdrop, and adding color schemes. | 0.4 |
+| `hosts.read` | Reading the saved hosts (labels, addresses, groups; never passwords or keys). | 0.5 |
+| `terminal.write` | Typing into SSH and Telnet sessions, per server. | 0.5 |
+| `network` | HTTPS requests to the hosts listed in the manifest. | 0.5 |
+| `files` | A private folder, and other files only through dialogs the user answers. | 0.5 |
+| `secrets.request` | Asking for one saved password; the user approves each request. | 0.5 |
 
 There is no permission that gives direct vault access.
 
@@ -246,7 +250,7 @@ Done in 0.3 as `hosts.sync` into a group the plugin owns; Proxmox Import uses it
 
 ### UI
 
-Done in 0.2 as status items, one panel per plugin, and confirm and prompt dialogs; see [What plugins can do](#what-plugins-can-do-in-03). Plugins describe UI as data and Hexa renders it with its own components, so it follows the theme, the language setting, and keyboard rules. Later: lists, rows and images in panels, and more than one panel per plugin.
+Done in 0.2 as status items, one panel per plugin, and confirm and prompt dialogs; see [What plugins can do](#what-plugins-can-do-in-05). Plugins describe UI as data and Hexa renders it with its own components, so it follows the theme, the language setting, and keyboard rules. Later: lists, rows and images in panels, and more than one panel per plugin.
 
 ### Appearance
 
