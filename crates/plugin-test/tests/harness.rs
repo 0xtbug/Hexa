@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hexa_plugin_test::{Harness, LocalStats, local_shell, ssh};
+use hexa_plugin_test::{Backdrop, Harness, LocalStats, local_shell, ssh};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -255,4 +255,17 @@ fn sync_records_entries() {
     h.click("sync");
     h.advance(Duration::ZERO);
     assert!(noted(&h, "Err(\"the vault is locked\")"));
+}
+
+#[test]
+fn backdrop_is_recorded() {
+    let (mut h, _) = events();
+    assert_eq!(h.backdrop(), None);
+    h.click("backdrop:blurred:0.6");
+    h.advance(Duration::ZERO);
+    assert_eq!(h.backdrop(), Some((Backdrop::Blurred, 0.6)));
+    h.click("backdrop:mica:7");
+    h.advance(Duration::ZERO);
+    assert_eq!(h.backdrop(), Some((Backdrop::Blurred, 0.6)));
+    assert!(noted(&h, "backdrop Err"), "{:?}", h.notifications());
 }

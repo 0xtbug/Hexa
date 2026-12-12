@@ -3,7 +3,7 @@
 //! tests can drive each API through `on-event`.
 
 use hexa_plugin_sdk::{
-    Event, Level, Plugin, export_plugin, host, hosts, local, remote, sessions, terminal, timers,
+    Event, Level, Plugin, appearance, export_plugin, host, hosts, local, remote, sessions, terminal, timers,
     ui,
 };
 
@@ -80,6 +80,21 @@ impl Plugin for Fixture {
                         .map(|i| entry(&i.to_string(), "h", "10.0.0.9"))
                         .collect();
                     say(format!("sync {:?}", hosts::sync("Lab", None, &entries)));
+                }
+                // "backdrop:<kind>:<opacity>"
+                else if let Some(rest) = other.strip_prefix("backdrop:")
+                    && let Some((kind, opacity)) = rest.split_once(':')
+                {
+                    use appearance::Backdrop;
+                    let kind = match kind {
+                        "opaque" => Backdrop::Opaque,
+                        "transparent" => Backdrop::Transparent,
+                        "blurred" => Backdrop::Blurred,
+                        "mica" => Backdrop::Mica,
+                        _ => Backdrop::MicaAlt,
+                    };
+                    let opacity = opacity.parse().unwrap_or(f32::NAN);
+                    say(format!("backdrop {:?}", appearance::set_backdrop(kind, opacity)));
                 }
                 // "exec:<session>:<command>"
                 else if let Some(rest) = other.strip_prefix("exec:")

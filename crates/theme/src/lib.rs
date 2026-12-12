@@ -5,8 +5,8 @@ pub mod ui;
 
 use std::rc::Rc;
 
-use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
-use gpui_kit::{App, SharedString, Window};
+use gpui_kit::component::{Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeRegistry};
+use gpui_kit::{App, Global, SharedString, Window, WindowBackgroundAppearance};
 
 const HEXA_THEMES: &str = include_str!("../../../themes/hexa.json");
 const DARK: &str = "Hexa Dark";
@@ -65,6 +65,7 @@ pub fn init(cx: &mut App) {
         }
     });
     Theme::sync_system_appearance(None, cx);
+    fade_theme(cx);
 }
 
 /// Switches between the Hexa light and dark themes.
@@ -75,6 +76,7 @@ pub fn toggle(cx: &mut App) {
         ThemeMode::Dark
     };
     Theme::change(mode, None, cx);
+    fade_theme(cx);
 }
 
 /// Which theme the user wants (PRD G-3).
@@ -121,5 +123,193 @@ pub fn apply(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) 
         Appearance::System => Theme::sync_system_appearance(window, cx),
         Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
         Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
+    }
+    fade_theme(cx);
+}
+
+/// The OS material behind every Hexa window (Settings → Appearance →
+/// Window background).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    #[default]
+    Opaque,
+    Transparent,
+    Blurred,
+    /// Windows 11 only.
+    Mica,
+    /// Windows 11 only.
+    MicaAlt,
+}
+
+impl Backdrop {
+    pub const ALL: [Self; 5] = [
+        Self::Opaque,
+        Self::Transparent,
+        Self::Blurred,
+        Self::Mica,
+        Self::MicaAlt,
+    ];
+
+    /// The choices this system can show: Mica exists only on Windows.
+    pub fn available() -> &'static [Self] {
+        if cfg!(windows) {
+            &Self::ALL
+        } else {
+            &Self::ALL[..3]
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Transparent => "transparent",
+            Self::Blurred => "blurred",
+            Self::Mica => "mica",
+            Self::MicaAlt => "mica-alt",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|b| b.as_str() == s)
+            .unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Opaque => hexa_i18n::t("Opaque", "Solid"),
+            Self::Transparent => hexa_i18n::t("Transparent", "Transparan"),
+            Self::Blurred => hexa_i18n::t("Blurred", "Buram"),
+            Self::Mica => "Mica",
+            Self::MicaAlt => "Mica Alt",
+        }
+    }
+
+    /// The GPUI material; Mica falls back to blur where it doesn't exist.
+    fn window_appearance(self) -> WindowBackgroundAppearance {
+        match self {
+            Self::Opaque => WindowBackgroundAppearance::Opaque,
+            Self::Transparent => WindowBackgroundAppearance::Transparent,
+            Self::Blurred => WindowBackgroundAppearance::Blurred,
+            Self::Mica if cfg!(windows) => WindowBackgroundAppearance::MicaBackdrop,
+            Self::MicaAlt if cfg!(windows) => WindowBackgroundAppearance::MicaAltBackdrop,
+            Self::Mica | Self::MicaAlt => WindowBackgroundAppearance::Blurred,
+        }
+    }
+}
+
+/// The window background the user (or a plugin) chose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowLook {
+    pub backdrop: Backdrop,
+    /// How solid the window's own surfaces stay, 0.5 to 1.0.
+    pub opacity: f32,
+}
+
+impl Default for WindowLook {
+    fn default() -> Self {
+        Self {
+            backdrop: Backdrop::Opaque,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Global for WindowLook {}
+
+impl WindowLook {
+    /// Lowest opacity offered, so text over the desktop stays readable.
+    pub const MIN_OPACITY: f32 = 0.5;
+
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    /// The alpha surfaces are drawn with: 1.0 when opaque.
+    pub fn surface_alpha(self) -> f32 {
+        match self.backdrop {
+            Backdrop::Opaque => 1.0,
+            _ => self.opacity.clamp(Self::MIN_OPACITY, 1.0),
+        }
+    }
+
+    /// Makes this the look of every window, now and for windows opened
+    /// later (see [`Self::apply_to`]).
+    pub fn set(self, cx: &mut App) {
+        cx.set_global(self);
+        let mode = Theme::global(cx).mode;
+        Theme::change(mode, None, cx);
+        fade_theme(cx);
+        for handle in cx.windows() {
+            let _ = handle.update(cx, |_, window, _| self.apply_to(window));
+        }
+        cx.refresh_windows();
+    }
+
+    /// Sets the OS material of one window, such as one just opened.
+    pub fn apply_to(self, window: &mut Window) {
+        window.set_background_appearance(self.backdrop.window_appearance());
+    }
+}
+
+/// Makes the window's own surfaces (background, title bar, tab bar,
+/// sidebar, list rows) see-through at `alpha`. Popovers, dialogs and
+/// buttons stay solid so their text stays readable.
+pub fn fade(colors: &mut ThemeColor, alpha: f32) {
+    for color in [
+        &mut colors.background,
+        &mut colors.title_bar,
+        &mut colors.tab_bar,
+        &mut colors.sidebar,
+        &mut colors.list,
+        &mut colors.list_even,
+    ] {
+        color.a *= alpha;
+    }
+}
+
+/// Applies the current [`WindowLook`] to the global theme's colors; called
+/// after anything that reloads the theme.
+pub fn fade_theme(cx: &mut App) {
+    let alpha = WindowLook::get(cx).surface_alpha();
+    if alpha < 1.0 {
+        Theme::update(cx, |theme| fade(&mut theme.colors, alpha));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::hsla;
+
+    #[test]
+    fn fade_leaves_raised_surfaces_solid() {
+        let mut colors = ThemeColor::default();
+        colors.background = hsla(0.5, 0.5, 0.2, 1.0);
+        colors.tab_bar = hsla(0.5, 0.5, 0.2, 1.0);
+        colors.popover = hsla(0.5, 0.5, 0.3, 1.0);
+        colors.button = hsla(0.5, 0.5, 0.3, 1.0);
+        fade(&mut colors, 0.6);
+        assert_eq!(colors.background.a, 0.6);
+        assert_eq!(colors.tab_bar.a, 0.6);
+        assert_eq!(colors.popover.a, 1.0);
+        assert_eq!(colors.button.a, 1.0);
+    }
+
+    #[test]
+    fn opaque_ignores_opacity_and_others_are_floored() {
+        let look = |backdrop, opacity| WindowLook { backdrop, opacity }.surface_alpha();
+        assert_eq!(look(Backdrop::Opaque, 0.6), 1.0);
+        assert_eq!(look(Backdrop::Mica, 0.6), 0.6);
+        assert_eq!(look(Backdrop::Transparent, 0.1), 0.5);
+    }
+
+    #[test]
+    fn backdrop_names_round_trip() {
+        for b in Backdrop::ALL {
+            assert_eq!(Backdrop::parse(b.as_str()), b);
+        }
+        assert_eq!(Backdrop::parse("glass"), Backdrop::Opaque);
     }
 }

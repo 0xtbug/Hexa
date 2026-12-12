@@ -9,9 +9,14 @@ pub use view::{BackupRequest, SettingsEvent, SettingsView};
 
 use gpui_kit::{App, Window};
 use hexa_store::Store;
-use hexa_theme::Appearance;
+use hexa_theme::{Appearance, Backdrop, WindowLook};
 
 const THEME_KEY: &str = "theme";
+const BACKDROP_KEY: &str = "window.backdrop";
+const OPACITY_KEY: &str = "window.opacity";
+/// The opacity a see-through backdrop starts at before the user moves the
+/// slider: solid enough to read, clear enough to notice.
+const DEFAULT_OPACITY: f32 = 0.85;
 const LANGUAGE_KEY: &str = "language";
 
 /// The stored theme preference (dark when unset).
@@ -63,6 +68,30 @@ pub fn set_appearance(store: &Store, appearance: Appearance, window: &mut Window
     hexa_theme::apply(appearance, Some(window), cx);
 }
 
+/// The stored window background (opaque when unset).
+pub fn window_look(store: &Store) -> WindowLook {
+    let read = |key| store.setting(key).ok().flatten();
+    WindowLook {
+        backdrop: read(BACKDROP_KEY).map_or_else(Backdrop::default, |v| Backdrop::parse(&v)),
+        opacity: read(OPACITY_KEY)
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map_or(DEFAULT_OPACITY, |v| v.clamp(WindowLook::MIN_OPACITY, 1.0)),
+    }
+}
+
+/// Saves `look` without applying it.
+pub fn save_window_look(store: &Store, look: WindowLook) {
+    let _ = store.set_setting(BACKDROP_KEY, Some(look.backdrop.as_str()));
+    let _ = store.set_setting(OPACITY_KEY, Some(&format!("{:.2}", look.opacity)));
+}
+
+/// Saves `look` and applies it to every window.
+pub fn set_window_look(store: &Store, look: WindowLook, cx: &mut App) {
+    save_window_look(store, look);
+    look.set(cx);
+}
+
 /// The stored interface language (English when unset).
 pub fn language(store: &Store) -> hexa_i18n::Language {
     store
@@ -79,4 +108,29 @@ pub fn set_language(store: &Store, language: hexa_i18n::Language, cx: &mut App) 
     let _ = store.set_setting(LANGUAGE_KEY, Some(language.as_str()));
     hexa_i18n::set(language);
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_look_round_trips_and_defaults() {
+        let store = Store::open_in_memory().unwrap();
+        let look = window_look(&store);
+        assert_eq!(look.backdrop, Backdrop::Opaque);
+        assert_eq!(look.opacity, DEFAULT_OPACITY);
+
+        let mica = WindowLook {
+            backdrop: Backdrop::Mica,
+            opacity: 0.7,
+        };
+        save_window_look(&store, mica);
+        assert_eq!(window_look(&store), mica);
+
+        store.set_setting(OPACITY_KEY, Some("0.1")).unwrap();
+        assert_eq!(window_look(&store).opacity, WindowLook::MIN_OPACITY);
+        store.set_setting(OPACITY_KEY, Some("NaN")).unwrap();
+        assert_eq!(window_look(&store).opacity, DEFAULT_OPACITY);
+    }
 }

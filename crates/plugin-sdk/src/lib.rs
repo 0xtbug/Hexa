@@ -1,4 +1,4 @@
-//! The Rust SDK for Hexa plugins (plugin API 0.3). Implement [`Plugin`] for
+//! The Rust SDK for Hexa plugins (plugin API 0.4). Implement [`Plugin`] for
 //! a type and pass it to [`export_plugin!`]; the host APIs are in [`host`],
 //! [`commands`], [`storage`], [`decorations`], [`timers`], [`sessions`],
 //! [`local`], [`remote`] and [`ui`]. Build with `cargo hexa build`, or
@@ -7,7 +7,7 @@
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../plugin-runtime/wit/v0.3",
+        path: "../plugin-runtime/wit/v0.4",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "__hexa_export_bindings",
@@ -21,7 +21,7 @@ pub mod ui;
 pub use bindings::WorldState;
 pub use bindings::hexa::plugin::events::Event;
 pub use bindings::hexa::plugin::{
-    commands, decorations, host, hosts, local, remote, sessions, storage, terminal, timers, types,
+    appearance, commands, decorations, host, hosts, local, remote, sessions, storage, terminal, timers, types,
 };
 pub use types::Level;
 

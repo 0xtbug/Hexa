@@ -2,11 +2,13 @@
 //! wasmtime runtime that runs a plugin within its time and memory limits.
 //! Hexa's host and the authors' test harness both run this code.
 
+mod appearance;
 mod log;
 mod manifest;
 mod permission;
 mod prompt;
 mod sessions;
+mod theme;
 #[cfg(feature = "engine")]
 mod timers;
 mod trace;
@@ -19,6 +21,7 @@ mod local;
 #[cfg(feature = "engine")]
 mod runtime;
 
+pub use appearance::{Backdrop, MIN_OPACITY, plugin_opacity};
 #[cfg(feature = "engine")]
 pub use cache::sha256_hex;
 #[cfg(feature = "engine")]
@@ -36,6 +39,7 @@ pub use runtime::{
     watch_done_event,
 };
 pub use sessions::{RemoteOutput, SessionInfo, SessionKind};
+pub use theme::{SCHEMES_PER_FILE, ThemeScheme, parse_schemes};
 #[cfg(feature = "engine")]
 pub use timers::{MIN_INTERVAL, Timers};
 pub use trace::{TRACE_LEN, Trace, TraceEntry, TraceKind, short};

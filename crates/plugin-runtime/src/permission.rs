@@ -15,6 +15,7 @@ pub enum Permission {
     TerminalRead,
     TerminalPassword,
     HostsWrite,
+    Appearance,
 }
 
 /// How much a permission lets a plugin do, for the install dialog.
@@ -27,7 +28,7 @@ pub enum Risk {
 }
 
 impl Permission {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Commands,
         Self::Storage,
         Self::Decorations,
@@ -38,6 +39,7 @@ impl Permission {
         Self::TerminalRead,
         Self::TerminalPassword,
         Self::HostsWrite,
+        Self::Appearance,
     ];
 
     /// The name used in `plugin.toml` and in the store.
@@ -53,6 +55,7 @@ impl Permission {
             Self::TerminalRead => "terminal.read",
             Self::TerminalPassword => "terminal.password",
             Self::HostsWrite => "hosts.write",
+            Self::Appearance => "appearance",
         }
     }
 
@@ -102,6 +105,10 @@ impl Permission {
             Self::HostsWrite => hexa_i18n::t(
                 "Add and update its own groups of hosts",
                 "Menambah dan memperbarui grup host miliknya sendiri",
+            ),
+            Self::Appearance => hexa_i18n::t(
+                "Change the window background and add color themes",
+                "Mengubah latar jendela dan menambah tema warna",
             ),
         }
     }

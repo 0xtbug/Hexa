@@ -9,6 +9,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, scroll::ScrollableElement as _,
@@ -19,7 +20,7 @@ use gpui_kit::*;
 use hexa_i18n::Language;
 use hexa_store::Store;
 use hexa_terminal::TerminalStyle;
-use hexa_theme::Appearance;
+use hexa_theme::{Appearance, Backdrop, WindowLook};
 
 use crate::keymap::{
     KeyCommand, apply_keymap, binding_text, is_overridden, set_shortcut, shortcut_of,
@@ -39,6 +40,8 @@ pub struct SettingsView {
     store: Rc<Store>,
     commands: Rc<Vec<KeyCommand>>,
     search: Entity<InputState>,
+    /// Window opacity in percent.
+    opacity: Entity<SliderState>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -65,15 +68,35 @@ impl SettingsView {
                 "Cari perintah atau tombol…",
             ))
         });
-        let subscriptions = vec![cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })];
+        let percent = crate::window_look(&store).opacity * 100.;
+        let opacity = cx.new(|_| {
+            SliderState::new()
+                .min(WindowLook::MIN_OPACITY * 100.)
+                .max(100.)
+                .step(5.)
+                .default_value(percent)
+        });
+        let subscriptions = vec![
+            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&opacity, |this: &mut Self, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Release(value) = event {
+                    let look = WindowLook {
+                        opacity: value.end() / 100.,
+                        ..crate::window_look(&this.store)
+                    };
+                    crate::set_window_look(&this.store, look, cx);
+                }
+            }),
+        ];
         Self {
             store,
             commands,
             search,
+            opacity,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -281,6 +304,10 @@ impl Render for SettingsView {
         let theme = cx.theme().clone();
         let appearance = crate::appearance(&self.store);
         let selected = Appearance::ALL.iter().position(|a| *a == appearance);
+        let look = crate::window_look(&self.store);
+        let backdrop_ix = Backdrop::available()
+            .iter()
+            .position(|b| *b == look.backdrop);
         let language = crate::language(&self.store);
         let language_ix = Language::ALL.iter().position(|l| *l == language);
 
@@ -308,6 +335,63 @@ impl Render for SettingsView {
                                 crate::set_appearance(&this.store, Appearance::ALL[*ix], window, cx);
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        div()
+                            .pt_2()
+                            .text_sm()
+                            .child(hexa_i18n::t("Window background", "Latar jendela")),
+                    )
+                    .child(
+                        RadioGroup::horizontal("backdrop")
+                            .selected_index(backdrop_ix)
+                            .children(
+                                Backdrop::available()
+                                    .iter()
+                                    .map(|b| Radio::new(b.as_str()).label(b.label())),
+                            )
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                let look = WindowLook {
+                                    backdrop: Backdrop::available()[*ix],
+                                    ..crate::window_look(&this.store)
+                                };
+                                crate::set_window_look(&this.store, look, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .when(look.backdrop == Backdrop::Opaque, |d| {
+                                        d.text_color(theme.muted_foreground)
+                                    })
+                                    .child(hexa_i18n::t("Opacity", "Kepekatan")),
+                            )
+                            .child(
+                                div().w(rems(14.)).child(
+                                    Slider::new(&self.opacity)
+                                        .disabled(look.backdrop == Backdrop::Opaque),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{:.0}%", look.opacity * 100.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hexa_i18n::t(
+                                "Lets the desktop show through the window. Blurred and Mica depend on the system; where they aren't available the window stays solid or plain see-through.",
+                                "Membuat desktop terlihat menembus jendela. Buram dan Mica bergantung pada sistem; jika tidak tersedia, jendela tetap solid atau transparan biasa.",
+                            )),
                     )
                     .child(
                         Switch::new("animations")

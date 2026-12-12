@@ -380,6 +380,43 @@ impl Workspace {
                 }
                 return;
             }
+            PluginHostEvent::SetBackdrop {
+                plugin_name,
+                backdrop,
+                opacity,
+            } => {
+                // Every window hears this; applying the same look twice is
+                // harmless, and only the active one tells the user.
+                let backdrop = match backdrop {
+                    hexa_plugin_host::Backdrop::Opaque => hexa_theme::Backdrop::Opaque,
+                    hexa_plugin_host::Backdrop::Transparent => hexa_theme::Backdrop::Transparent,
+                    hexa_plugin_host::Backdrop::Blurred => hexa_theme::Backdrop::Blurred,
+                    hexa_plugin_host::Backdrop::Mica => hexa_theme::Backdrop::Mica,
+                    hexa_plugin_host::Backdrop::MicaAlt => hexa_theme::Backdrop::MicaAlt,
+                };
+                let look = hexa_theme::WindowLook {
+                    backdrop,
+                    opacity: *opacity,
+                };
+                if hexa_settings::window_look(&self.store) != look {
+                    hexa_settings::set_window_look(&self.store, look, cx);
+                    if window.is_window_active() {
+                        window.push_notification(
+                            super::notification(
+                                Level::Info,
+                                hexa_i18n::tf!(
+                                    "{} changed the window background ({}). Change it back in Settings → Appearance.",
+                                    "{} mengubah latar jendela ({}). Kembalikan di Pengaturan → Tampilan.",
+                                    plugin_name,
+                                    backdrop.label()
+                                ),
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                return;
+            }
             _ => {}
         }
         if !window.is_window_active() {
@@ -443,7 +480,9 @@ impl Workspace {
                 cx,
             ),
             // Handled above.
-            PluginHostEvent::SendPassword { .. } | PluginHostEvent::HostsSynced { .. } => {}
+            PluginHostEvent::SendPassword { .. }
+            | PluginHostEvent::HostsSynced { .. }
+            | PluginHostEvent::SetBackdrop { .. } => {}
         }
     }
 

@@ -25,7 +25,7 @@ use hexa_settings::{BackupRequest, KeyCommand, SettingsEvent, SettingsView};
 use hexa_sftp::{ConnectHost, PickHost, PickerHost, SftpPanel};
 use hexa_snippets::{RunForm, RunTarget, SnippetsEvent, SnippetsView, variables};
 use hexa_store::{HistoryEntry, Host, Store};
-use hexa_terminal::{FONT_SIZES, SCHEMES, Scheme, TerminalStyle};
+use hexa_terminal::{FONT_SIZES, Scheme, TerminalStyle};
 use hexa_terminal::{TerminalEvent, TerminalView};
 use hexa_theme::Appearance;
 use hexa_vault::{Secret, Vault, VaultEvent, VaultView};
@@ -1588,6 +1588,7 @@ impl Workspace {
         };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("Hexa");
+            hexa_theme::WindowLook::get(cx).apply_to(window);
             cx.new(|cx| {
                 let mut ws = Workspace::with_vault(store, Some(vault), window, cx);
                 match again {
@@ -3699,7 +3700,7 @@ impl Workspace {
                 theme.cyan,
             ],
         );
-        let choices = std::iter::once(hexa).chain(SCHEMES.iter().map(|s| {
+        let choices = std::iter::once(hexa).chain(hexa_terminal::schemes().into_iter().map(|s| {
             (
                 Some(s),
                 s.name,

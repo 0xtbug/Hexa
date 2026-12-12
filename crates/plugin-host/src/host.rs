@@ -23,11 +23,12 @@ use crate::terminal::{OutputTap, Watchers};
 use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
 use hexa_plugin_runtime::{
-    Effect, Event, HostCtx, HostEntry, Level, LocalSource, RemoteOutput, SessionInfo, SyncSummary,
-    SystemSource, TraceEntry, WorldState, exec_done_event, password_sent_event,
+    Backdrop, Effect, Event, HostCtx, HostEntry, Level, LocalSource, RemoteOutput, SessionInfo,
+    SyncSummary, SystemSource, TraceEntry, WorldState, exec_done_event, password_sent_event,
     session_activated_event, session_opened_event, synced_event, terminal_output_event,
     watch_done_event,
 };
+use hexa_plugin_runtime::{append_line, parse_schemes};
 use hexa_session::WeakConnection;
 
 /// How often the host collects what plugins produced.
@@ -124,6 +125,13 @@ pub enum PluginHostEvent {
     HostsSynced {
         plugin_name: String,
         summary: SyncSummary,
+    },
+    /// A plugin set the window backdrop: save it as the user's setting and
+    /// apply it to every window. `opacity` is already checked.
+    SetBackdrop {
+        plugin_name: String,
+        backdrop: Backdrop,
+        opacity: f32,
     },
 }
 
@@ -278,10 +286,50 @@ impl PluginHost {
         }
         self.workers.insert(id.to_string(), worker);
         self.seen.remove(id);
+        self.load_themes(id);
+    }
+
+    /// Lists the plugin's color schemes when the user let it change the
+    /// look; problems go to the plugin's log, since its code isn't running
+    /// yet to hear about them.
+    fn load_themes(&self, id: &str) {
+        let Some(plugin) = self.registry.get(id) else {
+            return;
+        };
+        if plugin.manifest.themes.is_empty() || !plugin.granted().contains(&Permission::Appearance)
+        {
+            return;
+        }
+        let log = self.registry.log_path(id);
+        let mut schemes = Vec::new();
+        for path in &plugin.manifest.themes {
+            let read = std::fs::read_to_string(plugin.dir.join(path))
+                .map_err(|err| err.to_string())
+                .and_then(|text| parse_schemes(&text));
+            match read {
+                Ok(found) => schemes.extend(found.into_iter().map(|s| {
+                    hexa_terminal::Scheme::new(
+                        &s.name,
+                        s.background,
+                        s.foreground,
+                        s.cursor,
+                        s.ansi,
+                    )
+                })),
+                Err(err) => append_line(&log, &format!("Warn: theme {path}: {err}")),
+            }
+        }
+        for name in hexa_terminal::register_plugin_schemes(id, schemes) {
+            append_line(
+                &log,
+                &format!("Warn: theme {name:?} skipped: another scheme has that name"),
+            );
+        }
     }
 
     fn stop(&mut self, id: &str) {
         self.workers.remove(id);
+        hexa_terminal::unregister_plugin_schemes(id);
         self.book.remove_plugin(id);
         self.decor.remove_plugin(id);
         self.ui.remove_plugin(id);
@@ -394,6 +442,13 @@ impl PluginHost {
                     } => {
                         self.sync_hosts(&id, &name, request, &group, via, &entries, cx);
                         changed = true;
+                    }
+                    Effect::SetBackdrop { backdrop, opacity } => {
+                        cx.emit(PluginHostEvent::SetBackdrop {
+                            plugin_name: name.clone(),
+                            backdrop,
+                            opacity,
+                        });
                     }
                 }
             }

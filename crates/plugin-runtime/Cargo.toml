@@ -16,6 +16,7 @@ engine = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:sha2", "dep:sysinfo"]
 anyhow.workspace = true
 hexa-i18n.workspace = true
 serde.workspace = true
+serde_json = "1"
 toml.workspace = true
 wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "std"], optional = true }
 wasmtime-wasi = { version = "51", default-features = false, optional = true }

@@ -31,8 +31,8 @@ use hexa_plugin_runtime::{
 use serde_json::{Value, json};
 
 pub use hexa_plugin_runtime::{
-    DecorChange, Disk, HostEntry, Level, LocalStats, Panel, RemoteOutput, SessionInfo, SessionKind,
-    StatusItem, SyncSummary, TraceEntry, Widget, WorldState,
+    Backdrop, DecorChange, Disk, HostEntry, Level, LocalStats, Panel, RemoteOutput, SessionInfo,
+    SessionKind, StatusItem, SyncSummary, TraceEntry, Widget, WorldState,
 };
 
 /// The plugin a crate builds with `cargo hexa build`.
@@ -115,6 +115,7 @@ pub struct Harness {
     vault_locked: bool,
     passwords_sent: Vec<u64>,
     synced: Vec<(String, Option<u64>, Vec<HostEntry>)>,
+    backdrop: Option<(Backdrop, f32)>,
     /// The answer to the next sync, instead of the counted one.
     sync_result: Option<Result<SyncSummary, String>>,
     execs: Vec<(String, String)>,
@@ -133,7 +134,7 @@ pub struct Harness {
 impl Harness {
     /// Loads the plugin and runs its `init`. The API version and
     /// permissions come from the `plugin.toml` in the nearest folder above
-    /// `wasm`; without one it is a 0.3 plugin asking for every permission.
+    /// `wasm`; without one it is a 0.4 plugin asking for every permission.
     /// Like an installed plugin, it starts with every permission it asks
     /// for; [`Harness::grant`] narrows them.
     pub fn load(wasm: impl AsRef<Path>) -> Result<Harness> {
@@ -184,6 +185,7 @@ impl Harness {
             vault_locked: false,
             passwords_sent: Vec::new(),
             synced: Vec::new(),
+            backdrop: None,
             sync_result: None,
             execs: Vec::new(),
             status: BTreeMap::new(),
@@ -344,6 +346,12 @@ impl Harness {
     /// Every sync that succeeded: group, `via` session and entries.
     pub fn synced(&self) -> Vec<(String, Option<u64>, Vec<HostEntry>)> {
         self.synced.clone()
+    }
+
+    /// The last `appearance.set-backdrop`, with its opacity as Hexa would
+    /// use it (raised to 0.5).
+    pub fn backdrop(&self) -> Option<(Backdrop, f32)> {
+        self.backdrop
     }
 
     /// What the next sync answers. Without this, it answers the counts
@@ -605,6 +613,7 @@ impl Harness {
                 }
                 self.answers.push(synced_event(request, result));
             }
+            Effect::SetBackdrop { backdrop, opacity } => self.backdrop = Some((backdrop, opacity)),
         }
     }
 }

@@ -19,7 +19,7 @@ use crate::log::append_line;
 /// The plugin world, generated from the WIT of the API version Hexa runs.
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit/v0.3",
+        path: "wit/v0.4",
         world: "plugin",
         additional_derives: [PartialEq],
     });
@@ -202,6 +202,12 @@ pub enum Effect {
         group: String,
         via: Option<u64>,
         entries: Vec<HostEntry>,
+    },
+    /// Set every window's backdrop, saved as the user's setting. `opacity`
+    /// is already checked and raised to [`crate::MIN_OPACITY`].
+    SetBackdrop {
+        backdrop: crate::Backdrop,
+        opacity: f32,
     },
 }
 

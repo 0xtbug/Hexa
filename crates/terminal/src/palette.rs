@@ -31,9 +31,12 @@ impl<'a> Palette<'a> {
             .map_or(self.theme.foreground, Scheme::foreground)
     }
 
+    /// A scheme's background takes the theme background's alpha, so a
+    /// see-through window shows through every terminal alike.
     pub fn background(&self) -> Hsla {
-        self.scheme
-            .map_or(self.theme.background, Scheme::background)
+        self.scheme.map_or(self.theme.background, |s| {
+            s.background().opacity(self.theme.background.a)
+        })
     }
 
     pub fn cursor(&self) -> Hsla {

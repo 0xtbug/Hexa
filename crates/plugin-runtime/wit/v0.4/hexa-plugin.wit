@@ -1,4 +1,4 @@
-package hexa:plugin@0.3.0;
+package hexa:plugin@0.4.0;
 
 /// Shapes shared by the host and plugins.
 interface types {
@@ -210,6 +210,19 @@ interface hosts {
   sync: func(group: string, via: option<u64>, entries: list<entry>) -> result<u32, string>;
 }
 
+/// Permission `appearance`: the window's backdrop. Color schemes come from
+/// the `themes` list in `plugin.toml`, not from a call.
+interface appearance {
+  enum backdrop { opaque, transparent, blurred, mica, mica-alt }
+
+  /// Sets the backdrop of every Hexa window, saved as the user's own
+  /// Settings choice. `opacity` (0.0 to 1.0) is how solid the window's
+  /// surfaces stay, raised to 0.5 so text stays readable; Opaque ignores it.
+  /// Mica and Mica Alt need Windows 11 and look blurred or transparent
+  /// elsewhere. Fails for an opacity outside 0.0 to 1.0.
+  set-backdrop: func(backdrop: backdrop, opacity: f32) -> result<_, string>;
+}
+
 /// Permission `ui` (granted by default): status bar items, a panel, and
 /// dialogs, drawn by Hexa in its own style.
 interface ui {
@@ -320,6 +333,7 @@ world plugin {
   import remote;
   import terminal;
   import hosts;
+  import appearance;
   import ui;
 
   /// Called once after loading.

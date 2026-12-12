@@ -9,5 +9,8 @@ mod palette;
 mod scheme;
 mod view;
 
-pub use scheme::{FONT_SIZES, SCHEMES, Scheme, TerminalStyle, scheme, user_themes_dir};
+pub use scheme::{
+    FONT_SIZES, Scheme, TerminalStyle, register_plugin_schemes, scheme, schemes,
+    unregister_plugin_schemes, user_themes_dir,
+};
 pub use view::{OutputTap, RemoteIo, TerminalEvent, TerminalView, init};

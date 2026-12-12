@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use hexa_plugin_runtime::Manifest;
+use hexa_plugin_runtime::{Manifest, parse_schemes};
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -15,7 +15,19 @@ pub struct Report {
 pub fn check(dir: &Path) -> Report {
     let mut report = Report::default();
     match std::fs::read_to_string(dir.join("plugin.toml")) {
-        Ok(text) => report.problems = Manifest::problems(&text),
+        Ok(text) => {
+            report.problems = Manifest::problems(&text);
+            if let Ok(manifest) = Manifest::parse(&text) {
+                for theme in &manifest.themes {
+                    let read = std::fs::read_to_string(dir.join(theme))
+                        .map_err(|err| err.to_string())
+                        .and_then(|text| parse_schemes(&text));
+                    if let Err(err) = read {
+                        report.problems.push(format!("{theme}: {err}"));
+                    }
+                }
+            }
+        }
         Err(err) => report.problems.push(format!("reading plugin.toml: {err}")),
     }
     let cdylib = std::fs::read_to_string(dir.join("Cargo.toml"))
@@ -44,7 +56,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("plugin.toml"),
-            "id = \"Bad Id\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"0.3\"\n\n[permissions]\nnetwork = true\n",
+            "id = \"Bad Id\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"0.4\"\n\n[permissions]\nnetwork = true\n",
         )
         .unwrap();
         std::fs::write(
@@ -59,12 +71,65 @@ mod tests {
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     }
 
+    fn themed(dir: &Path, theme: Option<&str>) {
+        std::fs::write(
+            dir.join("plugin.toml"),
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.4\"\nthemes = [\"assets/ocean.json\"]\n\n[permissions]\nappearance = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"a\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        )
+        .unwrap();
+        if let Some(theme) = theme {
+            std::fs::create_dir_all(dir.join("assets")).unwrap();
+            std::fs::write(dir.join("assets/ocean.json"), theme).unwrap();
+        }
+    }
+
+    #[test]
+    fn check_reads_each_theme_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        themed(tmp.path(), None);
+        let report = check(tmp.path());
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.contains("assets/ocean.json")),
+            "{:?}",
+            report.problems
+        );
+
+        themed(tmp.path(), Some("{\"schemes\":[]}"));
+        let report = check(tmp.path());
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.contains("assets/ocean.json") && p.contains("empty")),
+            "{:?}",
+            report.problems
+        );
+
+        let ansi = vec!["\"#000000\""; 16].join(",");
+        themed(
+            tmp.path(),
+            Some(&format!(
+                "{{\"schemes\":[{{\"name\":\"Ocean\",\"background\":\"#000000\",\"foreground\":\"#ffffff\",\"ansi\":[{ansi}]}}]}}"
+            )),
+        );
+        let report = check(tmp.path());
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+    }
+
     #[test]
     fn check_warns_without_cdylib() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("plugin.toml"),
-            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.3\"\n",
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.4\"\n",
         )
         .unwrap();
         std::fs::write(tmp.path().join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();

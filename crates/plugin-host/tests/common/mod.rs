@@ -34,15 +34,54 @@ pub fn web(id: u64) -> SessionInfo {
 }
 
 pub fn rig(cx: &mut TestAppContext) -> Rig {
+    install(
+        cx,
+        "",
+        "",
+        BTreeSet::from([
+            Permission::Sessions,
+            Permission::TerminalRead,
+            Permission::TerminalPassword,
+            Permission::HostsWrite,
+        ]),
+    )
+}
+
+/// The scheme in the themed rig's `assets/ocean.json`.
+pub const OCEAN: &str = "Rig Ocean";
+
+/// The rig, with the plugin also asking for `appearance` and shipping one
+/// color scheme ([`OCEAN`]); `grant` decides whether the user approved it.
+pub fn themed_rig(cx: &mut TestAppContext, grant: bool) -> Rig {
+    let ansi = vec!["\"#101010\""; 16].join(",");
+    let theme = format!(
+        "{{\"schemes\":[{{\"name\":\"{OCEAN}\",\"background\":\"#002040\",\"foreground\":\"#e0f0ff\",\"ansi\":[{ansi}]}}]}}"
+    );
+    let mut approved = BTreeSet::from([Permission::Sessions]);
+    if grant {
+        approved.insert(Permission::Appearance);
+    }
+    install(cx, "themes = [\"assets/ocean.json\"]\n", &theme, approved)
+}
+
+/// Installs the `events` fixture; with a non-empty `theme`, it is written
+/// to `assets/ocean.json` and the plugin asks for `appearance`.
+fn install(cx: &mut TestAppContext, top: &str, theme: &str, approved: BTreeSet<Permission>) -> Rig {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("src");
-    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(source.join("assets")).unwrap();
+    let appearance = if theme.is_empty() {
+        ""
+    } else {
+        std::fs::write(source.join("assets/ocean.json"), theme).unwrap();
+        "appearance = true\n"
+    };
     std::fs::write(
         source.join("plugin.toml"),
         format!(
-            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.3\"\n\n\
+            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.4\"\n{top}\n\
              [permissions]\nsessions = true\n\"terminal.read\" = true\n\
-             \"terminal.password\" = true\n\"hosts.write\" = true\n"
+             \"terminal.password\" = true\n\"hosts.write\" = true\n{appearance}"
         ),
     )
     .unwrap();
@@ -65,12 +104,6 @@ pub fn rig(cx: &mut TestAppContext) -> Rig {
     });
     host.update(cx, |host, cx| {
         let pending = host.prepare_install(&source).unwrap();
-        let approved = BTreeSet::from([
-            Permission::Sessions,
-            Permission::TerminalRead,
-            Permission::TerminalPassword,
-            Permission::HostsWrite,
-        ]);
         host.commit_install(pending, approved, cx).unwrap();
         host.set_sessions(Some(7), vec![web(7)], HashMap::new());
     });

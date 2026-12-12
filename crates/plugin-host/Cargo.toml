@@ -13,6 +13,7 @@ gpui-kit.workspace = true
 hexa-i18n.workspace = true
 hexa-plugin-runtime.workspace = true
 hexa-session.workspace = true
+hexa-terminal.workspace = true
 hexa-theme.workspace = true
 serde.workspace = true
 toml.workspace = true

@@ -155,4 +155,5 @@ pub fn apply(scheme: Option<&Scheme>, cx: &mut App) {
     if let Some(scheme) = scheme {
         Theme::update(cx, |theme| paint(&mut theme.colors, scheme));
     }
+    hexa_theme::fade_theme(cx);
 }

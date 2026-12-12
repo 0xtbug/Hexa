@@ -12,26 +12,26 @@ use serde::Deserialize;
 use crate::Permission;
 
 /// The plugin API versions this Hexa runs, as `api` in the manifest.
-pub const SUPPORTED_APIS: &[&str] = &["0.3"];
+pub const SUPPORTED_APIS: &[&str] = &["0.4"];
 
 /// Which plugin API, and so which WIT world, a plugin was built for. A new
 /// API version adds a variant here and a folder under `wit/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ApiVersion {
-    V0_3,
+    V0_4,
 }
 
 impl ApiVersion {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            "0.3" => Some(Self::V0_3),
+            "0.4" => Some(Self::V0_4),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::V0_3 => "0.3",
+            Self::V0_4 => "0.4",
         }
     }
 }
@@ -48,6 +48,9 @@ pub struct Manifest {
     pub homepage: Option<String>,
     pub min_hexa: Option<String>,
     pub permissions: BTreeSet<Permission>,
+    /// Terminal color schemes the plugin adds, as paths under `assets/` in
+    /// the `themes/terminal.json` format. Needs the `appearance` permission.
+    pub themes: Vec<String>,
 }
 
 /// `plugin.toml` as written, before checking.
@@ -64,7 +67,44 @@ struct Raw {
     homepage: Option<String>,
     min_hexa: Option<String>,
     #[serde(default)]
+    themes: Vec<String>,
+    #[serde(default)]
     permissions: BTreeMap<String, bool>,
+}
+
+/// What is wrong with a `themes` entry, if anything: it must be a `.json`
+/// file under `assets/`, written with forward slashes and no `..`.
+fn theme_path_problem(path: &str) -> Option<String> {
+    let inside = path
+        .strip_prefix("assets/")
+        .filter(|rest| !rest.is_empty() && !rest.contains('\\'))
+        .filter(|rest| {
+            rest.split('/')
+                .all(|part| !part.is_empty() && part != ".." && part != ".")
+        });
+    let json = path.to_ascii_lowercase().ends_with(".json");
+    if inside.is_some() && json {
+        None
+    } else {
+        Some(format!(
+            "theme {path:?} must be a .json file under assets/, such as \"assets/ocean.json\""
+        ))
+    }
+}
+
+/// The problems with `raw`'s theme list: bad paths, and themes without the
+/// `appearance` permission.
+fn theme_problems(raw: &Raw) -> Vec<String> {
+    let mut problems: Vec<String> = raw
+        .themes
+        .iter()
+        .filter_map(|t| theme_path_problem(t))
+        .collect();
+    let appearance = raw.permissions.get(Permission::Appearance.as_str()) == Some(&true);
+    if !raw.themes.is_empty() && !appearance {
+        problems.push("themes need the \"appearance\" permission".into());
+    }
+    problems
 }
 
 /// Ids become folder names, so only a safe, plain set of characters.
@@ -95,6 +135,13 @@ impl Manifest {
                 SUPPORTED_APIS.join(", ")
             ));
         };
+        if let Some(problem) = theme_problems(&raw).into_iter().next() {
+            anyhow::bail!(hexa_i18n::tf!(
+                "the plugin's themes are invalid: {}",
+                "tema plugin ini tidak valid: {}",
+                problem
+            ));
+        }
         let mut permissions = BTreeSet::new();
         for (name, wanted) in raw.permissions {
             let permission = Permission::parse(&name).with_context(|| {
@@ -114,6 +161,7 @@ impl Manifest {
             homepage: raw.homepage,
             min_hexa: raw.min_hexa,
             permissions,
+            themes: raw.themes,
         })
     }
 
@@ -144,6 +192,7 @@ impl Manifest {
                 problems.push(format!("unknown permission {name:?}"));
             }
         }
+        problems.extend(theme_problems(&raw));
         problems
     }
 
@@ -164,7 +213,7 @@ mod tests {
 id = "dev.example.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.3"
+api = "0.4"
 description = "Falling snow and a pixel cat."
 author = "Example"
 homepage = "https://example.dev"
@@ -185,7 +234,7 @@ storage = false
         assert_eq!(m.id, "dev.example.snow-cat");
         assert_eq!(m.name, "Snow Cat");
         assert_eq!(m.version, "1.0.0");
-        assert_eq!(m.api, ApiVersion::V0_3);
+        assert_eq!(m.api, ApiVersion::V0_4);
         assert_eq!(m.description, "Falling snow and a pixel cat.");
         assert_eq!(m.author.as_deref(), Some("Example"));
         assert_eq!(m.homepage.as_deref(), Some("https://example.dev"));
@@ -195,10 +244,10 @@ storage = false
 
     #[test]
     fn rejects_other_api_version() {
-        let err = Manifest::parse(&FULL.replace("api = \"0.3\"", "api = \"9.0\""))
+        let err = Manifest::parse(&FULL.replace("api = \"0.4\"", "api = \"9.0\""))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("9.0") && err.contains("0.3"), "{err}");
+        assert!(err.contains("9.0") && err.contains("0.4"), "{err}");
     }
 
     #[test]
@@ -215,6 +264,62 @@ storage = false
             .unwrap_err()
             .to_string();
         assert!(err.contains("network"), "{err}");
+    }
+
+    fn with_themes(themes: &str, appearance: bool) -> String {
+        let text = FULL.replace(
+            "[permissions]",
+            &format!("themes = {themes}\n\n[permissions]"),
+        );
+        if appearance {
+            format!("{text}appearance = true\n")
+        } else {
+            text
+        }
+    }
+
+    #[test]
+    fn parses_theme_list() {
+        let m = Manifest::parse(&with_themes(
+            r#"["assets/ocean.json", "assets/t/dusk.JSON"]"#,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(m.themes, ["assets/ocean.json", "assets/t/dusk.JSON"]);
+        assert!(Manifest::parse(FULL).unwrap().themes.is_empty());
+    }
+
+    #[test]
+    fn themes_need_appearance_permission() {
+        let text = with_themes(r#"["assets/ocean.json"]"#, false);
+        let err = Manifest::parse(&text).unwrap_err().to_string();
+        assert!(err.contains("appearance"), "{err}");
+        assert!(
+            Manifest::problems(&text)
+                .iter()
+                .any(|p| p.contains("appearance")),
+            "{:?}",
+            Manifest::problems(&text)
+        );
+    }
+
+    #[test]
+    fn theme_paths_stay_in_assets() {
+        for bad in [
+            "ocean.json",
+            "assets/ocean.txt",
+            "assets/../ocean.json",
+            "assets\\..\\ocean.json",
+            "/assets/ocean.json",
+            "assets/",
+        ] {
+            let text = with_themes(&format!("[{bad:?}]"), true);
+            assert!(Manifest::parse(&text).is_err(), "{bad:?} accepted");
+            assert!(
+                !Manifest::problems(&text).is_empty(),
+                "{bad:?} not a problem"
+            );
+        }
     }
 
     #[test]

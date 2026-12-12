@@ -3,8 +3,8 @@
 //! [`Effect`] for the UI.
 
 use super::bindings::hexa::plugin::{
-    commands, decorations, events, host, hosts, local, remote, sessions, storage, terminal, timers,
-    types, ui,
+    appearance, commands, decorations, events, host, hosts, local, remote, sessions, storage,
+    terminal, timers, types, ui,
 };
 use super::{CommandSpec, DecorChange, Effect, HostEntry, KV_LIMIT, MAX_SYNC_ENTRIES, State};
 use crate::{
@@ -367,6 +367,25 @@ impl hosts::Host for State {
                 entries,
             });
             Ok(request)
+        })
+    }
+}
+
+impl appearance::Host for State {
+    fn set_backdrop(&mut self, backdrop: appearance::Backdrop, opacity: f32) -> Result<(), String> {
+        let detail = format!("{backdrop:?} {opacity}");
+        self.traced("appearance.set-backdrop", detail, |this| {
+            this.allowed(Permission::Appearance)?;
+            let opacity = crate::plugin_opacity(opacity)?;
+            let backdrop = match backdrop {
+                appearance::Backdrop::Opaque => crate::Backdrop::Opaque,
+                appearance::Backdrop::Transparent => crate::Backdrop::Transparent,
+                appearance::Backdrop::Blurred => crate::Backdrop::Blurred,
+                appearance::Backdrop::Mica => crate::Backdrop::Mica,
+                appearance::Backdrop::MicaAlt => crate::Backdrop::MicaAlt,
+            };
+            this.effects.push(Effect::SetBackdrop { backdrop, opacity });
+            Ok(())
         })
     }
 }

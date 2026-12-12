@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hexa_plugin_runtime::{
-    ApiVersion, Effect, Engine, Event, HostCtx, Instance, Level, LocalSource, LocalStats, Manifest,
-    Permission, RemoteOutput, Risk, SessionInfo, SessionKind, TraceKind, exec_done_event,
+    ApiVersion, Backdrop, Effect, Engine, Event, HostCtx, Instance, Level, LocalSource, LocalStats,
+    Manifest, Permission, RemoteOutput, Risk, SessionInfo, SessionKind, TraceKind, exec_done_event,
     load_component, terminal_output_event,
 };
 
@@ -68,12 +68,12 @@ fn event_reaches_plugin() {
 }
 
 #[test]
-fn manifest_accepts_only_api_0_3() {
+fn manifest_accepts_only_api_0_4() {
     assert_eq!(
-        Manifest::parse(&manifest("0.3")).unwrap().api,
-        ApiVersion::V0_3
+        Manifest::parse(&manifest("0.4")).unwrap().api,
+        ApiVersion::V0_4
     );
-    for old_or_new in ["0.2", "0.4"] {
+    for old_or_new in ["0.3", "0.5"] {
         let err = Manifest::parse(&manifest(old_or_new)).unwrap_err();
         assert!(format!("{err:#}").contains(old_or_new), "{err:#}");
     }
@@ -428,6 +428,75 @@ fn send_password_is_an_effect_without_a_secret() {
             .any(|e| e.name == "terminal.send-password" && e.detail == "session 5"),
         "{trace:?}"
     );
+}
+
+#[test]
+fn backdrop_needs_appearance_permission() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[]);
+    let (notes, effects) = click(&mut plugin, "backdrop:mica:0.8");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("backdrop Err") && n.contains("appearance")),
+        "{notes:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::SetBackdrop { .. }))
+    );
+}
+
+#[test]
+fn backdrop_is_an_effect_with_opacity_raised_to_half() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::Appearance]);
+    let (notes, effects) = click(&mut plugin, "backdrop:transparent:0.2");
+    assert!(notes.iter().any(|n| n == "backdrop Ok(())"), "{notes:?}");
+    assert!(
+        effects.contains(&Effect::SetBackdrop {
+            backdrop: Backdrop::Transparent,
+            opacity: 0.5,
+        }),
+        "{effects:?}"
+    );
+    let (_, effects) = click(&mut plugin, "backdrop:mica-alt:0.9");
+    assert!(
+        effects.contains(&Effect::SetBackdrop {
+            backdrop: Backdrop::MicaAlt,
+            opacity: 0.9,
+        }),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn backdrop_rejects_opacity_outside_zero_to_one() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::Appearance]);
+    for bad in ["1.5", "-0.1", "NaN"] {
+        let (notes, effects) = click(&mut plugin, &format!("backdrop:blurred:{bad}"));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("backdrop Err") && n.contains("opacity")),
+            "{bad}: {notes:?}"
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::SetBackdrop { .. })),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn appearance_is_normal_risk_and_asked_for() {
+    assert_eq!(
+        Permission::parse("appearance"),
+        Some(Permission::Appearance)
+    );
+    assert_eq!(Permission::Appearance.risk(), Risk::Normal);
+    assert!(!Permission::Appearance.granted_by_default());
 }
 
 #[test]
