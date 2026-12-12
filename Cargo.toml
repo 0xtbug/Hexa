@@ -19,7 +19,7 @@ members = [
     "crates/theme",
     "crates/vault",
 ]
-exclude = ["crates/plugin-sdk", "crates/plugin-runtime/tests/fixtures", "plugins"]
+exclude = ["crates/plugin-sdk", "crates/plugin-runtime/tests/fixtures"]
 default-members = ["crates/app"]
 
 [workspace.package]

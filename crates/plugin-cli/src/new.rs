@@ -1,42 +1,26 @@
-//! `cargo hexa new`: a new plugin from the template in `plugins/template`.
+//! `cargo hexa new`: a new plugin from the template in `template/`.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 
-/// The template's files, built into the tool.
+/// The template's files, built into the tool. Its manifest is stored as
+/// `Cargo.toml.tmpl` because `cargo package` leaves out any folder holding a
+/// `Cargo.toml`, which would drop the whole template from the published crate.
 const TEMPLATE: &[(&str, &str)] = &[
-    (
-        "Cargo.toml",
-        include_str!("../../../plugins/template/Cargo.toml"),
-    ),
-    (
-        "plugin.toml",
-        include_str!("../../../plugins/template/plugin.toml"),
-    ),
-    (
-        "README.md",
-        include_str!("../../../plugins/template/README.md"),
-    ),
-    (
-        ".gitignore",
-        include_str!("../../../plugins/template/.gitignore"),
-    ),
-    (
-        "src/lib.rs",
-        include_str!("../../../plugins/template/src/lib.rs"),
-    ),
-    (
-        "src/logic.rs",
-        include_str!("../../../plugins/template/src/logic.rs"),
-    ),
+    ("Cargo.toml", include_str!("../template/Cargo.toml.tmpl")),
+    ("plugin.toml", include_str!("../template/plugin.toml")),
+    ("README.md", include_str!("../template/README.md")),
+    (".gitignore", include_str!("../template/.gitignore")),
+    ("src/lib.rs", include_str!("../template/src/lib.rs")),
+    ("src/logic.rs", include_str!("../template/src/logic.rs")),
     (
         "tests/plugin.rs",
-        include_str!("../../../plugins/template/tests/plugin.rs"),
+        include_str!("../template/tests/plugin.rs"),
     ),
     (
         ".github/workflows/ci.yml",
-        include_str!("../../../plugins/template/.github/workflows/ci.yml"),
+        include_str!("../template/.github/workflows/ci.yml"),
     ),
 ];
 

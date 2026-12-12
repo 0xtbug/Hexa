@@ -47,7 +47,7 @@ cargo install --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
 
 | Command | What it does |
 |---|---|
-| `cargo hexa new <name> [--id <id>]` | A new plugin from [`plugins/template`](../plugins/template): a status item, a panel with a button, unit and harness tests, and a CI workflow that publishes a release on a `v*` tag. |
+| `cargo hexa new <name> [--id <id>]` | A new plugin from [the template](../crates/plugin-cli/template): a status item, a panel with a button, unit and harness tests, and a CI workflow that publishes a release on a `v*` tag. |
 | `cargo hexa check` | Lists every problem in `plugin.toml` at once, and warns when `Cargo.toml` won't build a `cdylib`. |
 | `cargo hexa build` | Builds for `wasm32-wasip2` and copies the result to `target/hexa/plugin.wasm`. |
 | `cargo hexa pack` | Builds, then writes `<id>-<version>.hexa-plugin`: `plugin.toml`, `plugin.wasm` and `assets/`. |
