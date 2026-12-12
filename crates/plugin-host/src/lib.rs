@@ -2,6 +2,7 @@
 //! `hexa:plugin` WIT interfaces, each limited to the permissions the user
 //! approved. See `docs/plugins.md`.
 
+mod catalog;
 mod decor;
 mod decor_view;
 mod dev;
@@ -15,6 +16,9 @@ mod ui_state;
 mod view;
 mod worker;
 
+pub use catalog::{
+    CATALOG_MAX_AGE, Catalog, CatalogDone, CatalogStatus, Downloader, curl_download,
+};
 pub use decor::{DecorState, MAX_PARTICLES, MAX_SPRITES, SpriteView};
 pub use decor_view::DecorLayer;
 pub use dev::{DEV_FOLDERS_KEY, DevWatcher, dev_wasm};

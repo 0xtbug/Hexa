@@ -147,7 +147,7 @@ fn theme_problems(raw: &Raw) -> Vec<String> {
 }
 
 /// Ids become folder names, so only a safe, plain set of characters.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars
         .next()

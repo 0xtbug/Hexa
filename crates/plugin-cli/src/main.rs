@@ -1,6 +1,7 @@
 //! `cargo hexa`: make, check, build, pack and live-reload Hexa plugins.
 
 mod build;
+mod catalog;
 mod check;
 mod dev;
 mod new;
@@ -19,7 +20,12 @@ Usage:
   cargo hexa check                    list every problem in plugin.toml
   cargo hexa build                    build target/hexa/plugin.wasm
   cargo hexa pack                     build, then write <id>-<version>.hexa-plugin
-  cargo hexa dev                      rebuild on every save, for Hexa's development mode";
+  cargo hexa dev                      rebuild on every save, for Hexa's development mode
+
+For the catalog's release workflow:
+  cargo hexa keygen <file>            write a new catalog signing key, print its public key
+  cargo hexa index <index.json> <package> <url>
+                                      add a package to the index and sign it with $HEXA_CATALOG_KEY";
 
 fn main() -> ExitCode {
     // Run as `cargo hexa ...`, cargo passes "hexa" first.
@@ -81,6 +87,28 @@ fn run(args: &[String]) -> Result<ExitCode> {
             build::build(here)?;
             let out = pack::pack(here, hexa_plugin_runtime::PLUGIN_SIZE_LIMIT)?;
             println!("packed {}", out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("keygen") => {
+            let Some(file) = args.get(1) else {
+                anyhow::bail!("usage: cargo hexa keygen <file>");
+            };
+            let public = catalog::keygen(Path::new(file))?;
+            println!("wrote the secret key to {file}; keep it secret");
+            println!("public key: {public}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("index") => {
+            let (Some(index), Some(package), Some(url)) = (args.get(1), args.get(2), args.get(3))
+            else {
+                anyhow::bail!("usage: cargo hexa index <index.json> <package> <url>");
+            };
+            let secret =
+                zeroize::Zeroizing::new(std::env::var(catalog::KEY_VAR).map_err(|_| {
+                    anyhow::anyhow!("set {} to the catalog's secret key", catalog::KEY_VAR)
+                })?);
+            let sig = catalog::add_to_index(Path::new(index), Path::new(package), url, &secret)?;
+            println!("signed {index} ({})", sig.display());
             Ok(ExitCode::SUCCESS)
         }
         Some("dev") => {

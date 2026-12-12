@@ -3,6 +3,8 @@
 //! Hexa's host and the authors' test harness both run this code.
 
 mod appearance;
+mod catalog;
+#[cfg(feature = "engine")]
 mod files;
 mod log;
 mod manifest;
@@ -24,8 +26,11 @@ mod local;
 mod runtime;
 
 pub use appearance::{Backdrop, MIN_OPACITY, plugin_opacity};
+pub use catalog::{
+    CATALOG_KEY, CATALOG_URL, CatalogEntry, INDEX_ENTRIES_MAX, INDEX_MAX, Index, PACKAGE_MAX,
+    newer, public_key, sha256_hex, sign_index, verify_index,
+};
 #[cfg(feature = "engine")]
-pub use cache::sha256_hex;
 pub use files::{FILE_MAX, FOLDER_MAX};
 #[cfg(feature = "engine")]
 pub use local::{Disk, LocalSource, LocalStats, SystemSource};

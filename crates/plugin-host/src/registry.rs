@@ -41,6 +41,8 @@ pub struct Pending {
     pub manifest: Manifest,
     /// Permissions it asks for that the user hasn't approved before.
     pub needs_approval: BTreeSet<Permission>,
+    /// SHA-256 of its `plugin.wasm`, to check against the catalog.
+    pub wasm_hash: String,
     staging: PathBuf,
 }
 
@@ -181,9 +183,12 @@ impl Registry {
                 .map(Installed::granted)
                 .unwrap_or_default();
             let needs_approval = new_permissions(&manifest.permissions, &granted);
+            let wasm_hash =
+                hexa_plugin_runtime::sha256_hex(&std::fs::read(staging.join("plugin.wasm"))?);
             Ok(Pending {
                 manifest,
                 needs_approval,
+                wasm_hash,
                 staging: staging.clone(),
             })
         })();

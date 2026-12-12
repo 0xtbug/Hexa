@@ -542,6 +542,7 @@ impl Workspace {
             ),
             PluginHostEvent::SendPassword { .. }
             | PluginHostEvent::SendInput { .. }
+            | PluginHostEvent::PackageReady { .. }
             | PluginHostEvent::HostsSynced { .. }
             | PluginHostEvent::SetBackdrop { .. } => {}
         }

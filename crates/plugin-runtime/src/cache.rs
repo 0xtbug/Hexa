@@ -5,8 +5,9 @@ use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use sha2::{Digest as _, Sha256};
 use wasmtime::component::Component;
+
+use crate::sha256_hex;
 
 /// The cache file for these wasm bytes on this engine: the name holds the
 /// bytes' hash and the engine's compatibility hash, so a new wasmtime or
@@ -15,14 +16,6 @@ fn cache_file(engine: &wasmtime::Engine, cache_dir: &Path, wasm_hash: &str) -> P
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     engine.precompile_compatibility_hash().hash(&mut hasher);
     cache_dir.join(format!("{wasm_hash}-{:016x}.cwasm", hasher.finish()))
-}
-
-/// SHA-256 of the bytes, as lowercase hex.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 pub(crate) fn load(

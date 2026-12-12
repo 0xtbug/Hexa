@@ -15,6 +15,7 @@ use gpui_kit::*;
 use hexa_store::{Store, SyncedHost};
 
 use crate::Permission;
+use crate::catalog::{Catalog, CatalogDone, Downloader};
 use crate::decor::DecorState;
 use crate::dev::DevWatcher;
 use crate::exec::{Approval, Capability, GateDecision, GrantKey, HostGate, Pending as ExecPending};
@@ -30,9 +31,9 @@ use hexa_plugin_runtime::{
     watch_done_event,
 };
 use hexa_plugin_runtime::{
-    FILE_MAX, Fetch, FetchResponse, HTTP_IN_FLIGHT, SavedHostInfo, append_line, credential_event,
-    file_picked_event, file_saved_event, hosts_listed_event, http_done_event, input_sent_event,
-    parse_schemes,
+    CatalogEntry, FILE_MAX, Fetch, FetchResponse, HTTP_IN_FLIGHT, SUPPORTED_APIS, SavedHostInfo,
+    append_line, credential_event, file_picked_event, file_saved_event, hosts_listed_event,
+    http_done_event, input_sent_event, newer, parse_schemes,
 };
 use hexa_session::WeakConnection;
 
@@ -162,6 +163,9 @@ pub enum PluginHostEvent {
         name: String,
         data: Vec<u8>,
     },
+    /// The catalog package for `id` was downloaded and checked; the
+    /// Plugins page that asked for it installs it from `path`.
+    PackageReady { id: String, path: PathBuf },
     /// Ask the user whether the plugin may have this saved host's
     /// password; answer with [`PluginHost::answer_credential`].
     RequestPassword {
@@ -215,6 +219,7 @@ pub struct PluginHost {
     fetching: HashMap<String, usize>,
     /// Input the user just allowed: plugin, request, session, text.
     allowed_input: Vec<(String, u32, u64, String)>,
+    catalog: Catalog,
 }
 
 impl EventEmitter<PluginHostEvent> for PluginHost {}
@@ -246,6 +251,7 @@ impl PluginHost {
             fetch_done: mpsc::channel(),
             fetching: HashMap::new(),
             allowed_input: Vec::new(),
+            catalog: Catalog::new(data_dir.join("catalog")),
         };
         host.rescan();
         host.kv_sent = host.store.can_read_sealed();
@@ -568,6 +574,19 @@ impl PluginHost {
         }
         for (plugin_id, session, text) in self.watchers.take_ready(Instant::now()) {
             self.send_event(&plugin_id, terminal_output_event(session, text));
+        }
+        for done in self.catalog.poll() {
+            changed = true;
+            match done {
+                CatalogDone::Refreshed => {}
+                CatalogDone::Ready { id, path } => {
+                    cx.emit(PluginHostEvent::PackageReady { id, path });
+                }
+                CatalogDone::Failed { id, error } => cx.emit(PluginHostEvent::Notify(
+                    Level::Error,
+                    hexa_i18n::tf!("{}: {}", "{}: {}", id, error),
+                )),
+            }
         }
         for (plugin_id, request, session, text) in std::mem::take(&mut self.allowed_input) {
             self.start_input(&plugin_id, request, session, text, cx);
@@ -1294,6 +1313,68 @@ impl PluginHost {
 
     pub fn plugins_dir(&self) -> PathBuf {
         self.registry.plugins_dir()
+    }
+
+    /// The catalog: its index, whether it is loading, and downloads.
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    /// Fetches the catalog's index again.
+    pub fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
+        self.catalog.refresh();
+        cx.notify();
+    }
+
+    /// Fetches the index if it is over an hour old (the page opened).
+    pub fn refresh_catalog_if_stale(&mut self, cx: &mut Context<Self>) {
+        self.catalog.refresh_if_stale();
+        cx.notify();
+    }
+
+    /// Downloads `id` from the catalog; [`PluginHostEvent::PackageReady`]
+    /// follows.
+    pub fn download_from_catalog(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.catalog.download(id).map_err(anyhow::Error::msg)?;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Uses another index URL, key and downloader, for tests.
+    pub fn set_catalog_source(&mut self, url: &str, key: &str, downloader: Downloader) {
+        self.catalog.set_downloader(downloader);
+        self.catalog.set_source(url, key);
+    }
+
+    /// Whether the catalog vouches for this pending install: same id,
+    /// version and `plugin.wasm`.
+    pub fn catalog_vouches(&self, pending: &Pending) -> bool {
+        self.catalog.index().is_some_and(|index| {
+            index.vouches_for(
+                &pending.manifest.id,
+                &pending.manifest.version,
+                &pending.wasm_hash,
+            )
+        })
+    }
+
+    /// Whether the installed plugin `id` is the build the catalog lists.
+    pub fn verified(&self, id: &str) -> bool {
+        let Some(plugin) = self.registry.get(id) else {
+            return false;
+        };
+        self.catalog.index().is_some_and(|index| {
+            index.vouches_for(id, &plugin.manifest.version, &plugin.record.wasm_hash)
+        })
+    }
+
+    /// The catalog's newer release of installed plugin `id`, if any.
+    pub fn update_for(&self, id: &str) -> Option<CatalogEntry> {
+        let plugin = self.registry.get(id)?;
+        let entry = self.catalog.index()?.entry(id)?;
+        (newer(&entry.version, &plugin.manifest.version)
+            && SUPPORTED_APIS.contains(&entry.api.as_str()))
+        .then(|| entry.clone())
     }
 
     pub fn log_path(&self, id: &str) -> PathBuf {

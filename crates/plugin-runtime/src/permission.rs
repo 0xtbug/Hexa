@@ -148,6 +148,38 @@ impl Permission {
         }
     }
 
+    /// For a high-risk permission, what it could do in the wrong hands,
+    /// shown in red when installing.
+    pub fn warning(self) -> Option<&'static str> {
+        Some(match self {
+            Self::RemoteExec => hexa_i18n::t(
+                "it can run any command on servers you approve",
+                "plugin bisa menjalankan perintah apa pun di server yang kamu izinkan",
+            ),
+            Self::TerminalRead => hexa_i18n::t(
+                "it sees everything those terminals show, secrets included",
+                "plugin melihat semua yang tampil di terminal itu, termasuk rahasia",
+            ),
+            Self::TerminalPassword => hexa_i18n::t(
+                "a fake prompt could get your password typed somewhere else",
+                "prompt palsu bisa membuat password kamu diketik di tempat lain",
+            ),
+            Self::TerminalWrite => hexa_i18n::t(
+                "it can type any command into terminals you approve",
+                "plugin bisa mengetik perintah apa pun ke terminal yang kamu izinkan",
+            ),
+            Self::Network => hexa_i18n::t(
+                "it can send what it knows to the sites it lists",
+                "plugin bisa mengirim apa yang diketahuinya ke situs yang didaftarkannya",
+            ),
+            Self::SecretsRequest => hexa_i18n::t(
+                "a password you hand over is the plugin's to keep",
+                "password yang kamu berikan bisa disimpan oleh plugin",
+            ),
+            _ => return None,
+        })
+    }
+
     pub fn risk(self) -> Risk {
         match self {
             Self::RemoteExec
@@ -200,5 +232,16 @@ mod tests {
         assert!(Permission::Commands.granted_by_default());
         assert!(Permission::Storage.granted_by_default());
         assert!(!Permission::Decorations.granted_by_default());
+    }
+
+    #[test]
+    fn high_risk_permissions_say_why() {
+        for p in Permission::ALL {
+            assert_eq!(p.warning().is_some(), p.risk() == Risk::High, "{p:?}");
+        }
+        let network = Permission::Network.warning().unwrap_or_default();
+        assert!(network.contains("send"), "{network}");
+        let exec = Permission::RemoteExec.warning().unwrap_or_default();
+        assert!(exec.contains("any command"), "{exec}");
     }
 }

@@ -927,7 +927,7 @@ impl Workspace {
             }
             Section::Plugins => {
                 let host = self.plugins.clone();
-                Some(cx.new(|cx| PluginsView::new(host, cx)).into())
+                Some(cx.new(|cx| PluginsView::new(host, window, cx)).into())
             }
             Section::Settings => {
                 let store = self.store.clone();
