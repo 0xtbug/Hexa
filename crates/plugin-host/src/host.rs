@@ -12,7 +12,7 @@ use anyhow::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use gpui_kit::*;
-use hexa_store::Store;
+use hexa_store::{Store, SyncedHost};
 
 use crate::Permission;
 use crate::decor::DecorState;
@@ -119,16 +119,11 @@ pub enum PluginHostEvent {
         request: u32,
         session: u64,
     },
-    /// Make the plugin's host group hold `entries`; answer with
-    /// [`PluginHost::answer_sync`].
-    SyncHosts {
-        plugin_id: String,
+    /// A plugin's `hosts.sync` changed the host list: tell the user and
+    /// show the new hosts. The host already answered the plugin.
+    HostsSynced {
         plugin_name: String,
-        request: u32,
-        group: String,
-        /// The session whose host new hosts connect through.
-        via: Option<u64>,
-        entries: Vec<HostEntry>,
+        summary: SyncSummary,
     },
 }
 
@@ -370,7 +365,12 @@ impl PluginHost {
                         changed = true;
                     }
                     Effect::SendPassword { request, session } => {
-                        if self.watchers.is_watching(&id, session) {
+                        if !self.sessions.iter().any(|s| s.id == session) {
+                            self.send_event(
+                                &id,
+                                password_sent_event(request, Err("the session is closed".into())),
+                            );
+                        } else if self.watchers.is_watching(&id, session) {
                             cx.emit(PluginHostEvent::SendPassword {
                                 plugin_id: id.clone(),
                                 request,
@@ -391,14 +391,10 @@ impl PluginHost {
                         group,
                         via,
                         entries,
-                    } => cx.emit(PluginHostEvent::SyncHosts {
-                        plugin_id: id.clone(),
-                        plugin_name: name.clone(),
-                        request,
-                        group,
-                        via,
-                        entries,
-                    }),
+                    } => {
+                        self.sync_hosts(&id, &name, request, &group, via, &entries, cx);
+                        changed = true;
+                    }
                 }
             }
             if self.seen.get(&id) != Some(&status) {
@@ -574,8 +570,50 @@ impl PluginHost {
         self.send_event(plugin_id, password_sent_event(request, result));
     }
 
-    /// The app ran a [`PluginHostEvent::SyncHosts`].
-    pub fn answer_sync(&self, plugin_id: &str, request: u32, result: Result<SyncSummary, String>) {
+    /// Runs a plugin's `hosts.sync` on the store. New hosts connect
+    /// through the saved host of session `via`, none for a quick
+    /// connection. Done here rather than in a window, so the plugin gets
+    /// its answer even while no window is active.
+    #[allow(clippy::too_many_arguments, reason = "one effect's fields")]
+    fn sync_hosts(
+        &mut self,
+        plugin_id: &str,
+        plugin_name: &str,
+        request: u32,
+        group: &str,
+        via: Option<u64>,
+        entries: &[HostEntry],
+        cx: &mut Context<Self>,
+    ) {
+        let jump_host = via
+            .and_then(|session| self.sessions.iter().find(|s| s.id == session))
+            .and_then(|session| session.host_id);
+        let hosts: Vec<SyncedHost> = entries
+            .iter()
+            .map(|e| SyncedHost {
+                key: e.key.clone(),
+                label: e.label.clone(),
+                address: e.address.clone(),
+                port: e.port,
+                username: e.username.clone(),
+                tags: e.tags.clone(),
+            })
+            .collect();
+        let result = self
+            .store
+            .sync_plugin_hosts(plugin_id, group, jump_host, &hosts)
+            .map(|counts| SyncSummary {
+                added: counts.added,
+                updated: counts.updated,
+                removed: counts.removed,
+            })
+            .map_err(|err| format!("{err:#}"));
+        if let Ok(summary) = &result {
+            cx.emit(PluginHostEvent::HostsSynced {
+                plugin_name: plugin_name.to_string(),
+                summary: *summary,
+            });
+        }
         self.send_event(plugin_id, synced_event(request, result));
     }
 

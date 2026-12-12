@@ -15,10 +15,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_plugin_host::{
-    Approval, Capability, GrantKey, HostEntry, Level, Panel, PluginHost, PluginHostEvent,
-    SessionInfo, SessionKind, SyncSummary, Widget,
+    Approval, Capability, GrantKey, Level, Panel, PluginHost, PluginHostEvent, SessionInfo,
+    SessionKind, Widget,
 };
-use hexa_store::SyncedHost;
 use hexa_vault::Secret;
 use zeroize::Zeroizing;
 
@@ -342,6 +341,47 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // These two don't wait for the active window: the window holding
+        // the session answers, and every window shows the new hosts.
+        match event {
+            PluginHostEvent::SendPassword {
+                plugin_id,
+                request,
+                session,
+            } => {
+                if self.tabs.iter().any(|tab| tab.id().as_u64() == *session) {
+                    let result = self.type_password(*session, cx);
+                    self.plugins.update(cx, |host, _| {
+                        host.answer_password(plugin_id, *request, result)
+                    });
+                }
+                return;
+            }
+            PluginHostEvent::HostsSynced {
+                plugin_name,
+                summary,
+            } => {
+                self.hosts.update(cx, |h, cx| h.reload(cx));
+                if window.is_window_active() {
+                    window.push_notification(
+                        super::notification(
+                            Level::Info,
+                            hexa_i18n::tf!(
+                                "{}: {} added, {} updated, {} removed",
+                                "{}: {} ditambah, {} diperbarui, {} dihapus",
+                                plugin_name,
+                                summary.added,
+                                summary.updated,
+                                summary.removed
+                            ),
+                        ),
+                        cx,
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
         if !window.is_window_active() {
             return;
         }
@@ -402,45 +442,8 @@ impl Workspace {
                 window,
                 cx,
             ),
-            PluginHostEvent::SendPassword {
-                plugin_id,
-                request,
-                session,
-            } => {
-                let result = self.type_password(*session, cx);
-                self.plugins.update(cx, |host, _| {
-                    host.answer_password(plugin_id, *request, result)
-                });
-            }
-            PluginHostEvent::SyncHosts {
-                plugin_id,
-                plugin_name,
-                request,
-                group,
-                via,
-                entries,
-            } => {
-                let result = self.sync_hosts(plugin_id, group, *via, entries, cx);
-                if let Ok(summary) = &result {
-                    window.push_notification(
-                        super::notification(
-                            Level::Info,
-                            hexa_i18n::tf!(
-                                "{}: {} added, {} updated, {} removed",
-                                "{}: {} ditambah, {} diperbarui, {} dihapus",
-                                plugin_name,
-                                summary.added,
-                                summary.updated,
-                                summary.removed
-                            ),
-                        ),
-                        cx,
-                    );
-                    self.hosts.update(cx, |h, cx| h.reload(cx));
-                }
-                self.plugins
-                    .update(cx, |host, _| host.answer_sync(plugin_id, *request, result));
-            }
+            // Handled above.
+            PluginHostEvent::SendPassword { .. } | PluginHostEvent::HostsSynced { .. } => {}
         }
     }
 
@@ -473,46 +476,6 @@ impl Workspace {
         bytes.push(b'\r');
         terminal.update(cx, |terminal, cx| terminal.send_input(&bytes, cx));
         Ok(())
-    }
-
-    /// Runs a plugin's `hosts.sync`: new hosts connect through the host of
-    /// session `via`, none for a quick connection.
-    fn sync_hosts(
-        &mut self,
-        plugin_id: &str,
-        group: &str,
-        via: Option<u64>,
-        entries: &[HostEntry],
-        cx: &mut Context<Self>,
-    ) -> Result<SyncSummary, String> {
-        let jump_host = via.and_then(|session| {
-            self.tabs.iter().find_map(|tab| match tab {
-                SessionTab::Ssh(panel) if tab.id().as_u64() == session => {
-                    Some(panel.read(cx).host_id()).filter(|id| *id > 0)
-                }
-                _ => None,
-            })
-        });
-        let hosts: Vec<SyncedHost> = entries
-            .iter()
-            .map(|e| SyncedHost {
-                key: e.key.clone(),
-                label: e.label.clone(),
-                address: e.address.clone(),
-                port: e.port,
-                username: e.username.clone(),
-                tags: e.tags.clone(),
-            })
-            .collect();
-        let counts = self
-            .store
-            .sync_plugin_hosts(plugin_id, group, jump_host, &hosts)
-            .map_err(|err| format!("{err:#}"))?;
-        Ok(SyncSummary {
-            added: counts.added,
-            updated: counts.updated,
-            removed: counts.removed,
-        })
     }
 }
 

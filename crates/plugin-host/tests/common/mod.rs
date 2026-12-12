@@ -19,6 +19,7 @@ pub const ID: &str = "dev.test.events";
 pub struct Rig {
     pub host: Entity<PluginHost>,
     pub events: Rc<RefCell<Vec<PluginHostEvent>>>,
+    pub store: Rc<Store>,
     _tmp: tempfile::TempDir,
 }
 
@@ -53,7 +54,7 @@ pub fn rig(cx: &mut TestAppContext) -> Rig {
     .unwrap();
     let store = Rc::new(Store::open_in_memory().unwrap());
     let data = tmp.path().join("data");
-    let host = cx.new(|cx| PluginHost::new(store, data, cx));
+    let host = cx.new(|cx| PluginHost::new(store.clone(), data, cx));
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|app| {
@@ -76,6 +77,7 @@ pub fn rig(cx: &mut TestAppContext) -> Rig {
     Rig {
         host,
         events,
+        store,
         _tmp: tmp,
     }
 }
