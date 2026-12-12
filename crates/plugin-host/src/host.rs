@@ -23,9 +23,10 @@ use crate::terminal::{OutputTap, Watchers};
 use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
 use hexa_plugin_runtime::{
-    Effect, Event, HostCtx, Level, LocalSource, RemoteOutput, SessionInfo, SystemSource,
-    TraceEntry, WorldState, exec_done_event, password_sent_event, session_activated_event,
-    session_opened_event, synced_event, terminal_output_event, watch_done_event,
+    Effect, Event, HostCtx, HostEntry, Level, LocalSource, RemoteOutput, SessionInfo, SyncSummary,
+    SystemSource, TraceEntry, WorldState, exec_done_event, password_sent_event,
+    session_activated_event, session_opened_event, synced_event, terminal_output_event,
+    watch_done_event,
 };
 use hexa_session::WeakConnection;
 
@@ -80,6 +81,7 @@ impl CommandBook {
 }
 
 /// What the host tells the window.
+#[derive(Clone, Debug)]
 pub enum PluginHostEvent {
     /// Show a notification.
     Notify(Level, String),
@@ -110,10 +112,25 @@ pub enum PluginHostEvent {
         key: GrantKey,
         capability: Capability,
     },
+    /// Type the session's login password at its prompt; answer with
+    /// [`PluginHost::answer_password`]. Only sent for a watched session.
+    SendPassword {
+        plugin_id: String,
+        request: u32,
+        session: u64,
+    },
+    /// Make the plugin's host group hold `entries`; answer with
+    /// [`PluginHost::answer_sync`].
+    SyncHosts {
+        plugin_id: String,
+        plugin_name: String,
+        request: u32,
+        group: String,
+        /// The session whose host new hosts connect through.
+        via: Option<u64>,
+        entries: Vec<HostEntry>,
+    },
 }
-
-/// The answer to terminal and host requests until the app handles them.
-const NOT_YET: &str = "not available in this version of Hexa";
 
 /// A finished command: plugin id, request id, result.
 type ExecResult = (String, u32, Result<RemoteOutput, String>);
@@ -352,13 +369,36 @@ impl PluginHost {
                         self.watchers.unwatch(&id, session);
                         changed = true;
                     }
-                    // Not wired to the app yet: every request fails.
-                    Effect::SendPassword { request, .. } => {
-                        self.send_event(&id, password_sent_event(request, Err(NOT_YET.into())))
+                    Effect::SendPassword { request, session } => {
+                        if self.watchers.is_watching(&id, session) {
+                            cx.emit(PluginHostEvent::SendPassword {
+                                plugin_id: id.clone(),
+                                request,
+                                session,
+                            });
+                        } else {
+                            self.send_event(
+                                &id,
+                                password_sent_event(
+                                    request,
+                                    Err("the session isn't watched".into()),
+                                ),
+                            );
+                        }
                     }
-                    Effect::SyncHosts { request, .. } => {
-                        self.send_event(&id, synced_event(request, Err(NOT_YET.into())));
-                    }
+                    Effect::SyncHosts {
+                        request,
+                        group,
+                        via,
+                        entries,
+                    } => cx.emit(PluginHostEvent::SyncHosts {
+                        plugin_id: id.clone(),
+                        plugin_name: name.clone(),
+                        request,
+                        group,
+                        via,
+                        entries,
+                    }),
                 }
             }
             if self.seen.get(&id) != Some(&status) {
@@ -527,6 +567,16 @@ impl PluginHost {
         }
         self.watchers.watch(plugin_id, session);
         self.send_event(plugin_id, watch_done_event(request, Ok(())));
+    }
+
+    /// The app tried to type the password for a [`PluginHostEvent::SendPassword`].
+    pub fn answer_password(&self, plugin_id: &str, request: u32, result: Result<(), String>) {
+        self.send_event(plugin_id, password_sent_event(request, result));
+    }
+
+    /// The app ran a [`PluginHostEvent::SyncHosts`].
+    pub fn answer_sync(&self, plugin_id: &str, request: u32, result: Result<SyncSummary, String>) {
+        self.send_event(plugin_id, synced_event(request, result));
     }
 
     /// Sessions some plugin watches. The app puts [`Self::output_tap`] on

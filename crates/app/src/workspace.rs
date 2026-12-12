@@ -2575,6 +2575,8 @@ impl Workspace {
             env: host.env.clone(),
         };
         let options = self.host_options(&host);
+        // The login came from the host's saved identity (see `connect`).
+        let (_, identity) = self.store.effective_login(&host).unwrap_or_default();
         let panel = SshPanel::connect(
             host.id,
             host.label.clone(),
@@ -2584,6 +2586,7 @@ impl Workspace {
             window,
             cx,
         );
+        panel.update(cx, |panel, _| panel.set_identity(identity));
         self.add_ssh_tab(panel, place, window, cx);
     }
 

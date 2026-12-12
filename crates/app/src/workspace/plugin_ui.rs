@@ -15,9 +15,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_plugin_host::{
-    Approval, Capability, GrantKey, Panel, PluginHost, PluginHostEvent, SessionInfo, SessionKind,
-    Widget,
+    Approval, Capability, GrantKey, HostEntry, Level, Panel, PluginHost, PluginHostEvent,
+    SessionInfo, SessionKind, SyncSummary, Widget,
 };
+use hexa_store::SyncedHost;
+use hexa_vault::Secret;
+use zeroize::Zeroizing;
 
 use super::{ActiveTab, SessionTab, Workspace};
 use crate::ssh::SshState;
@@ -399,7 +402,117 @@ impl Workspace {
                 window,
                 cx,
             ),
+            PluginHostEvent::SendPassword {
+                plugin_id,
+                request,
+                session,
+            } => {
+                let result = self.type_password(*session, cx);
+                self.plugins.update(cx, |host, _| {
+                    host.answer_password(plugin_id, *request, result)
+                });
+            }
+            PluginHostEvent::SyncHosts {
+                plugin_id,
+                plugin_name,
+                request,
+                group,
+                via,
+                entries,
+            } => {
+                let result = self.sync_hosts(plugin_id, group, *via, entries, cx);
+                if let Ok(summary) = &result {
+                    window.push_notification(
+                        super::notification(
+                            Level::Info,
+                            hexa_i18n::tf!(
+                                "{}: {} added, {} updated, {} removed",
+                                "{}: {} ditambah, {} diperbarui, {} dihapus",
+                                plugin_name,
+                                summary.added,
+                                summary.updated,
+                                summary.removed
+                            ),
+                        ),
+                        cx,
+                    );
+                    self.hosts.update(cx, |h, cx| h.reload(cx));
+                }
+                self.plugins
+                    .update(cx, |host, _| host.answer_sync(plugin_id, *request, result));
+            }
         }
+    }
+
+    /// Types the session's saved login password at the prompt under its
+    /// cursor. The password never reaches the plugin.
+    fn type_password(&mut self, session: u64, cx: &mut Context<Self>) -> Result<(), String> {
+        let panel = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id().as_u64() == session)
+            .and_then(|tab| match tab {
+                SessionTab::Ssh(panel) => Some(panel.clone()),
+                _ => None,
+            })
+            .ok_or("the session is closed")?;
+        let (user, identity) = panel.read(cx).login().ok_or("the session is closed")?;
+        let identity = identity.ok_or("no saved login for this session")?;
+        if !self.vault.read(cx).is_unlocked() {
+            return Err("the vault is locked".into());
+        }
+        let password = match self.vault.update(cx, |vault, _| vault.secret(identity)) {
+            Ok(Secret::Password(password)) => password,
+            Ok(Secret::Key(_)) => return Err("the login uses a key, not a password".into()),
+            Err(err) => return Err(err.to_string()),
+        };
+        let terminal = panel.read(cx).terminal();
+        hexa_plugin_host::password_prompt(&terminal.read(cx).cursor_line(), Some(&user))?;
+        let mut bytes = Zeroizing::new(Vec::with_capacity(password.len() + 1));
+        bytes.extend_from_slice(password.as_bytes());
+        bytes.push(b'\r');
+        terminal.update(cx, |terminal, cx| terminal.send_input(&bytes, cx));
+        Ok(())
+    }
+
+    /// Runs a plugin's `hosts.sync`: new hosts connect through the host of
+    /// session `via`, none for a quick connection.
+    fn sync_hosts(
+        &mut self,
+        plugin_id: &str,
+        group: &str,
+        via: Option<u64>,
+        entries: &[HostEntry],
+        cx: &mut Context<Self>,
+    ) -> Result<SyncSummary, String> {
+        let jump_host = via.and_then(|session| {
+            self.tabs.iter().find_map(|tab| match tab {
+                SessionTab::Ssh(panel) if tab.id().as_u64() == session => {
+                    Some(panel.read(cx).host_id()).filter(|id| *id > 0)
+                }
+                _ => None,
+            })
+        });
+        let hosts: Vec<SyncedHost> = entries
+            .iter()
+            .map(|e| SyncedHost {
+                key: e.key.clone(),
+                label: e.label.clone(),
+                address: e.address.clone(),
+                port: e.port,
+                username: e.username.clone(),
+                tags: e.tags.clone(),
+            })
+            .collect();
+        let counts = self
+            .store
+            .sync_plugin_hosts(plugin_id, group, jump_host, &hosts)
+            .map_err(|err| format!("{err:#}"))?;
+        Ok(SyncSummary {
+            added: counts.added,
+            updated: counts.updated,
+            removed: counts.removed,
+        })
     }
 }
 

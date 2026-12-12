@@ -260,6 +260,9 @@ pub struct SshPanel {
     /// When the terminal took over, for its fade-in.
     opened_at: Option<Instant>,
     credentials: Option<Credentials>,
+    /// The vault identity this session logged in with; `None` for a login
+    /// typed on the connection page.
+    identity: Option<i64>,
     /// Set while a dropped session waits to reconnect.
     dropped: Option<Dropped>,
     _pump: Task<()>,
@@ -543,6 +546,7 @@ impl SshPanel {
                 logs: Vec::new(),
                 show_logs: false,
                 credentials: None,
+                identity: None,
                 dropped: None,
                 _pump: pump,
                 _subscription: subscription,
@@ -611,6 +615,20 @@ impl SshPanel {
 
     pub fn terminal(&self) -> Entity<TerminalView> {
         self.terminal.clone()
+    }
+
+    /// Records the vault identity the connection logs in with.
+    pub fn set_identity(&mut self, identity: Option<i64>) {
+        self.identity = identity;
+    }
+
+    /// The username and vault identity of the login, once connected.
+    pub fn login(&self) -> Option<(String, Option<i64>)> {
+        if self.state != SshState::Connected {
+            return None;
+        }
+        let params = self.params.as_ref()?;
+        Some((params.login.username.clone(), self.identity))
     }
 
     /// The live connection, while the shell is up.
@@ -912,6 +930,7 @@ impl SshPanel {
             let Some(id) = form.key else {
                 return;
             };
+            self.identity = Some(id);
             let secret = self
                 .vault
                 .as_ref()
@@ -928,6 +947,7 @@ impl SshPanel {
             }
         } else {
             let password = Zeroizing::new(form.password.read(cx).value().to_string());
+            self.identity = None;
             (
                 Auth::Password(password.clone()),
                 SavedLogin::Password(password),

@@ -7,13 +7,16 @@
     reason = "test code: a panic is a test failure"
 )]
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use gpui_kit::TestAppContext;
 use hexa_plugin_host::{
     Approval, Capability, Effect, GateDecision, GrantKey, HostCtx, HostGate, Level, Permission,
-    Request, SessionInfo, SessionKind, Watchers, Worker, terminal_output_event,
+    PluginHostEvent, Request, SessionInfo, SessionKind, Watchers, Worker, terminal_output_event,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -133,4 +136,46 @@ fn unwatch_stops_output() {
     watchers.unwatch("events", 7);
     (watchers.tap(7))(b"two\n");
     assert_eq!(pump(&mut watchers, &worker), 0);
+}
+
+#[gpui_kit::test]
+fn send_password_requires_watch(cx: &mut TestAppContext) {
+    let rig = common::rig(cx);
+    rig.click(cx, "password:7");
+    rig.wait_note(cx, "the session isn't watched");
+    assert!(!rig.saw(|e| matches!(e, PluginHostEvent::SendPassword { .. })));
+}
+
+#[gpui_kit::test]
+fn send_password_emits_event_when_watched(cx: &mut TestAppContext) {
+    let rig = common::rig(cx);
+    rig.click(cx, "watch:7");
+    rig.wait_for(cx, |e| matches!(e, PluginHostEvent::ApproveHost { .. }));
+    rig.host.update(cx, |host, _| {
+        host.answer_host(
+            common::ID,
+            Capability::TerminalRead,
+            GrantKey::Host(3),
+            Approval::Once,
+        )
+    });
+    rig.wait_note(cx, "WatchDone((1, Ok(())))");
+    assert!(
+        rig.host
+            .read_with(cx, |host, _| host.watched_sessions().contains(&7))
+    );
+    rig.click(cx, "password:7");
+    let PluginHostEvent::SendPassword {
+        plugin_id,
+        request,
+        session,
+    } = rig.wait_for(cx, |e| matches!(e, PluginHostEvent::SendPassword { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!((plugin_id.as_str(), session), (common::ID, 7));
+    rig.host.update(cx, |host, _| {
+        host.answer_password(common::ID, request, Ok(()))
+    });
+    rig.wait_note(cx, &format!("PasswordSent(({request}, Ok(())))"));
 }

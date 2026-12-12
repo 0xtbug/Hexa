@@ -20,6 +20,7 @@ hexa-store.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 hexa-session = { workspace = true, features = ["test-server"] }
 tokio.workspace = true
 zeroize.workspace = true

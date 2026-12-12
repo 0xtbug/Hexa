@@ -1,0 +1,118 @@
+//! A real `PluginHost` in a GPUI test app, running the `events` fixture as
+//! an installed plugin with one SSH session (7, on saved host 3) open.
+
+// Each test binary includes this module and uses only part of it.
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use hexa_plugin_host::{Permission, PluginHost, PluginHostEvent, SessionInfo, SessionKind};
+use hexa_store::Store;
+
+pub const ID: &str = "dev.test.events";
+
+pub struct Rig {
+    pub host: Entity<PluginHost>,
+    pub events: Rc<RefCell<Vec<PluginHostEvent>>>,
+    _tmp: tempfile::TempDir,
+}
+
+pub fn web(id: u64) -> SessionInfo {
+    SessionInfo {
+        id,
+        kind: SessionKind::Ssh,
+        host_id: Some(3),
+        label: "web".into(),
+        connected: true,
+    }
+}
+
+pub fn rig(cx: &mut TestAppContext) -> Rig {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        source.join("plugin.toml"),
+        format!(
+            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.3\"\n\n\
+             [permissions]\nsessions = true\n\"terminal.read\" = true\n\
+             \"terminal.password\" = true\n\"hosts.write\" = true\n"
+        ),
+    )
+    .unwrap();
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../plugin-runtime/tests/fixtures/events.wasm"),
+        source.join("plugin.wasm"),
+    )
+    .unwrap();
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let data = tmp.path().join("data");
+    let host = cx.new(|cx| PluginHost::new(store, data, cx));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    cx.update(|app| {
+        app.subscribe(&host, move |_, event: &PluginHostEvent, _| {
+            seen.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    host.update(cx, |host, cx| {
+        let pending = host.prepare_install(&source).unwrap();
+        let approved = BTreeSet::from([
+            Permission::Sessions,
+            Permission::TerminalRead,
+            Permission::TerminalPassword,
+            Permission::HostsWrite,
+        ]);
+        host.commit_install(pending, approved, cx).unwrap();
+        host.set_sessions(Some(7), vec![web(7)], HashMap::new());
+    });
+    Rig {
+        host,
+        events,
+        _tmp: tmp,
+    }
+}
+
+impl Rig {
+    pub fn click(&self, cx: &mut TestAppContext, widget: &str) {
+        self.host.update(cx, |host, _| host.click(ID, widget));
+    }
+
+    /// Runs the host until an event matches, for up to five seconds; the
+    /// plugin runs on its own thread, so real time has to pass too.
+    pub fn wait_for(
+        &self,
+        cx: &mut TestAppContext,
+        want: impl Fn(&PluginHostEvent) -> bool,
+    ) -> PluginHostEvent {
+        for _ in 0..500 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            if let Some(found) = self.events.borrow().iter().find(|e| want(e)) {
+                return found.clone();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("not seen; got {:?}", self.events.borrow());
+    }
+
+    /// Waits for a notification from the plugin containing `text`.
+    pub fn wait_note(&self, cx: &mut TestAppContext, text: &str) {
+        self.wait_for(
+            cx,
+            |e| matches!(e, PluginHostEvent::Notify(_, note) if note.contains(text)),
+        );
+    }
+
+    /// Whether any event so far matches.
+    pub fn saw(&self, want: impl Fn(&PluginHostEvent) -> bool) -> bool {
+        self.events.borrow().iter().any(want)
+    }
+}
