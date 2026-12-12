@@ -252,7 +252,10 @@ impl PluginHost {
                 vec![plugin.wasm.clone(), plugin.dir.join("plugin.toml")],
             );
         }
-        let saved = self.store.host_grants(id).unwrap_or_default();
+        let saved = self
+            .store
+            .host_grants(id, "remote.exec")
+            .unwrap_or_default();
         self.gate.set_saved(id, saved);
         self.workers.insert(id.to_string(), worker);
         self.seen.remove(id);
@@ -439,7 +442,7 @@ impl PluginHost {
         if let (Approval::Always, GrantKey::Host(host)) = (approval, key)
             && self.workers.contains_key(plugin_id)
         {
-            let _ = self.store.grant_host(plugin_id, host);
+            let _ = self.store.grant_host(plugin_id, host, "remote.exec");
         }
         let answered = self.gate.answer(plugin_id, key, approval);
         for pending in answered.denied {
@@ -506,7 +509,7 @@ impl PluginHost {
     pub fn host_grants(&self, plugin_id: &str) -> Vec<(i64, String)> {
         let hosts = self.store.hosts().unwrap_or_default();
         self.store
-            .host_grants(plugin_id)
+            .host_grants(plugin_id, "remote.exec")
             .unwrap_or_default()
             .into_iter()
             .map(|id| {
@@ -520,7 +523,7 @@ impl PluginHost {
     }
 
     pub fn revoke_host(&mut self, plugin_id: &str, host_id: i64) -> Result<()> {
-        self.store.revoke_host(plugin_id, host_id)?;
+        self.store.revoke_host(plugin_id, host_id, "remote.exec")?;
         self.gate.revoke(plugin_id, host_id);
         Ok(())
     }

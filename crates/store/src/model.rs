@@ -239,3 +239,23 @@ pub struct PluginRecord {
     /// SHA-256 of `plugin.wasm`, hex.
     pub wasm_hash: String,
 }
+
+/// A host a plugin keeps with `hosts.sync`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncedHost {
+    /// Stable within the plugin's group; matches entries between syncs.
+    pub key: String,
+    pub label: String,
+    pub address: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// What a sync changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncCounts {
+    pub added: u32,
+    pub updated: u32,
+    pub removed: u32,
+}
