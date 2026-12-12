@@ -34,6 +34,7 @@ fn plugin(granted: &[Permission]) -> (Instance, tempfile::TempDir) {
         local: None,
         network: Vec::new(),
         files_dir: None,
+        plugin_dir: None,
     };
     let mut instance = Instance::new(engine, &component, ctx).unwrap();
     instance.call_init().unwrap();

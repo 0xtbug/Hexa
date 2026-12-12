@@ -58,8 +58,9 @@ pub use theme::{SCHEMES_PER_FILE, ThemeScheme, parse_schemes};
 pub use timers::{MIN_INTERVAL, Timers};
 pub use trace::{TRACE_LEN, Trace, TraceEntry, TraceKind, short};
 pub use ui::{
-    CHART_POINTS_MAX, PANEL_UPDATES_PER_SEC, PANEL_WIDGETS_MAX, Panel, STATUS_SLOTS,
-    STATUS_TEXT_MAX, StatusItem, Widget, clip_panel, clip_status,
+    CHART_POINTS_MAX, IMAGE_MAX, IMAGE_SIDE_MAX, IMAGE_TYPES, Image, PANEL_UPDATES_PER_SEC,
+    PANEL_WIDGETS_MAX, PANELS_MAX, Panel, ROWS_MAX, Row, STATUS_SLOTS, STATUS_TEXT_MAX, StatusItem,
+    Widget, check_image, clip_panel, clip_status, valid_panel_id,
 };
 
 /// The most a `.hexa-plugin` file may unpack to, so a small file can't

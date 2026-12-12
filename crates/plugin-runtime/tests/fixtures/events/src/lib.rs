@@ -46,14 +46,47 @@ impl Plugin for Fixture {
                 let item = ui::StatusItem {
                     text: "hello".into(),
                     tooltip: None,
-                    opens_panel: true,
+                    opens_panel: Some("main".into()),
                 };
                 say(format!("status {:?}", ui::set_status(0, Some(&item))));
             }
             "slot3" => say(format!("slot3 {:?}", ui::set_status(3, None))),
             "panel" => {
                 let widgets = vec![ui::Widget::Stat(("cpu".into(), "1%".into()))];
-                say(format!("panel {:?}", ui::set_panel("Test", &widgets)));
+                say(format!("panel {:?}", ui::set_panel("main", "Test", &widgets)));
+            }
+            id if id.starts_with("panel-id:") => {
+                let panel = &id["panel-id:".len()..];
+                say(format!("panel-id {:?}", ui::set_panel(panel, panel, &[])));
+            }
+            id if id.starts_with("panel-clear:") => {
+                ui::clear_panel(&id["panel-clear:".len()..]);
+                say("panel-clear".into());
+            }
+            id if id.starts_with("rows:") => {
+                let n: usize = id["rows:".len()..].parse().unwrap_or(0);
+                let rows = (0..n)
+                    .map(|i| ui::Row {
+                        id: format!("row-{i}"),
+                        title: format!("Row {i}"),
+                        detail: (i == 0).then(|| "first".to_string()),
+                        trailing: Some(format!("{i} GB")),
+                    })
+                    .collect();
+                let widgets = vec![ui::Widget::Rows(rows)];
+                say(format!("rows {:?}", ui::set_panel("main", "Rows", &widgets)));
+            }
+            id if id.starts_with("image:") => {
+                let mut parts = id["image:".len()..].rsplitn(3, ':');
+                let height = parts.next().and_then(|h| h.parse().ok()).unwrap_or(0);
+                let width = parts.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+                let path = parts.next().unwrap_or("").to_string();
+                let widgets = vec![ui::Widget::Image(ui::Image {
+                    path,
+                    width,
+                    height,
+                })];
+                say(format!("image {:?}", ui::set_panel("main", "Image", &widgets)));
             }
             "confirm" => say(format!("confirm {}", ui::confirm("Sure?", "Really?"))),
             "sync" => {

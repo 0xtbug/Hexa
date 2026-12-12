@@ -33,6 +33,7 @@ fn events_worker(dir: &tempfile::TempDir) -> Worker {
         local: None,
         network: Vec::new(),
         files_dir: None,
+        plugin_dir: None,
     };
     let worker = Worker::spawn(
         "events".into(),

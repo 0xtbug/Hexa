@@ -17,7 +17,7 @@ fn events() -> (Harness, u64, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("plugin.toml"),
-        "id = \"dev.hexa.test.events\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.5\"\n\
+        "id = \"dev.hexa.test.events\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.6\"\n\
          network = [\"api.example.com\"]\n\n[permissions]\nsessions = true\n\
          \"hosts.read\" = true\n\"terminal.write\" = true\nnetwork = true\nfiles = true\n\
          \"secrets.request\" = true\n",

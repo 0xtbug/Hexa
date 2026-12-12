@@ -27,6 +27,7 @@ fn spawn(name: &str, dir: &tempfile::TempDir, kv: Option<BTreeMap<String, Vec<u8
         local: None,
         network: Vec::new(),
         files_dir: None,
+        plugin_dir: None,
     };
     Worker::spawn(
         name.into(),
@@ -153,6 +154,7 @@ fn interval_timer_delivers_events() {
         local: None,
         network: Vec::new(),
         files_dir: None,
+        plugin_dir: None,
     };
     let worker = Worker::spawn(
         "events".into(),

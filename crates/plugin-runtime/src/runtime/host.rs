@@ -10,8 +10,8 @@ use super::{
     CommandSpec, DecorChange, Effect, Fetch, HostEntry, KV_LIMIT, MAX_SYNC_ENTRIES, State,
 };
 use crate::{
-    Panel, Permission, STATUS_SLOTS, SessionInfo, SessionKind, StatusItem, Widget, append_line,
-    clip_panel, clip_status, short,
+    Image, PANELS_MAX, Panel, Permission, Row, STATUS_SLOTS, SessionInfo, SessionKind, StatusItem,
+    Widget, append_line, check_image, clip_panel, clip_status, short, valid_panel_id,
 };
 
 impl types::Host for State {}
@@ -254,21 +254,12 @@ impl State {
     }
 
     /// The open session `id`, if it is one whose terminal Hexa can tap.
-    /// The SSH or Telnet session `id`; `what` names the call in the error
-    /// ("terminal output", "typing").
-    fn terminal_session(&self, id: u64, what: &str) -> Result<&SessionInfo, String> {
-        let session = self
-            .sessions
+    /// The open session `id`, of any kind.
+    fn open_session(&self, id: u64) -> Result<&SessionInfo, String> {
+        self.sessions
             .iter()
             .find(|s| s.id == id)
-            .ok_or_else(|| format!("no open session {id}"))?;
-        if matches!(session.kind, SessionKind::Ssh | SessionKind::Telnet) {
-            Ok(session)
-        } else {
-            Err(format!(
-                "{what} is only available for SSH and Telnet sessions"
-            ))
-        }
+            .ok_or_else(|| format!("no open session {id}"))
     }
 }
 
@@ -276,7 +267,7 @@ impl terminal::Host for State {
     fn watch(&mut self, session: u64) -> Result<u32, String> {
         self.traced("terminal.watch", format!("session {session}"), |this| {
             this.allowed(Permission::TerminalRead)?;
-            this.terminal_session(session, "terminal output")?;
+            this.open_session(session)?;
             let request = this.next_request();
             this.effects.push(Effect::Watch { request, session });
             Ok(request)
@@ -296,7 +287,13 @@ impl terminal::Host for State {
             format!("session {session}"),
             |this| {
                 this.allowed(Permission::TerminalPassword)?;
-                this.terminal_session(session, "terminal output")?;
+                // Only a remote login has a saved password to type.
+                let kind = this.open_session(session)?.kind;
+                if !matches!(kind, SessionKind::Ssh | SessionKind::Telnet) {
+                    return Err(
+                        "send-password is only available for SSH and Telnet sessions".into(),
+                    );
+                }
                 let request = this.next_request();
                 this.effects.push(Effect::SendPassword { request, session });
                 Ok(request)
@@ -311,7 +308,7 @@ impl terminal::Host for State {
             if text.len() > INPUT_MAX {
                 return Err("at most 64 KB of input per call".into());
             }
-            this.terminal_session(session, "typing")?;
+            this.open_session(session)?;
             let request = this.next_request();
             this.effects.push(Effect::SendInput {
                 request,
@@ -562,6 +559,21 @@ fn widget(w: ui::Widget) -> Widget {
             on: t.on,
         },
         ui::Widget::Separator => Widget::Separator,
+        ui::Widget::Rows(rows) => Widget::Rows(
+            rows.into_iter()
+                .map(|r| Row {
+                    id: r.id,
+                    title: r.title,
+                    detail: r.detail,
+                    trailing: r.trailing,
+                })
+                .collect(),
+        ),
+        ui::Widget::Image(i) => Widget::Image(Image {
+            path: i.path,
+            width: i.width,
+            height: i.height,
+        }),
     }
 }
 
@@ -609,7 +621,7 @@ impl ui::Host for State {
                 StatusItem {
                     text,
                     tooltip: item.tooltip,
-                    opens_panel: item.opens_panel,
+                    opens_panel: item.opens_panel.filter(|id| valid_panel_id(id)),
                 }
             });
             this.effects.push(Effect::Status(slot, item));
@@ -617,26 +629,47 @@ impl ui::Host for State {
         })
     }
 
-    fn set_panel(&mut self, title: String, widgets: Vec<ui::Widget>) -> Result<(), String> {
-        let detail = format!("{} ({} widgets)", short(&title), widgets.len());
+    fn set_panel(
+        &mut self,
+        id: String,
+        title: String,
+        widgets: Vec<ui::Widget>,
+    ) -> Result<(), String> {
+        let detail = format!("{id}: {} ({} widgets)", short(&title), widgets.len());
         self.traced("ui.set-panel", detail, |this| {
             this.allowed(Permission::Ui)?;
+            if !valid_panel_id(&id) {
+                return Err("panel ids are 1 to 32 lowercase letters, digits and dashes".into());
+            }
+            if !this.panels.contains(&id) && this.panels.len() >= PANELS_MAX {
+                return Err("a plugin shows at most 4 panels; clear one first".into());
+            }
             let (panel, cut) = clip_panel(Panel {
+                id: id.clone(),
                 title,
                 widgets: widgets.into_iter().map(widget).collect(),
             });
-            if cut {
-                this.warn("panel cut to 200 widgets and 120 points per chart");
+            for w in &panel.widgets {
+                if let Widget::Image(image) = w {
+                    let root = this
+                        .plugin_dir()
+                        .ok_or_else(|| "images are unavailable here".to_string())?;
+                    check_image(root, image)?;
+                }
             }
-            this.effects.push(Effect::Panel(Some(panel)));
+            if cut {
+                this.warn("panel cut to 200 widgets, 120 points per chart and 100 rows");
+            }
+            this.panels.insert(id.clone());
+            this.effects.push(Effect::Panel(id, Some(panel)));
             Ok(())
         })
     }
 
-    fn clear_panel(&mut self) {
-        self.note("ui.clear-panel", String::new());
-        if self.allowed(Permission::Ui).is_ok() {
-            self.effects.push(Effect::Panel(None));
+    fn clear_panel(&mut self, id: String) {
+        self.note("ui.clear-panel", id.clone());
+        if self.allowed(Permission::Ui).is_ok() && self.panels.remove(&id) {
+            self.effects.push(Effect::Panel(id, None));
         }
     }
 

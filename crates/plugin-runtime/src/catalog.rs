@@ -200,7 +200,7 @@ mod tests {
             id: id.into(),
             name: "Thing".into(),
             version: version.into(),
-            api: "0.5".into(),
+            api: "0.6".into(),
             url: format!("https://example.com/{id}.hexa-plugin"),
             sha256: "a".repeat(64),
             wasm_sha256: "b".repeat(64),

@@ -13,9 +13,10 @@ const PANEL_GAP: Duration = Duration::from_millis(1000 / PANEL_UPDATES_PER_SEC a
 struct PluginUi {
     name: String,
     status: BTreeMap<u8, StatusItem>,
-    panel: Option<Panel>,
-    /// The newest update not applied yet (`Some(None)` removes the panel).
-    pending: Option<Option<Panel>>,
+    /// The panels shown, by id.
+    panels: BTreeMap<String, Panel>,
+    /// The newest update per panel not applied yet (`None` removes it).
+    pending: BTreeMap<String, Option<Panel>>,
     last_applied: Option<Instant>,
 }
 
@@ -37,21 +38,29 @@ impl UiState {
             Effect::Status(slot, None) => {
                 ui.status.remove(slot);
             }
-            Effect::Panel(panel) => ui.pending = Some(panel.clone()),
+            Effect::Panel(id, panel) => {
+                ui.pending.insert(id.clone(), panel.clone());
+            }
             _ => {}
         }
     }
 
-    /// Applies pending panel updates whose plugin hasn't had one applied in
-    /// the last tenth of a second. Returns how many were applied.
+    /// Applies pending panel updates whose plugin hasn't had any applied in
+    /// the last tenth of a second (the limit is per plugin, over all its
+    /// panels). Returns how many plugins changed.
     pub fn take_ready_panels(&mut self, now: Instant) -> usize {
         let mut applied = 0;
         for ui in self.plugins.values_mut() {
             let ready = ui
                 .last_applied
                 .is_none_or(|last| now.saturating_duration_since(last) >= PANEL_GAP);
-            if ready && let Some(panel) = ui.pending.take() {
-                ui.panel = panel;
+            if ready && !ui.pending.is_empty() {
+                for (id, panel) in std::mem::take(&mut ui.pending) {
+                    match panel {
+                        Some(panel) => ui.panels.insert(id, panel),
+                        None => ui.panels.remove(&id),
+                    };
+                }
                 ui.last_applied = Some(now);
                 applied += 1;
             }
@@ -78,14 +87,19 @@ impl UiState {
             .collect()
     }
 
-    /// Every plugin's applied panel as (plugin id, panel), by plugin name.
+    /// Every applied panel as (plugin id, panel), by plugin name, then
+    /// panel id.
     pub fn panels(&self) -> Vec<(String, Panel)> {
         let mut panels: Vec<(&str, String, Panel)> = self
             .plugins
             .iter()
-            .filter_map(|(id, ui)| Some((ui.name.as_str(), id.clone(), ui.panel.clone()?)))
+            .flat_map(|(id, ui)| {
+                ui.panels
+                    .values()
+                    .map(move |panel| (ui.name.as_str(), id.clone(), panel.clone()))
+            })
             .collect();
-        panels.sort_by(|a, b| a.0.cmp(b.0));
+        panels.sort_by(|a, b| (a.0, &a.2.id).cmp(&(b.0, &b.2.id)));
         panels
             .into_iter()
             .map(|(_, id, panel)| (id, panel))
@@ -114,16 +128,24 @@ mod tests {
             Some(StatusItem {
                 text: text.into(),
                 tooltip: None,
-                opens_panel: false,
+                opens_panel: None,
             }),
         )
     }
 
     fn panel(title: &str) -> Effect {
-        Effect::Panel(Some(Panel {
-            title: title.into(),
-            widgets: Vec::new(),
-        }))
+        panel_in("main", title)
+    }
+
+    fn panel_in(id: &str, title: &str) -> Effect {
+        Effect::Panel(
+            id.into(),
+            Some(Panel {
+                id: id.into(),
+                title: title.into(),
+                widgets: Vec::new(),
+            }),
+        )
     }
 
     #[core::prelude::v1::test]
@@ -138,7 +160,7 @@ mod tests {
                 Some(StatusItem {
                     text: "a2".into(),
                     tooltip: None,
-                    opens_panel: false,
+                    opens_panel: None,
                 }),
             ),
         );
@@ -180,5 +202,21 @@ mod tests {
         ui.remove_plugin("p");
         assert!(ui.status_items().is_empty());
         assert!(ui.panels().is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn several_panels_by_plugin_name_then_id() {
+        let now = Instant::now();
+        let mut ui = UiState::default();
+        ui.apply("z", "Zeta", &panel_in("main", "z"));
+        ui.apply("a", "Alpha", &panel_in("logs", "a-logs"));
+        ui.apply("a", "Alpha", &panel_in("disks", "a-disks"));
+        ui.take_ready_panels(now);
+        let titles: Vec<String> = ui.panels().into_iter().map(|(_, p)| p.title).collect();
+        assert_eq!(titles, ["a-disks", "a-logs", "z"]);
+        ui.apply("a", "Alpha", &Effect::Panel("logs".into(), None));
+        ui.take_ready_panels(now + Duration::from_secs(1));
+        let titles: Vec<String> = ui.panels().into_iter().map(|(_, p)| p.title).collect();
+        assert_eq!(titles, ["a-disks", "z"]);
     }
 }

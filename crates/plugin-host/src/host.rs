@@ -26,9 +26,9 @@ use crate::ui_state::UiState;
 use crate::worker::{Request, Stats, Status, Worker};
 use hexa_plugin_runtime::{
     Backdrop, Effect, Event, HostCtx, HostEntry, Level, LocalSource, RemoteOutput, SessionInfo,
-    SyncSummary, SystemSource, TraceEntry, WorldState, exec_done_event, password_sent_event,
-    session_activated_event, session_opened_event, synced_event, terminal_output_event,
-    watch_done_event,
+    SessionKind, SyncSummary, SystemSource, TraceEntry, WorldState, exec_done_event,
+    password_sent_event, session_activated_event, session_opened_event, synced_event,
+    terminal_output_event, watch_done_event,
 };
 use hexa_plugin_runtime::{
     CatalogEntry, FILE_MAX, Fetch, FetchResponse, HTTP_IN_FLIGHT, SUPPORTED_APIS, SavedHostInfo,
@@ -118,6 +118,9 @@ pub enum PluginHostEvent {
         host_label: String,
         key: GrantKey,
         capability: Capability,
+        /// What the session is: a local shell or serial port gets its own
+        /// warning, and only "once".
+        kind: SessionKind,
     },
     /// Type the session's login password at its prompt; answer with
     /// [`PluginHost::answer_password`]. Only sent for a watched session.
@@ -324,6 +327,7 @@ impl PluginHost {
                 .granted()
                 .contains(&Permission::Files)
                 .then(|| self.plugin_data.join(id)),
+            plugin_dir: Some(plugin.dir.clone()),
         };
         let worker = Worker::spawn(
             id.to_string(),
@@ -443,7 +447,7 @@ impl PluginHost {
                     }
                     Effect::Decor(change) => self.decor.apply(&id, change),
                     Effect::Command(_) => {}
-                    Effect::Status(..) | Effect::Panel(_) => self.ui.apply(&id, &name, &effect),
+                    Effect::Status(..) | Effect::Panel(..) => self.ui.apply(&id, &name, &effect),
                     Effect::Confirm {
                         id: dialog,
                         title,
@@ -657,6 +661,7 @@ impl PluginHost {
                 plugin_name: plugin_name.to_string(),
                 host_label,
                 key: GrantKey::of(&info),
+                kind: info.kind,
                 capability: Capability::RemoteExec,
             }),
             GateDecision::Queue => {}
@@ -741,6 +746,7 @@ impl PluginHost {
                 plugin_name: plugin_name.to_string(),
                 host_label,
                 key: GrantKey::of(&info),
+                kind: info.kind,
                 capability: Capability::TerminalWrite,
             }),
             GateDecision::Queue => {}
@@ -920,6 +926,7 @@ impl PluginHost {
                 plugin_name: plugin_name.to_string(),
                 host_label,
                 key: GrantKey::of(&info),
+                kind: info.kind,
                 capability: Capability::TerminalRead,
             }),
             GateDecision::Queue => {}
@@ -1375,6 +1382,11 @@ impl PluginHost {
         (newer(&entry.version, &plugin.manifest.version)
             && SUPPORTED_APIS.contains(&entry.api.as_str()))
         .then(|| entry.clone())
+    }
+
+    /// The plugin's own folder, where its panel images are.
+    pub fn plugin_dir(&self, id: &str) -> Option<PathBuf> {
+        self.registry.get(id).map(|p| p.dir.clone())
     }
 
     pub fn log_path(&self, id: &str) -> PathBuf {

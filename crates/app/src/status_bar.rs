@@ -9,7 +9,8 @@ use hexa_plugin_host::PluginHost;
 /// What a click on a status item asks the window to do.
 pub enum StatusBarEvent {
     /// Show this plugin's panel in the side panel.
-    OpenPanel(String),
+    /// Open the plugin's panel: plugin id and panel id.
+    OpenPanel(String, String),
 }
 
 pub struct StatusBar {
@@ -60,8 +61,11 @@ impl Render for StatusBar {
                             .when_some(item.tooltip, |this, tip| this.tooltip(tip))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 host.read(cx).status_clicked(&plugin, slot);
-                                if opens {
-                                    cx.emit(StatusBarEvent::OpenPanel(plugin.clone()));
+                                if let Some(panel) = &opens {
+                                    cx.emit(StatusBarEvent::OpenPanel(
+                                        plugin.clone(),
+                                        panel.clone(),
+                                    ));
                                 }
                             }))
                     }),

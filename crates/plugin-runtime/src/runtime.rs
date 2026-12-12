@@ -19,7 +19,7 @@ use crate::log::append_line;
 /// The plugin world, generated from the WIT of the API version Hexa runs.
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit/v0.5",
+        path: "wit/v0.6",
         world: "plugin",
         additional_derives: [PartialEq],
     });
@@ -92,6 +92,9 @@ pub struct HostCtx {
     /// The plugin's private folder for `files`; `None` makes those calls
     /// fail.
     pub files_dir: Option<PathBuf>,
+    /// The plugin's own folder, where panel images come from; `None`
+    /// refuses image widgets.
+    pub plugin_dir: Option<PathBuf>,
 }
 
 /// An `http.fetch` request, checked: an allowed https URL, a known method,
@@ -191,8 +194,8 @@ pub enum Effect {
     Decor(DecorChange),
     /// Set (or with `None`, remove) the status item in a slot (0 to 2).
     Status(u8, Option<StatusItem>),
-    /// Replace (or with `None`, remove) the plugin's panel.
-    Panel(Option<Panel>),
+    /// Set (or with `None`, remove) the plugin's panel with this id.
+    Panel(String, Option<Panel>),
     /// Ask yes or no; answered with `Event::Confirmed(id, …)`.
     Confirm {
         id: u32,
@@ -513,6 +516,8 @@ pub(crate) struct State {
     pub(crate) next_exec: u32,
     /// Recent calls both ways, for the inspector.
     trace: Arc<Mutex<Trace>>,
+    /// The ids of the panels the plugin shows now.
+    pub(crate) panels: BTreeSet<String>,
 }
 
 impl State {
@@ -537,6 +542,11 @@ impl State {
             .files_dir
             .clone()
             .ok_or_else(|| "files are unavailable here".to_string())
+    }
+
+    /// The plugin's folder, for panel images.
+    pub(crate) fn plugin_dir(&self) -> Option<&std::path::Path> {
+        self.ctx.plugin_dir.as_deref()
     }
 
     pub(crate) fn warn(&self, text: &str) {
@@ -602,6 +612,7 @@ impl Instance {
             table: ResourceTable::new(),
             limits: Limits { memory: 0 },
             ctx,
+            panels: BTreeSet::new(),
             effects: Vec::new(),
             deadline: Instant::now() + INIT_BUDGET,
             next_sprite: 0,

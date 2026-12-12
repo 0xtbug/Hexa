@@ -33,6 +33,7 @@ fn ctx(
         local: None,
         network: Vec::new(),
         files_dir: None,
+        plugin_dir: None,
     }
 }
 

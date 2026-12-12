@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hexa_plugin_runtime::{
-    ApiVersion, Backdrop, Effect, Engine, Event, HostCtx, Instance, Level, LocalSource, LocalStats,
-    Manifest, Permission, RemoteOutput, Risk, SessionInfo, SessionKind, TraceKind, exec_done_event,
-    load_component, terminal_output_event,
+    ApiVersion, Backdrop, Effect, Engine, Event, HostCtx, IMAGE_MAX, Instance, Level, LocalSource,
+    LocalStats, Manifest, Panel, Permission, ROWS_MAX, RemoteOutput, Risk, SessionInfo,
+    SessionKind, TraceKind, Widget, exec_done_event, load_component, terminal_output_event,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -33,6 +33,7 @@ fn instance(name: &str, granted: &[Permission]) -> (Instance, tempfile::TempDir)
         local: Some(Arc::new(Fixed)),
         network: vec!["api.example.com".into(), "*.lab.example".into()],
         files_dir: Some(dir.path().join("files")),
+        plugin_dir: Some(dir.path().join("plugin")),
     };
     let instance = Instance::new(engine, &component, ctx).unwrap();
     (instance, dir)
@@ -70,12 +71,12 @@ fn event_reaches_plugin() {
 }
 
 #[test]
-fn manifest_accepts_only_api_0_5() {
+fn manifest_accepts_only_api_0_6() {
     assert_eq!(
-        Manifest::parse(&manifest("0.5")).unwrap().api,
-        ApiVersion::V0_5
+        Manifest::parse(&manifest("0.6")).unwrap().api,
+        ApiVersion::V0_6
     );
-    for old_or_new in ["0.4", "0.6"] {
+    for old_or_new in ["0.5", "0.7"] {
         let err = Manifest::parse(&manifest(old_or_new)).unwrap_err();
         assert!(format!("{err:#}").contains(old_or_new), "{err:#}");
     }
@@ -133,7 +134,8 @@ fn set_status_with_ui_permission_is_an_effect() {
     assert!(
         effects.iter().any(|e| matches!(
             e,
-            Effect::Status(0, Some(item)) if item.text == "hello" && item.opens_panel
+            Effect::Status(0, Some(item)) if item.text == "hello"
+                && item.opens_panel.as_deref() == Some("main")
         )),
         "{effects:?}"
     );
@@ -358,16 +360,33 @@ fn watch_needs_permission() {
 }
 
 #[test]
-fn watch_rejects_local_and_serial() {
+fn local_and_serial_terminals_can_be_watched_and_typed_into() {
     for kind in [SessionKind::Local, SessionKind::Serial] {
-        let (mut plugin, _dir) = with_session(kind, &[Permission::TerminalRead]);
+        let (mut plugin, _dir) = with_session(
+            kind,
+            &[
+                Permission::TerminalRead,
+                Permission::TerminalWrite,
+                Permission::TerminalPassword,
+            ],
+        );
         let (notes, effects) = click(&mut plugin, "watch:5");
+        assert!(notes.iter().any(|n| n == "watch Ok(1)"), "{notes:?}");
+        assert!(effects.iter().any(|e| matches!(e, Effect::Watch { .. })));
+        let (notes, effects) = click(&mut plugin, "input:5:ls\r");
+        assert!(notes.iter().any(|n| n == "input Ok(2)"), "{notes:?}");
         assert!(
-            notes.iter().any(|n| n.starts_with("watch Err")
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::SendInput { .. }))
+        );
+        // A local login has no saved password to type.
+        let (notes, _) = click(&mut plugin, "password:5");
+        assert!(
+            notes.iter().any(|n| n.starts_with("password Err")
                 && n.contains("only available for SSH and Telnet sessions")),
             "{notes:?}"
         );
-        assert!(!effects.iter().any(|e| matches!(e, Effect::Watch { .. })));
     }
 }
 
@@ -648,16 +667,6 @@ fn send_input_checks_size_and_session() {
     assert!(noted(&notes, "input Err", "64 KB"), "{notes:?}");
     let (notes, _) = click(&mut plugin, "input:99:ls");
     assert!(noted(&notes, "input Err", "no open session"), "{notes:?}");
-    let (mut local, _dir) = with_session(SessionKind::Local, &[Permission::TerminalWrite]);
-    let (notes, _) = click(&mut local, "input:5:ls");
-    assert!(
-        noted(
-            &notes,
-            "input Err",
-            "typing is only available for SSH and Telnet sessions"
-        ),
-        "{notes:?}"
-    );
 }
 
 #[test]
@@ -799,4 +808,89 @@ fn pickers_and_secrets_are_effects() {
         }),
         "{effects:?}"
     );
+}
+
+fn panel_effects(effects: &[Effect]) -> Vec<(String, Option<Panel>)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Panel(id, panel) => Some((id.clone(), panel.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn up_to_four_panels_by_id() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::Ui]);
+    for id in ["a", "b", "c", "d"] {
+        let (notes, effects) = click(&mut plugin, &format!("panel-id:{id}"));
+        assert!(notes.iter().any(|n| n == "panel-id Ok(())"), "{notes:?}");
+        let panels = panel_effects(&effects);
+        assert_eq!(panels.len(), 1);
+        assert_eq!(panels[0].0, id);
+        assert_eq!(panels[0].1.as_ref().unwrap().title, id);
+    }
+    let (notes, _) = click(&mut plugin, "panel-id:e");
+    assert!(
+        noted(&notes, "panel-id Err", "at most 4 panels"),
+        "{notes:?}"
+    );
+    let (notes, _) = click(&mut plugin, "panel-id:a");
+    assert!(notes.iter().any(|n| n == "panel-id Ok(())"), "{notes:?}");
+    let (_, effects) = click(&mut plugin, "panel-clear:a");
+    assert_eq!(panel_effects(&effects), [("a".to_string(), None)]);
+    let (notes, _) = click(&mut plugin, "panel-id:e");
+    assert!(notes.iter().any(|n| n == "panel-id Ok(())"), "{notes:?}");
+    for bad in ["Bad", "", "a_b", &"x".repeat(33)] {
+        let (notes, _) = click(&mut plugin, &format!("panel-id:{bad}"));
+        assert!(
+            noted(&notes, "panel-id Err", "panel ids"),
+            "{bad:?} {notes:?}"
+        );
+    }
+}
+
+#[test]
+fn rows_are_cut_to_100() {
+    let (mut plugin, _dir) = with_session(SessionKind::Ssh, &[Permission::Ui]);
+    let (notes, effects) = click(&mut plugin, "rows:150");
+    assert!(notes.iter().any(|n| n == "rows Ok(())"), "{notes:?}");
+    let panel = panel_effects(&effects).remove(0).1.unwrap();
+    let Widget::Rows(rows) = &panel.widgets[0] else {
+        panic!("{panel:?}")
+    };
+    assert_eq!(rows.len(), ROWS_MAX);
+    assert_eq!(rows[0].detail.as_deref(), Some("first"));
+    assert_eq!(rows[99].trailing.as_deref(), Some("99 GB"));
+}
+
+#[test]
+fn images_come_from_the_plugins_assets() {
+    let (mut plugin, dir) = with_session(SessionKind::Ssh, &[Permission::Ui]);
+    let assets = dir.path().join("plugin/assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("logo.png"), b"\x89PNG").unwrap();
+    std::fs::write(assets.join("notes.txt"), b"x").unwrap();
+    std::fs::write(assets.join("big.png"), vec![0; IMAGE_MAX + 1]).unwrap();
+    std::fs::write(dir.path().join("plugin/outside.png"), b"x").unwrap();
+    let (notes, effects) = click(&mut plugin, "image:assets/logo.png:64:32");
+    assert!(notes.iter().any(|n| n == "image Ok(())"), "{notes:?}");
+    let panel = panel_effects(&effects).remove(0).1.unwrap();
+    assert!(
+        matches!(&panel.widgets[0], Widget::Image(i) if i.path == "assets/logo.png" && i.width == 64 && i.height == 32),
+        "{panel:?}"
+    );
+    for (click_id, why) in [
+        ("image:assets/missing.png:64:64", "no file"),
+        ("image:outside.png:64:64", "assets/"),
+        ("image:assets/../outside.png:64:64", "assets/"),
+        ("image:assets/notes.txt:64:64", "PNG"),
+        ("image:assets/big.png:64:64", "1 MB"),
+        ("image:assets/logo.png:0:64", "1 to 512"),
+        ("image:assets/logo.png:64:513", "1 to 512"),
+    ] {
+        let (notes, _) = click(&mut plugin, click_id);
+        assert!(noted(&notes, "image Err", why), "{click_id}: {notes:?}");
+    }
 }

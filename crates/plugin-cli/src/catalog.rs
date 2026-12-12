@@ -121,7 +121,7 @@ mod tests {
         zip.start_file("plugin.toml", options).unwrap();
         write!(
             zip,
-            "id = \"dev.test.p\"\nname = \"P\"\nversion = \"{version}\"\napi = \"0.5\"\n"
+            "id = \"dev.test.p\"\nname = \"P\"\nversion = \"{version}\"\napi = \"0.6\"\n"
         )
         .unwrap();
         zip.start_file("plugin.wasm", options).unwrap();

@@ -93,6 +93,17 @@ pub fn full_rig(cx: &mut TestAppContext) -> Rig {
     )
 }
 
+/// The rig with `ui` asked for and approved, for panels.
+pub fn ui_rig(cx: &mut TestAppContext) -> Rig {
+    install(
+        cx,
+        "",
+        "",
+        "ui = true\n",
+        BTreeSet::from([Permission::Sessions, Permission::Ui]),
+    )
+}
+
 /// Installs the `events` fixture; with a non-empty `theme`, it is written
 /// to `assets/ocean.json` and the plugin asks for `appearance`.
 fn install(
@@ -114,7 +125,7 @@ fn install(
     std::fs::write(
         source.join("plugin.toml"),
         format!(
-            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.5\"\n{top}\n\
+            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.6\"\n{top}\n\
              [permissions]\nsessions = true\n\"terminal.read\" = true\n\
              \"terminal.password\" = true\n\"hosts.write\" = true\n{appearance}{permissions}"
         ),

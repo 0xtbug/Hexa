@@ -633,7 +633,8 @@ pub struct Workspace {
     status_bar: Entity<StatusBar>,
     /// The plugin whose panel the Plugins side tab shows; `None` shows the
     /// first.
-    plugin_panel: Option<String>,
+    /// The plugin panel picked in the side tab: plugin id and panel id.
+    plugin_panel: Option<(String, String)>,
     /// Text fields of plugin `input` widgets, by plugin and widget id.
     plugin_inputs: HashMap<(String, String), (Entity<InputState>, Subscription)>,
     /// What this window last told the plugins about its sessions; cleared
@@ -765,7 +766,9 @@ impl Workspace {
             cx.subscribe(
                 &status_bar,
                 |this, _, event: &StatusBarEvent, cx| match event {
-                    StatusBarEvent::OpenPanel(id) => this.open_plugin_panel(id.clone(), cx),
+                    StatusBarEvent::OpenPanel(plugin, panel) => {
+                        this.open_plugin_panel(plugin.clone(), panel.clone(), cx)
+                    }
                 },
             ),
             cx.observe_window_activation(window, |this, window, cx| {

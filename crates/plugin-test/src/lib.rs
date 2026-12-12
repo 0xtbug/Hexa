@@ -134,7 +134,8 @@ pub struct Harness {
     credentials: HashMap<u64, (String, String)>,
     execs: Vec<(String, String)>,
     status: BTreeMap<u8, StatusItem>,
-    panel: Option<Panel>,
+    /// The panels shown now, by id.
+    panels: BTreeMap<String, Panel>,
     notifications: Vec<(Level, String)>,
     commands: Vec<CommandSpec>,
     decor: Vec<DecorChange>,
@@ -148,17 +149,19 @@ pub struct Harness {
 impl Harness {
     /// Loads the plugin and runs its `init`. The API version and
     /// permissions come from the `plugin.toml` in the nearest folder above
-    /// `wasm`; without one it is a 0.5 plugin asking for every permission.
+    /// `wasm`; without one it is a 0.6 plugin asking for every permission.
     /// Like an installed plugin, it starts with every permission it asks
     /// for; [`Harness::grant`] narrows them.
     pub fn load(wasm: impl AsRef<Path>) -> Result<Harness> {
         let wasm = wasm.as_ref();
-        let manifest = wasm
+        // The plugin's folder holds plugin.toml and assets/; without a
+        // manifest, the folder of the wasm stands in.
+        let folder = wasm
             .ancestors()
             .skip(1)
-            .find(|dir| dir.join("plugin.toml").is_file())
-            .map(Manifest::load)
-            .transpose()?;
+            .find(|dir| dir.join("plugin.toml").is_file());
+        let manifest = folder.map(Manifest::load).transpose()?;
+        let plugin_dir = folder.or_else(|| wasm.parent()).map(Path::to_path_buf);
         let (id, asked) = match &manifest {
             Some(m) => (
                 m.id.clone(),
@@ -185,6 +188,7 @@ impl Harness {
                 .map(|m| m.network.clone())
                 .unwrap_or_default(),
             files_dir: Some(dir.path().join("files")),
+            plugin_dir,
         };
         let instance = Instance::new(engine, &component, ctx)?;
         let mut harness = Harness {
@@ -215,7 +219,7 @@ impl Harness {
             credentials: HashMap::new(),
             execs: Vec::new(),
             status: BTreeMap::new(),
-            panel: None,
+            panels: BTreeMap::new(),
             notifications: Vec::new(),
             commands: Vec::new(),
             decor: Vec::new(),
@@ -542,14 +546,29 @@ impl Harness {
         self.status.get(&slot).cloned()
     }
 
+    /// The panel `main` (what `PanelBuilder` shows), or else the first by
+    /// id.
     pub fn panel(&self) -> Option<Panel> {
-        self.panel.clone()
+        self.panels
+            .get("main")
+            .or_else(|| self.panels.values().next())
+            .cloned()
     }
 
-    /// The panel as pretty JSON with sorted keys, for snapshot tests;
-    /// `null` without a panel.
+    /// The panel with this id.
+    pub fn panel_by_id(&self, id: &str) -> Option<Panel> {
+        self.panels.get(id).cloned()
+    }
+
+    /// The ids of the panels shown now.
+    pub fn panel_ids(&self) -> Vec<String> {
+        self.panels.keys().cloned().collect()
+    }
+
+    /// [`Harness::panel`] as pretty JSON with sorted keys, for snapshot
+    /// tests; `null` without a panel.
     pub fn panel_json(&self) -> String {
-        let value = self.panel.as_ref().map_or(Value::Null, panel_value);
+        let value = self.panel().as_ref().map_or(Value::Null, panel_value);
         serde_json::to_string_pretty(&value).unwrap_or_default()
     }
 
@@ -638,7 +657,12 @@ impl Harness {
             Effect::Status(slot, None) => {
                 self.status.remove(&slot);
             }
-            Effect::Panel(panel) => self.panel = panel,
+            Effect::Panel(id, Some(panel)) => {
+                self.panels.insert(id, panel);
+            }
+            Effect::Panel(id, None) => {
+                self.panels.remove(&id);
+            }
             Effect::Confirm { id, .. } => self.confirm = Some(id),
             Effect::Prompt { id, .. } => self.prompt = Some(id),
             Effect::Exec {
@@ -785,5 +809,17 @@ fn widget_value(widget: &Widget) -> Value {
             json!({ "toggle": { "id": id, "label": label, "on": on } })
         }
         Widget::Separator => json!("separator"),
+        Widget::Rows(rows) => {
+            let rows: Vec<Value> = rows
+                .iter()
+                .map(|r| {
+                    json!({ "id": r.id, "title": r.title, "detail": r.detail, "trailing": r.trailing })
+                })
+                .collect();
+            json!({ "rows": rows })
+        }
+        Widget::Image(i) => {
+            json!({ "image": { "path": i.path, "width": i.width, "height": i.height } })
+        }
     }
 }

@@ -87,11 +87,12 @@ impl Workspace {
     pub(super) fn sync_output_taps(&mut self, cx: &mut Context<Self>) {
         let watched = self.plugins.read(cx).watched_sessions();
         for tab in &self.tabs {
-            let SessionTab::Ssh(panel) = tab else {
+            // Every kind of session can be watched: SSH, Telnet, serial and
+            // local shells.
+            let Some(terminal) = tab.terminal(cx) else {
                 continue;
             };
             let id = tab.id().as_u64();
-            let terminal = panel.read(cx).terminal();
             let want = watched.contains(&id);
             if terminal.read(cx).has_output_tap() == want {
                 continue;
@@ -135,11 +136,16 @@ impl Workspace {
         }
     }
 
-    /// Opens the plugin's panel in the side panel.
-    pub(super) fn open_plugin_panel(&mut self, plugin_id: String, cx: &mut Context<Self>) {
+    /// Opens one of a plugin's panels in the side panel.
+    pub(super) fn open_plugin_panel(
+        &mut self,
+        plugin_id: String,
+        panel_id: String,
+        cx: &mut Context<Self>,
+    ) {
         self.side_panel = true;
         self.side_tab = super::SideTab::Plugins;
-        self.plugin_panel = Some(plugin_id);
+        self.plugin_panel = Some((plugin_id, panel_id));
         cx.notify();
     }
 
@@ -149,7 +155,13 @@ impl Workspace {
         let shown = self
             .plugin_panel
             .as_ref()
-            .and_then(|id| panels.iter().find(|(p, _)| p == id))
+            .and_then(|(plugin, id)| {
+                panels
+                    .iter()
+                    .find(|(p, panel)| p == plugin && &panel.id == id)
+                    // A panel that went away falls back to the plugin's others.
+                    .or_else(|| panels.iter().find(|(p, _)| p == plugin))
+            })
             .or_else(|| panels.first())
             .cloned();
         (shown, panels)
@@ -166,14 +178,15 @@ impl Workspace {
                 .flex_wrap()
                 .gap_1()
                 .children(panels.iter().enumerate().map(|(ix, (id, p))| {
-                    let id = id.clone();
+                    let key = (id.clone(), p.id.clone());
+                    let name = self.plugins.read(cx).ui().plugin_name(id).unwrap_or(id);
                     Button::new(("plugin-panel-pick", ix))
                         .ghost()
                         .xsmall()
-                        .label(p.title.clone())
-                        .selected(id == plugin)
+                        .label(format!("{name}: {}", p.title))
+                        .selected(*id == plugin && p.id == panel.id)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.plugin_panel = Some(id.clone());
+                            this.plugin_panel = Some(key.clone());
                             cx.notify();
                         }))
                 }))
@@ -295,6 +308,55 @@ impl Workspace {
                     .on_click(move |_, _, cx| host.read(cx).click(&plugin, &id))
                     .into_any_element()
             }
+            Widget::Rows(rows) => v_flex()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .children(rows.into_iter().enumerate().map(|(row_ix, row)| {
+                    let host = self.plugins.clone();
+                    let plugin = plugin.to_string();
+                    let id = row.id;
+                    h_flex()
+                        .id(ElementId::Name(
+                            format!("plugin-{plugin}-row-{ix}-{row_ix}").into(),
+                        ))
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .when(row_ix > 0, |this| {
+                            this.border_t_1().border_color(theme.border)
+                        })
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.list_hover))
+                        .on_click(move |_, _, cx| host.read(cx).click(&plugin, &id))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_sm().truncate().child(row.title))
+                                .children(row.detail.map(|detail| {
+                                    div()
+                                        .text_xs()
+                                        .truncate()
+                                        .text_color(theme.muted_foreground)
+                                        .child(detail)
+                                })),
+                        )
+                        .children(row.trailing.map(|trailing| {
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(trailing)
+                        }))
+                }))
+                .into_any_element(),
+            Widget::Image(image) => match self.plugins.read(cx).plugin_dir(plugin) {
+                Some(dir) => img(dir.join(&image.path))
+                    .w(px(f32::from(image.width)))
+                    .h(px(f32::from(image.height)))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
             Widget::Input { id, label, .. } => {
                 let field = self
                     .plugin_inputs
@@ -493,13 +555,14 @@ impl Workspace {
                 host_label,
                 key,
                 capability,
+                kind,
             } => approve_host(
                 host,
                 plugin_id.clone(),
                 plugin_name,
                 host_label,
                 *key,
-                *capability,
+                (*capability, *kind),
                 window,
                 cx,
             ),
@@ -827,11 +890,24 @@ fn approve_host(
     plugin_name: &str,
     host_label: &str,
     key: GrantKey,
-    capability: Capability,
+    (capability, kind): (Capability, SessionKind),
     window: &mut Window,
     cx: &mut App,
 ) {
     let (plugin, server) = (plugin_name, host_label);
+    // Local shells and serial ports have no saved host, so they only get
+    // "once"; what is on the other end deserves its own line.
+    let place: Option<&'static str> = match kind {
+        SessionKind::Local => Some(hexa_i18n::t(
+            "This is a shell on this PC: whatever is typed there runs here, with your rights, outside the plugin's sandbox.",
+            "Ini shell di PC ini: apa pun yang diketik di sana berjalan di sini, dengan hak akses Anda, di luar sandbox plugin.",
+        )),
+        SessionKind::Serial => Some(hexa_i18n::t(
+            "This is a device on a serial port: the plugin talks to it as you would.",
+            "Ini perangkat di port serial: plugin berbicara dengannya seperti Anda.",
+        )),
+        SessionKind::Ssh | SessionKind::Telnet => None,
+    };
     let (title, warning): (SharedString, &'static str) = match capability {
         Capability::RemoteExec => (
             hexa_i18n::tf!(
@@ -890,6 +966,7 @@ fn approve_host(
         dialog
             .title(title.clone())
             .child(div().text_sm().text_color(danger).child(warning))
+            .children(place.map(|line| div().text_sm().text_color(danger).child(line)))
             .on_close(move |_, _, cx| close(Approval::Deny, cx))
             .footer(
                 DialogFooter::new()

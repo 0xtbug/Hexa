@@ -11,13 +11,43 @@ pub const CHART_POINTS_MAX: usize = 120;
 /// Panel updates Hexa applies per second per plugin; newer ones replace
 /// the pending one.
 pub const PANEL_UPDATES_PER_SEC: u32 = 10;
+/// Panels one plugin may show at once.
+pub const PANELS_MAX: usize = 4;
+/// Rows kept in one `rows` widget.
+pub const ROWS_MAX: usize = 100;
+/// The largest image file a panel shows.
+pub const IMAGE_MAX: usize = 1024 * 1024;
+/// The most pixels an image is drawn at, each way.
+pub const IMAGE_SIDE_MAX: u16 = 512;
+/// Image files a panel shows, by extension.
+pub const IMAGE_TYPES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatusItem {
     pub text: String,
     pub tooltip: Option<String>,
-    /// Clicking opens the plugin's panel.
-    pub opens_panel: bool,
+    /// Clicking opens the plugin's panel with this id.
+    pub opens_panel: Option<String>,
+}
+
+/// One line of a `rows` widget.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// Sent as `click(id)` when the row is clicked.
+    pub id: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub trailing: Option<String>,
+}
+
+/// An image from the plugin's `assets/` folder, checked when the panel was
+/// set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    /// Relative to the plugin's folder, such as "assets/logo.png".
+    pub path: String,
+    pub width: u16,
+    pub height: u16,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,10 +84,14 @@ pub enum Widget {
         on: bool,
     },
     Separator,
+    Rows(Vec<Row>),
+    Image(Image),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
+    /// One of the plugin's up to [`PANELS_MAX`] panels.
+    pub id: String,
     pub title: String,
     pub widgets: Vec<Widget>,
 }
@@ -77,14 +111,68 @@ pub fn clip_panel(mut panel: Panel) -> (Panel, bool) {
     let mut cut = panel.widgets.len() > PANEL_WIDGETS_MAX;
     panel.widgets.truncate(PANEL_WIDGETS_MAX);
     for widget in &mut panel.widgets {
-        if let Widget::Chart { points, .. } = widget
-            && points.len() > CHART_POINTS_MAX
-        {
-            points.drain(..points.len() - CHART_POINTS_MAX);
-            cut = true;
+        match widget {
+            Widget::Chart { points, .. } if points.len() > CHART_POINTS_MAX => {
+                points.drain(..points.len() - CHART_POINTS_MAX);
+                cut = true;
+            }
+            Widget::Rows(rows) if rows.len() > ROWS_MAX => {
+                rows.truncate(ROWS_MAX);
+                cut = true;
+            }
+            _ => {}
         }
     }
     (panel, cut)
+}
+
+/// Whether `id` can name a panel: 1 to 32 lowercase letters, digits and
+/// dashes.
+pub fn valid_panel_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Checks an image widget against the plugin's folder `root`: a file under
+/// `assets/` of a known type, at most [`IMAGE_MAX`] bytes, drawn at 1 to
+/// [`IMAGE_SIDE_MAX`] pixels each way.
+pub fn check_image(root: &std::path::Path, image: &Image) -> Result<(), String> {
+    let side = 1..=IMAGE_SIDE_MAX;
+    if !side.contains(&image.width) || !side.contains(&image.height) {
+        return Err("images are drawn at 1 to 512 pixels each way".into());
+    }
+    let inside_assets = image.path.strip_prefix("assets/").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..")
+    }) && !image.path.contains(['\\', ':']);
+    if !inside_assets {
+        return Err(format!(
+            "{}: images come from the plugin's assets/ folder",
+            image.path
+        ));
+    }
+    let known = std::path::Path::new(&image.path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_TYPES.contains(&e.to_ascii_lowercase().as_str()));
+    if !known {
+        return Err(format!(
+            "{}: images are PNG, JPEG, GIF, WebP or SVG",
+            image.path
+        ));
+    }
+    let meta = std::fs::metadata(root.join(&image.path))
+        .ok()
+        .filter(|m| m.is_file())
+        .ok_or_else(|| format!("{}: no file there", image.path))?;
+    if meta.len() > IMAGE_MAX as u64 {
+        return Err(format!("{}: images are at most 1 MB", image.path));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -108,6 +196,7 @@ mod tests {
         }];
         widgets.extend((0..249).map(|n| Widget::Text(n.to_string())));
         let (panel, cut) = clip_panel(Panel {
+            id: "main".into(),
             title: "t".into(),
             widgets,
         });
@@ -125,6 +214,7 @@ mod tests {
     #[test]
     fn small_panel_is_untouched() {
         let panel = Panel {
+            id: "main".into(),
             title: "t".into(),
             widgets: vec![Widget::Separator],
         };
