@@ -253,7 +253,7 @@ Done in 0.3 as `watch`, `unwatch` and `send-password`; see [What plugins can do]
 
 ### Host sources
 
-Done in 0.3 as `hosts.sync` into a group the plugin owns; Proxmox Import uses it. Credentials still come from the vault: the plugin gives addresses and usernames, and the user picks an identity on the group. 0.5 added reading the host list (`hosts.read`). Later: hosts that refresh on their own.
+Done in 0.3 as `hosts.sync` into a group the plugin owns; Proxmox Import uses it. Credentials still come from the vault: the plugin gives addresses and usernames, and the user picks an identity on the group. 0.5 added reading the host list (`hosts.read`). Hosts that refresh on their own need no new call: a plugin syncs again from a timer, as Proxmox Import 1.4 does through the Proxmox API, reaching the user's server with `network-ask`.
 
 ### UI
 
