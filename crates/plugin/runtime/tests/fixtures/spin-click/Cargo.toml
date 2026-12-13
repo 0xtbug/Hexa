@@ -1,0 +1,18 @@
+[package]
+name = "fixture-spin-click"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hexa-plugin-sdk = { path = "../../../../sdk" }
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+# Built on its own, not part of the Hexa workspace.
+[workspace]

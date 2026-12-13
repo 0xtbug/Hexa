@@ -73,7 +73,7 @@ jobs:
           cd demo
           # Build against this checkout, not the published branch.
           mkdir -p .cargo
-          printf '[patch."https://github.com/0xtbug/Hexa"]\nhexa-plugin-sdk = { path = "%s/crates/plugin-sdk" }\nhexa-plugin-test = { path = "%s/crates/plugin-test" }\n' "$root" "$root" > .cargo/config.toml
+          printf '[patch."https://github.com/0xtbug/Hexa"]\nhexa-plugin-sdk = { path = "%s/crates/plugin/sdk" }\nhexa-plugin-test = { path = "%s/crates/plugin/test" }\n' "$root" "$root" > .cargo/config.toml
           cargo hexa check
           cargo hexa build
           CARGO_TARGET_DIR="$root/target" cargo test

@@ -1,6 +1,6 @@
 # Plugins
 
-Status: plugin API **0.6** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, up to four panels and dialogs, reading terminal output (local shells and serial ports included), typing the login password at a prompt, typing into terminals, reading and syncing hosts, HTTPS requests to listed hosts, a private folder and file dialogs, asking for a saved password, the window backdrop and color themes, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.6 plugins only; a plugin built for 0.5 is refused at install and must be rebuilt with the 0.6 SDK. Two calls changed: `set-panel` and `clear-panel` take a panel id, and a status item's `opens-panel` names the panel to open instead of being a flag; `ui::PanelBuilder` and `ui::status` hide both (they use the panel `main`). Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin-runtime/wit/v0.6`](../crates/plugin-runtime/wit/v0.6).
+Status: plugin API **0.6** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, up to four panels and dialogs, reading terminal output (local shells and serial ports included), typing the login password at a prompt, typing into terminals, reading and syncing hosts, HTTPS requests to listed hosts, a private folder and file dialogs, asking for a saved password, the window backdrop and color themes, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.6 plugins only; a plugin built for 0.5 is refused at install and must be rebuilt with the 0.6 SDK. Two calls changed: `set-panel` and `clear-panel` take a panel id, and a status item's `opens-panel` names the panel to open instead of being a flag; `ui::PanelBuilder` and `ui::status` hide both (they use the panel `main`). Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin/runtime/wit/v0.6`](../crates/plugin/runtime/wit/v0.6).
 
 Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins): System Monitor, Auto Sudo, Proxmox Import and the examples (Hello Command, Snow Cat) are there.
 
@@ -87,7 +87,7 @@ cargo install --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
 
 | Command | What it does |
 |---|---|
-| `cargo hexa new <name> [--id <id>]` | A new plugin from [the template](../crates/plugin-cli/template): a status item, a panel with a button, unit and harness tests, and a CI workflow that publishes a release on a `v*` tag. |
+| `cargo hexa new <name> [--id <id>]` | A new plugin from [the template](../crates/plugin/cli/template): a status item, a panel with a button, unit and harness tests, and a CI workflow that publishes a release on a `v*` tag. |
 | `cargo hexa check` | Lists every problem in `plugin.toml` and the theme files it names at once, and warns when `Cargo.toml` won't build a `cdylib`. |
 | `cargo hexa build` | Builds for `wasm32-wasip2` and copies the result to `target/hexa/plugin.wasm`. |
 | `cargo hexa pack [--key <file>]` | Builds, then writes `<id>-<version>.hexa-plugin`: `plugin.toml`, `plugin.wasm` and `assets/`. With `--key` (or the key's contents in `HEXA_AUTHOR_KEY`), also `plugin.sig`, signed with your author key. |
@@ -100,7 +100,7 @@ In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a do
 
 **Inspector.** **Inspect** on the Plugins page shows a plugin's last 500 calls both ways (events in, host calls out, with arguments, results and how long they took) and the end of its log.
 
-**Tests.** [`hexa-plugin-test`](../crates/plugin-test) runs the built plugin in Hexa's real sandbox, with its time and memory limits, against a fake clock, fake sessions, fake servers and fake local stats:
+**Tests.** [`hexa-plugin-test`](../crates/plugin/test) runs the built plugin in Hexa's real sandbox, with its time and memory limits, against a fake clock, fake sessions, fake servers and fake local stats:
 
 ```rust
 use std::time::Duration;

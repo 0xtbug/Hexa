@@ -1,6 +1,6 @@
 # Architecture
 
-A Cargo workspace with one crate per area:
+A Cargo workspace with one crate per area, each under `crates/` (the plugin crates under `crates/plugin/`):
 
 | Crate | Contents |
 |---|---|
@@ -12,11 +12,11 @@ A Cargo workspace with one crate per area:
 | `forwarding` | L/R/D port forwarding and its screen |
 | `snippets` | Snippets and `{{name}}` variables |
 | `settings` | Themes, editable keymap, the Settings page |
-| `plugin-runtime` | The plugin sandbox with no UI: manifest, permissions, wasmtime runtime, the versioned WIT, compile cache |
-| `plugin-host` | Plugin host on the GPUI side: one thread per plugin, status items, panels, dialogs, command approvals, development mode, the Plugins page and inspector |
-| `plugin-sdk` | Rust SDK for plugin authors; built for `wasm32-wasip2`, outside the workspace |
-| `plugin-cli` | `cargo hexa`: new, check, build, pack, dev |
-| `plugin-test` | `hexa-plugin-test`: runs a built plugin in the real sandbox against fakes, for authors' tests |
+| `plugin/runtime` | The plugin sandbox with no UI: manifest, permissions, wasmtime runtime, the versioned WIT, compile cache |
+| `plugin/host` | Plugin host on the GPUI side: one thread per plugin, status items, panels, dialogs, command approvals, development mode, the Plugins page and inspector |
+| `plugin/sdk` | Rust SDK for plugin authors; built for `wasm32-wasip2`, outside the workspace |
+| `plugin/cli` | `cargo hexa`: new, check, build, pack, keygen, dev, and index for the catalog |
+| `plugin/test` | `hexa-plugin-test`: runs a built plugin in the real sandbox against fakes, for authors' tests |
 | `store` | SQLite: schema, migrations, column encryption |
 | `terminal` | TerminalView on top of alacritty_terminal, local or remote PTY |
 | `theme` | The `themes/hexa.json` theme, OS logos, icons |
