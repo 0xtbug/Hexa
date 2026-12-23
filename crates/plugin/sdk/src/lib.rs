@@ -1,13 +1,14 @@
-//! The Rust SDK for Hexa plugins (plugin API 0.6). Implement [`Plugin`] for
+//! The Rust SDK for Hexa plugins (plugin API 0.7). Implement [`Plugin`] for
 //! a type and pass it to [`export_plugin!`]; the host APIs are in [`host`],
 //! [`commands`], [`storage`], [`decorations`], [`timers`], [`sessions`],
-//! [`local`], [`remote`] and [`ui`]. Build with `cargo hexa build`, or
+//! [`local`], [`remote`], [`sftp`], [`forwards`], [`snippets`] and [`ui`].
+//! Build with `cargo hexa build`, or
 //! `cargo build --release --target wasm32-wasip2`.
 
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../runtime/wit/v0.6",
+        path: "../runtime/wit/v0.7",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "__hexa_export_bindings",
@@ -21,7 +22,8 @@ pub mod ui;
 pub use bindings::WorldState;
 pub use bindings::hexa::plugin::events::Event;
 pub use bindings::hexa::plugin::{
-    appearance, commands, decorations, files, host, hosts, http, secrets, local, remote, sessions, storage, terminal, timers, types,
+    appearance, commands, decorations, files, forwards, host, hosts, http, local, remote, secrets,
+    sessions, sftp, snippets, storage, terminal, theme, timers, types,
 };
 pub use types::Level;
 
@@ -153,6 +155,72 @@ pub trait Plugin {
     fn on_credential(request: u32, result: Result<secrets::Credential, String>) {
         let _ = (request, result);
     }
+
+    /// A session couldn't connect or lost its connection.
+    fn on_session_failed(id: u64, reason: String) {
+        let _ = (id, reason);
+    }
+
+    /// The saved host picked on the Hosts page (`hosts.read`).
+    fn on_host_selected(host: Option<u64>) {
+        let _ = host;
+    }
+
+    /// The window's colors: once after the plugin starts, then on every
+    /// change.
+    fn on_theme_changed(colors: theme::Colors) {
+        let _ = colors;
+    }
+
+    /// The answer to [`sftp::list`].
+    fn on_sftp_listed(request: u32, result: Result<Vec<sftp::Entry>, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`sftp::stat`].
+    fn on_sftp_stat(request: u32, result: Result<sftp::Entry, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`sftp::read`].
+    fn on_sftp_read(request: u32, result: Result<Vec<u8>, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to the [`sftp`] calls that change something.
+    fn on_sftp_done(request: u32, result: Result<(), String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`forwards::list`].
+    fn on_forwards_listed(request: u32, result: Result<Vec<forwards::Rule>, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`forwards::start`] and [`forwards::stop`].
+    fn on_forward_done(request: u32, result: Result<(), String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`forwards::create`]: the new rule's id.
+    fn on_forward_created(request: u32, result: Result<u64, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`snippets::list`].
+    fn on_snippets_listed(request: u32, result: Result<Vec<snippets::Snippet>, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`snippets::save`]: the snippet's id.
+    fn on_snippet_saved(request: u32, result: Result<u64, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`snippets::remove`].
+    fn on_snippet_removed(request: u32, result: Result<(), String>) {
+        let _ = (request, result);
+    }
 }
 
 /// Calls the [`Plugin`] method for `event`. Used by [`export_plugin!`].
@@ -181,6 +249,19 @@ pub fn dispatch<P: Plugin>(event: Event) {
         Event::FilePicked((request, result)) => P::on_file_picked(request, result),
         Event::FileSaved((request, result)) => P::on_file_saved(request, result),
         Event::Credential((request, result)) => P::on_credential(request, result),
+        Event::SessionFailed((id, reason)) => P::on_session_failed(id, reason),
+        Event::HostSelected(host) => P::on_host_selected(host),
+        Event::ThemeChanged(colors) => P::on_theme_changed(colors),
+        Event::SftpListed((request, result)) => P::on_sftp_listed(request, result),
+        Event::SftpStatDone((request, result)) => P::on_sftp_stat(request, result),
+        Event::SftpReadDone((request, result)) => P::on_sftp_read(request, result),
+        Event::SftpDone((request, result)) => P::on_sftp_done(request, result),
+        Event::ForwardsListed((request, result)) => P::on_forwards_listed(request, result),
+        Event::ForwardDone((request, result)) => P::on_forward_done(request, result),
+        Event::ForwardCreated((request, result)) => P::on_forward_created(request, result),
+        Event::SnippetsListed((request, result)) => P::on_snippets_listed(request, result),
+        Event::SnippetSaved((request, result)) => P::on_snippet_saved(request, result),
+        Event::SnippetRemoved((request, result)) => P::on_snippet_removed(request, result),
     }
 }
 

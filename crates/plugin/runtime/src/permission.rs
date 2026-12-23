@@ -21,6 +21,11 @@ pub enum Permission {
     Network,
     Files,
     SecretsRequest,
+    SftpRead,
+    SftpWrite,
+    Forwards,
+    SnippetsRead,
+    SnippetsWrite,
 }
 
 /// How much a permission lets a plugin do, for the install dialog.
@@ -33,7 +38,7 @@ pub enum Risk {
 }
 
 impl Permission {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 21] = [
         Self::Commands,
         Self::Storage,
         Self::Decorations,
@@ -50,6 +55,11 @@ impl Permission {
         Self::Network,
         Self::Files,
         Self::SecretsRequest,
+        Self::SftpRead,
+        Self::SftpWrite,
+        Self::Forwards,
+        Self::SnippetsRead,
+        Self::SnippetsWrite,
     ];
 
     /// The name used in `plugin.toml` and in the store.
@@ -71,6 +81,11 @@ impl Permission {
             Self::Network => "network",
             Self::Files => "files",
             Self::SecretsRequest => "secrets.request",
+            Self::SftpRead => "sftp.read",
+            Self::SftpWrite => "sftp.write",
+            Self::Forwards => "forwards",
+            Self::SnippetsRead => "snippets.read",
+            Self::SnippetsWrite => "snippets.write",
         }
     }
 
@@ -145,6 +160,25 @@ impl Permission {
                 "Ask for a saved password; you approve each request",
                 "Meminta password tersimpan; kamu menyetujui setiap permintaan",
             ),
+            Self::SftpRead => hexa_i18n::t(
+                "List and read files on servers you approve",
+                "Melihat dan membaca file di server yang kamu izinkan",
+            ),
+            Self::SftpWrite => hexa_i18n::t(
+                "Change, rename and delete files on servers you approve",
+                "Mengubah, mengganti nama, dan menghapus file di server yang kamu izinkan",
+            ),
+            Self::Forwards => hexa_i18n::t(
+                "See your port forwarding rules, start and stop them, and suggest new ones",
+                "Melihat aturan port forwarding, menyalakan dan mematikannya, serta mengusulkan yang baru",
+            ),
+            Self::SnippetsRead => {
+                hexa_i18n::t("Read your saved snippets", "Membaca snippet tersimpan")
+            }
+            Self::SnippetsWrite => hexa_i18n::t(
+                "Add snippets, and change or delete the ones it added",
+                "Menambah snippet, dan mengubah atau menghapus yang ditambahkannya",
+            ),
         }
     }
 
@@ -176,6 +210,18 @@ impl Permission {
                 "a password you hand over is the plugin's to keep",
                 "password yang kamu berikan bisa disimpan oleh plugin",
             ),
+            Self::SftpRead => hexa_i18n::t(
+                "it can read any file your login can on those servers, keys included",
+                "plugin bisa membaca file apa pun yang bisa dibuka login kamu di sana, termasuk kunci",
+            ),
+            Self::SftpWrite => hexa_i18n::t(
+                "it can replace or delete any file your login can on those servers",
+                "plugin bisa mengganti atau menghapus file apa pun yang bisa diubah login kamu di sana",
+            ),
+            Self::Forwards => hexa_i18n::t(
+                "a forward opens a way into a network behind your servers",
+                "forward membuka jalan ke jaringan di balik server kamu",
+            ),
             _ => return None,
         })
     }
@@ -187,7 +233,10 @@ impl Permission {
             | Self::TerminalPassword
             | Self::TerminalWrite
             | Self::Network
-            | Self::SecretsRequest => Risk::High,
+            | Self::SecretsRequest
+            | Self::SftpRead
+            | Self::SftpWrite
+            | Self::Forwards => Risk::High,
             _ => Risk::Normal,
         }
     }

@@ -93,6 +93,27 @@ pub fn full_rig(cx: &mut TestAppContext) -> Rig {
     )
 }
 
+/// The rig with every 0.7 permission: files, forwards, snippets, and the
+/// picked host.
+pub fn server_rig(cx: &mut TestAppContext) -> Rig {
+    install(
+        cx,
+        "",
+        "",
+        "\"hosts.read\" = true\ncommands = true\n\"sftp.read\" = true\n\"sftp.write\" = true\nforwards = true\n\"snippets.read\" = true\n\"snippets.write\" = true\n",
+        BTreeSet::from([
+            Permission::Sessions,
+            Permission::HostsRead,
+            Permission::Commands,
+            Permission::SftpRead,
+            Permission::SftpWrite,
+            Permission::Forwards,
+            Permission::SnippetsRead,
+            Permission::SnippetsWrite,
+        ]),
+    )
+}
+
 /// The rig with `ui` asked for and approved, for panels.
 pub fn ui_rig(cx: &mut TestAppContext) -> Rig {
     install(
@@ -136,7 +157,7 @@ fn install(
     std::fs::write(
         source.join("plugin.toml"),
         format!(
-            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.6\"\n{top}\n\
+            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.7\"\n{top}\n\
              [permissions]\nsessions = true\n\"terminal.read\" = true\n\
              \"terminal.password\" = true\n\"hosts.write\" = true\n{appearance}{permissions}"
         ),

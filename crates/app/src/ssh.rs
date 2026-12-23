@@ -219,6 +219,9 @@ pub struct SshPanel {
     terminal: Entity<TerminalView>,
     page_focus: FocusHandle,
     state: SshState,
+    /// Why the last attempt failed or the connection dropped, until the
+    /// next attempt.
+    failure: Option<String>,
     /// The terminal shows instead of the connection page.
     opened: bool,
     /// The shell came up at least once, so a drop can reconnect.
@@ -521,6 +524,7 @@ impl SshPanel {
                 state: SshState::Connecting,
                 opened: false,
                 ever_opened: false,
+                failure: None,
                 fill: Fill::new(),
                 finishing: false,
                 opened_at: None,
@@ -590,6 +594,11 @@ impl SshPanel {
 
     pub fn set_vault(&mut self, vault: Entity<Vault>) {
         self.vault = Some(vault);
+    }
+
+    /// Why the session failed, while it is down.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
     }
 
     pub fn state(&self) -> SshState {
@@ -748,6 +757,12 @@ impl SshPanel {
                     return;
                 }
                 self.state = SshState::Closed;
+                // Without an error, a shell that was up has simply ended.
+                self.failure = error.clone().or_else(|| {
+                    (self.dropped.is_some() || (self.paged() && !self.opened)).then(|| {
+                        hexa_i18n::t("The connection closed.", "Koneksi tertutup.").to_string()
+                    })
+                });
                 if self.ever_opened
                     && self.reconnects()
                     && (error.is_some() || self.dropped.is_some())
@@ -796,6 +811,7 @@ impl SshPanel {
     }
 
     fn shell_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
         self.state = SshState::Connected;
         if self.dropped.take().is_some() || self.ever_opened {
             self.terminal.update(cx, |t, cx| t.reopen(cx));
@@ -992,6 +1008,7 @@ impl SshPanel {
         };
         self.decoder = self.encoding.map(Encoding::new_decoder);
         self.state = SshState::Connecting;
+        self.failure = None;
         self.page = Page::Progress;
         self.prompt = None;
         self.step = 0;

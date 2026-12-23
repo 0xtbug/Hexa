@@ -81,7 +81,9 @@ impl PluginsView {
     fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: true,
+            // Only macOS offers both in one dialog; elsewhere asking for
+            // folders too would hide the files.
+            directories: cfg!(target_os = "macos"),
             multiple: false,
             prompt: Some(t("Install", "Pasang").into()),
         });
@@ -296,8 +298,9 @@ impl PluginsView {
         let host = self.host.clone();
         let view = cx.new(|cx| InspectorView::new(host, id, cx));
         let title: SharedString = tf!("Inspect {}", "Periksa {}", name).into();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .width(px(760.))
                 .child(view.clone())
@@ -402,9 +405,10 @@ impl PluginsView {
 
     fn confirm_remove(&self, id: String, name: String, window: &mut Window, cx: &mut App) {
         let host = self.host.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (host, id) = (host.clone(), id.clone());
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(tf!("Remove {}?", "Hapus {}?", name))
                 .description(t(
                     "The plugin and everything it stored are removed from this device.",
@@ -452,6 +456,21 @@ impl PluginsView {
                 Permission::TerminalWrite,
                 Capability::TerminalWrite,
                 t("Types into terminals on:", "Mengetik ke terminal di:"),
+            ),
+            (
+                Permission::SftpRead,
+                Capability::SftpRead,
+                t("Reads files on:", "Membaca file di:"),
+            ),
+            (
+                Permission::SftpWrite,
+                Capability::SftpWrite,
+                t("Changes files on:", "Mengubah file di:"),
+            ),
+            (
+                Permission::Forwards,
+                Capability::Forwards,
+                t("Switches port forwards on:", "Mengatur port forward di:"),
             ),
         ] {
             let hosts = host.host_grants(&id, capability);
@@ -893,8 +912,8 @@ fn ask_permissions(
             .child(div().text_color(theme.muted_foreground).child(about.clone()))
             .when(permissions.is_empty(), |this| {
                 this.child(t(
-                    "It asks for no permissions.",
-                    "Plugin ini tidak meminta izin apa pun.",
+                    "There are no new permissions to allow.",
+                    "Tidak ada izin baru yang perlu disetujui.",
                 ))
             })
             .when(!permissions.is_empty(), |this| {
@@ -931,6 +950,7 @@ fn ask_permissions(
                 ))),
             });
     alert
+        .bg(hexa_theme::solid_background(cx))
             .title(title.clone())
             .description(body)
             .confirm()

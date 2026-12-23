@@ -1,15 +1,15 @@
 # Plugins
 
-Status: plugin API **0.6** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, up to four panels and dialogs, reading terminal output (local shells and serial ports included), typing the login password at a prompt, typing into terminals, reading and syncing hosts, HTTPS requests to listed hosts, a private folder and file dialogs, asking for a saved password, the window backdrop and color themes, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.6 plugins only; a plugin built for 0.5 is refused at install and must be rebuilt with the 0.6 SDK. Two calls changed: `set-panel` and `clear-panel` take a panel id, and a status item's `opens-panel` names the panel to open instead of being a flag; `ui::PanelBuilder` and `ui::status` hide both (they use the panel `main`). Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin/runtime/wit/v0.6`](../crates/plugin/runtime/wit/v0.6).
+Status: plugin API **0.7** is implemented: palette commands, notifications, encrypted storage, decorations, timers, sessions, local and server stats, a status bar, up to four panels and dialogs, reading terminal output (local shells and serial ports included), typing the login password at a prompt, typing into terminals, reading and syncing hosts, HTTPS requests to listed hosts, a private folder and file dialogs, asking for a saved password, files on servers over SFTP, port forwarding rules, snippets, the window backdrop and color themes, with tools for authors: `cargo hexa`, a development mode with an inspector, and a test harness. Hexa runs 0.7 plugins only; a plugin built for 0.6 is refused at install and must be rebuilt with the 0.7 SDK. One record changed: `commands.command` has a `shortcut` (`None` for no shortcut); the rest of 0.7 is new. Everything after [Goals](#goals) is the design for later phases; names in those WIT sketches will change. The exact interfaces are in [`crates/plugin/runtime/wit/v0.7`](../crates/plugin/runtime/wit/v0.7).
 
 Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins): System Monitor, Auto Sudo, Proxmox Import and the examples (Hello Command, Snow Cat) are there.
 
-## What plugins can do in 0.6
+## What plugins can do in 0.7
 
 | Interface | Permission | Risk | What it does |
 |---|---|---|---|
 | `host` | none | | `log` to the plugin's log file, `notify` in Hexa's window. |
-| `commands` | `commands` (granted) | | Add entries to the `Ctrl+K` / `⌘K` palette, shown as "Plugin name: title". |
+| `commands` | `commands` (granted) | | Add entries to the `Ctrl+K` / `⌘K` palette, shown as "Plugin name: title", each with an optional suggested shortcut. |
 | `storage` | `storage` (granted) | | A key/value store of up to 1 MB per plugin, encrypted with the vault key. While the vault is locked, `get` returns nothing and `set` fails. |
 | `timers` | none | | `set-interval` and `set-timeout` (at least 250 ms), delivered as `timer` events. |
 | `ui` | `ui` (granted) | | Up to 3 status bar items (80 characters each); up to 4 panels in the side bar, each with an id, built from headings, text, stats, bars, charts (120 points), buttons, inputs, toggles, separators, clickable rows (100 per list) and images from the plugin's `assets/` folder (200 widgets, redrawn at most 10 times a second per plugin); confirm and prompt dialogs. |
@@ -22,6 +22,11 @@ Plugins live in their own repository, [Hexa-plugins](https://github.com/0xtbug/H
 | `hosts` | `hosts.write` (asked) | | `sync`: make the plugin's own host group hold a list of hosts (up to 2,000), each with a key, label, address, port, username and tags. |
 | `terminal` | `terminal.write` (asked) | **high** | `send-input`: type text (up to 64 KB a call) into any session, approved per host like `remote.exec`, or per session for those with no saved host. |
 | `hosts` | `hosts.read` (asked) | | `list`: the saved hosts with id, label, address, port, username, group and tags; never passwords or keys. |
+| `sftp` | `sftp.read` (asked) | **high** | `list`, `stat` and `read` files on an SSH session's server (up to 5,000 entries and 8 MB a call), approved per server. |
+| `sftp` | `sftp.write` (asked) | **high** | `write`, `create-folder`, `rename`, `remove` (one file or empty folder) and `set-permissions`, approved per server apart from reading. |
+| `forwards` | `forwards` (asked) | **high** | `list` the port forwarding rules, `start` and `stop` one (approved per server), and `create` one (the user confirms each). |
+| `snippets` | `snippets.read` (asked) | | `list`: every saved snippet. |
+| `snippets` | `snippets.write` (asked) | | `save` and `remove` the plugin's own snippets, up to 200 of 64 KB. |
 | `http` | `network` (asked) | **high** | `fetch`: an HTTPS request to a host listed under `network` in `plugin.toml`, or, with `network-ask = true`, to a server the user approves. |
 | `files` | `files` (asked) | | `read`, `write`, `remove` and `list` in the plugin's own folder; `pick-open` and `pick-save` show Hexa's file dialogs. |
 | `secrets` | `secrets.request` (asked) | **high** | `request-password`: ask for a saved host's login name and password; the user allows or denies each request. |
@@ -47,10 +52,26 @@ A plugin exports `init`, `run-command` (one of its commands was picked), `tick` 
 | `http-done(request, result)` | The response's status, headers and body, or why the request failed. |
 | `file-picked(request, result)` / `file-saved(request, result)` | The user picked a file (its name and bytes) or saved one (its name), or cancelled. |
 | `credential(request, result)` | The login name and password, or why not. |
+| `session-failed(id, reason)` | A session couldn't connect or lost its connection (`sessions`). |
+| `host-selected(id?)` | The user picked a host on the Hosts page, or none (`hosts.read`). |
+| `theme-changed(colors)` | The window's colors: once after the plugin starts, then on every change. |
+| `sftp-listed` / `sftp-stat-done` / `sftp-read-done` (request, result) | The entries, one entry, or a file's bytes. |
+| `sftp-done(request, result)` | A `write`, `create-folder`, `rename`, `remove` or `set-permissions` ended. |
+| `forwards-listed(request, result)` | The rules with their state and byte counts, or "the vault is locked". |
+| `forward-done(request, result)` / `forward-created(request, result)` | A start or stop ended; a new rule's id, or why there is none. |
+| `snippets-listed` / `snippet-saved` / `snippet-removed` (request, result) | The snippets, the saved one's id, or nothing. |
 
 Calls that wait on something (a command on a server, a dialog) return a request id at once and answer with an event, so a plugin never blocks Hexa.
 
 **Commands on servers.** The first time a plugin runs a command on a server, Hexa asks: allow always, allow once, or deny. "Always" is kept per saved host and listed on the Plugins page under "Runs commands on", with a Revoke button; quick connections only get once or deny. At most 4 commands per plugin run at a time. Every command is written to the plugin's log with the session it ran on. The install dialog shows `remote.exec` in red: it can run any command on the servers you approve.
+
+**Shortcuts.** A command may suggest a `shortcut` such as `ctrl-alt-g` or `secondary-shift-f5`: at least two of `ctrl`, `alt`, `shift` and `secondary` (⌘ on macOS, Ctrl elsewhere), then a letter, a digit or `f1` to `f12`; anything else makes `register` fail. Hexa drops the suggestion when the keys already do something, so a plugin never takes a shortcut over. The commands are listed in **Settings → Shortcut** under "Plugins", where the user changes or removes their shortcuts like any other.
+
+**Files on servers.** The `sftp` calls work on SSH sessions, over the session's own connection. The first read and the first change on a server each ask, and both are listed on the Plugins page with Revoke. A path is absolute or relative to the login folder. `remove` never deletes what a folder holds. Calls run up to 4 at a time per plugin (32 may wait) and end after 120 s. Each is written to the plugin's log with its path, never with the file's contents.
+
+**Port forwarding.** `start` needs an open SSH session to the rule's host, and answers once the rule listens or fails. `stop` works in whichever window runs it. "Allow this time" covers one start or stop. `create` shows the whole rule in a dialog every time; an allowed rule is saved but not started, and never starts on its own unless the user turns that on.
+
+**Snippets.** New ones go into a folder named after the plugin. A plugin can change or remove only what it made (`mine` in the list); removing the plugin leaves its snippets with the user.
 
 **Reading terminals.** `watch` works on every kind of session. The first watch on a server asks, as for commands, with its own answer: allowing commands on a server doesn't allow reading its terminal. "Always" is listed on the Plugins page under "Reads terminal on". Output comes as text with escape sequences removed and `\r\n` turned into `\n`, gathered per session and sent at most every 100 ms, at most 64 KB at a time; past that, the oldest text is dropped and the batch starts with `[… N bytes skipped]`. Revoking a server or closing the session stops the output at once, text not yet sent included. A local shell or serial port has no saved host, so Hexa asks again for each session and offers only "allow once"; the dialog says in red that a local shell runs commands on this PC with the user's rights, outside the plugin's sandbox.
 
@@ -94,7 +115,7 @@ cargo install --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
 | `cargo hexa keygen <file>` | Writes a new signing key to `file` and prints its public key: an author key for `pack`, or the catalog's key. |
 | `cargo hexa dev` | Rebuilds whenever `src/`, `Cargo.toml` or `plugin.toml` change. |
 
-In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a domain you own, such as `com.example.weather`), `name`, `version`, `description`, the permissions the plugin needs, and `themes` if it ships color schemes; keep `api = "0.5"`. Then implement `hexa_plugin_sdk::Plugin` for a type and pass it to `export_plugin!`. Every method has a default, so implement only what you use: `on_timer`, `on_exec_done`, `on_click` and the other `on_*` methods each get one event. `ui::PanelBuilder` builds a panel in a line per widget, and `requests::Pending` remembers what each request id was for. Keep the logic in plain functions in their own module, as the template does, so `cargo test` checks them directly.
+In `plugin.toml`, set `id` (lowercase letters, digits, dots and dashes; use a domain you own, such as `com.example.weather`), `name`, `version`, `description`, the permissions the plugin needs, and `themes` if it ships color schemes; keep `api = "0.7"`. Then implement `hexa_plugin_sdk::Plugin` for a type and pass it to `export_plugin!`. Every method has a default, so implement only what you use: `on_timer`, `on_exec_done`, `on_click` and the other `on_*` methods each get one event. `ui::PanelBuilder` builds a panel in a line per widget, and `requests::Pending` remembers what each request id was for. Keep the logic in plain functions in their own module, as the template does, so `cargo test` checks them directly.
 
 **Development mode.** Run `cargo hexa dev`, then in Hexa open **Plugins → Load from folder (development)…** and pick the plugin's folder. Hexa loads `target/hexa/plugin.wasm` from there, marks it "dev", and reloads it within half a second of each build. A dev plugin shadows an installed one with the same id without touching it; **Unload** brings the installed one back. If a rebuild asks for new permissions, Hexa stops it and asks you to turn it on again.
 
@@ -129,7 +150,7 @@ While developing:
 
 ## Publishing
 
-The **Catalog** section of the Plugins page lists the plugins in [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins), with **Install**, or **Update to x.y.z** once a newer release is out (also on the installed plugin's card). **Check for updates** fetches the list again; the page fetches it by itself when it opens, at most once an hour. A plugin built for another plugin API shows "Needs another version of Hexa". **Install from file…** still takes a `.hexa-plugin` file or a folder. Either way Hexa lists the permissions the plugin asks for and installs it once you allow them; installing a newer version replaces the old one and only asks again for new permissions.
+The **Catalog** section of the Plugins page lists the plugins in [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins), with **Install**, or **Update to x.y.z** once a newer release is out (also on the installed plugin's card). **Check for updates** fetches the list again; the page fetches it by itself when it opens, at most once an hour. A plugin built for another plugin API shows "Needs another version of Hexa". **Install from file…** still takes a `.hexa-plugin` file (on macOS also a folder; elsewhere use **Load from folder (development)…**). Either way Hexa lists the permissions the plugin asks for and installs it once you allow them; installing a newer version replaces the old one and only asks again for new permissions.
 
 **Signed catalog.** Each catalog release adds its package to `index.json` on the Hexa-plugins `catalog` release: the plugin's id, name, version, API, download URL, the package's size and SHA-256, and its `plugin.wasm`'s SHA-256. The release workflow signs the whole file with the catalog's Ed25519 key (`index.json.sig`), and Hexa holds the public key. Hexa checks the signature before reading the index, refuses a download whose size or hash differs from it, and keeps the last good index in `catalog/` in its data folder, checked again on every start. A plugin whose id, version and `plugin.wasm` match the index shows **Verified**; the install dialog says so, or warns that a file isn't from the catalog. Downloads use the system `curl`, `https` only, at most 32 MB.
 
@@ -174,7 +195,7 @@ snow-cat/
 id = "dev.example.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.5"                  # the WIT package version it was built against
+api = "0.7"                  # the WIT package version it was built against
 description = "Falling snow and a pixel cat that wanders the tab bar."
 
 [permissions]
@@ -204,6 +225,11 @@ The manifest declares what a plugin needs. On install, Hexa lists the permission
 | `network` | HTTPS requests to the hosts listed in the manifest, and with `network-ask` to servers the user approves one by one. | 0.5 |
 | `files` | A private folder, and other files only through dialogs the user answers. | 0.5 |
 | `secrets.request` | Asking for one saved password; the user approves each request. | 0.5 |
+| `sftp.read` | Listing and reading files on servers the user approves, per server. | 0.7 |
+| `sftp.write` | Changing files on servers the user approves, per server. | 0.7 |
+| `forwards` | Seeing the port forwarding rules, starting and stopping them per server, and suggesting new ones. | 0.7 |
+| `snippets.read` | Reading the saved snippets. | 0.7 |
+| `snippets.write` | Keeping snippets of its own. | 0.7 |
 
 There is no permission that gives direct vault access.
 
@@ -213,43 +239,15 @@ The WIT sketches below show the shape, not the final names.
 
 ### Commands
 
-```wit
-interface commands {
-  record command { id: string, title: string, keybinding: option<string> }
-  register: func(cmd: command) -> result<_, string>;
-}
-
-// Exported by the plugin.
-interface command-handler {
-  run: func(id: string, context: command-context);
-}
-```
-
-Plugin commands appear in the `Ctrl+K` / `⌘K` palette and in Settings → Keyboard like built-in ones.
+Done in 0.1, with suggested shortcuts since 0.7; see [What plugins can do](#what-plugins-can-do-in-07). Plugin commands appear in the `Ctrl+K` / `⌘K` palette and in Settings → Shortcut like built-in ones.
 
 ### Events
 
-```wit
-interface events {
-  variant event {
-    session-opened(session-info),
-    session-closed(session-id),
-    session-failed(tuple<session-id, string>),
-    host-selected(host-id),
-    theme-changed(appearance),
-  }
-}
-
-interface event-handler {
-  on-event: func(e: event);
-}
-```
-
-Events are delivered on a background queue, never on the UI thread. A slow plugin delays only its own queue.
+Done: sessions opening and closing in 0.2; failed sessions, the picked host and the window's colors in 0.7. Events are delivered on a background queue, never on the UI thread. A slow plugin delays only its own queue.
 
 ### Terminal
 
-Done in 0.3 as `watch`, `unwatch` and `send-password`; see [What plugins can do](#what-plugins-can-do-in-06). 0.5 added free typing (`terminal.write`), and 0.6 opened both to local shells and serial ports, asked per session.
+Done in 0.3 as `watch`, `unwatch` and `send-password`; see [What plugins can do](#what-plugins-can-do-in-07). 0.5 added free typing (`terminal.write`), and 0.6 opened both to local shells and serial ports, asked per session.
 
 ### Host sources
 
@@ -257,11 +255,11 @@ Done in 0.3 as `hosts.sync` into a group the plugin owns; Proxmox Import uses it
 
 ### UI
 
-Done in 0.2 as status items, one panel per plugin, and confirm and prompt dialogs; see [What plugins can do](#what-plugins-can-do-in-06). Plugins describe UI as data and Hexa renders it with its own components, so it follows the theme, the language setting, and keyboard rules. 0.6 added clickable rows, images from the plugin's `assets/` folder, and up to four panels per plugin.
+Done in 0.2 as status items, one panel per plugin, and confirm and prompt dialogs; see [What plugins can do](#what-plugins-can-do-in-07). Plugins describe UI as data and Hexa renders it with its own components, so it follows the theme, the language setting, and keyboard rules. 0.6 added clickable rows, images from the plugin's `assets/` folder, and up to four panels per plugin.
 
 ### Appearance
 
-Done in 0.4: `appearance.set-backdrop` and the manifest's `themes` list, also a plain **Window background** setting in Settings → Appearance; see [Window background and themes](#what-plugins-can-do-in-06). Full UI themes in GPUI Kit's format were left out: Hexa's window already takes its colors from the terminal scheme in front, so a scheme is the theme.
+Done in 0.4: `appearance.set-backdrop` and the manifest's `themes` list, also a plain **Window background** setting in Settings → Appearance; see [Window background and themes](#what-plugins-can-do-in-07). Full UI themes in GPUI Kit's format were left out: Hexa's window already takes its colors from the terminal scheme in front, so a scheme is the theme.
 
 ### Decorations
 
@@ -316,7 +314,7 @@ A per-plugin key-value store, kept in `hexa.db` and sealed with the vault key li
 
 ### Secrets
 
-Done in 0.5 as `request-password`; see [Saved passwords](#what-plugins-can-do-in-06). Only passwords are handed out; private keys stay in the vault.
+Done in 0.5 as `request-password`; see [Saved passwords](#what-plugins-can-do-in-07). Only passwords are handed out; private keys stay in the vault.
 
 ## Performance rules
 
@@ -333,6 +331,7 @@ Done in 0.5 as `request-password`; see [Saved passwords](#what-plugins-can-do-in
 5. **The rest of the permissions** (done in 0.5, which replaced 0.4): typing into terminals, reading the host list, HTTPS to listed hosts, a private folder and file dialogs, and asking for a saved password.
 6. **Panels and local terminals** (done in 0.6, which replaced 0.5): rows, images and up to four panels per plugin; reading and typing into local shells and serial ports, asked per session.
 7. **Distribution** (done, no API change): the catalog on the Plugins page with install and update, checked against an index the catalog signs.
+8. **Files, forwards, snippets and shortcuts** (done in 0.7, which replaced 0.6): SFTP on approved servers, port forwarding rules, the plugin's own snippets, suggested shortcuts, and events for failed sessions, the picked host and the theme.
 
 ## Open questions
 

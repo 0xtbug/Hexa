@@ -107,8 +107,23 @@ impl SettingsView {
         self.search.focus_handle(cx)
     }
 
-    fn set(&mut self, ix: usize, shortcut: Option<&str>, cx: &mut Context<Self>) {
-        let command = &self.commands[ix];
+    /// The commands changed: a plugin with some started or stopped.
+    pub fn set_commands(&mut self, commands: Rc<Vec<KeyCommand>>, cx: &mut Context<Self>) {
+        self.commands = commands;
+        cx.notify();
+    }
+
+    /// Changes the command with this [`KeyCommand::key`]; the list may have
+    /// changed since a dialog for it opened.
+    fn set(&mut self, key: &str, shortcut: Option<&str>, cx: &mut Context<Self>) {
+        let Some((ix, command)) = self
+            .commands
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.key() == key)
+        else {
+            return;
+        };
         // A shortcut belongs to one command: the one that had it lets go.
         if let Some(shortcut) = shortcut.filter(|s| !s.is_empty()) {
             for (other_ix, other) in self.commands.iter().enumerate() {
@@ -134,8 +149,10 @@ impl SettingsView {
             self.commands[ix].label()
         )
         .into();
+        let key = self.commands[ix].key();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
+            let (key_save, key_clear) = (key.clone(), key.clone());
             let save = capture.clone();
             let this_save = this.clone();
             let this_clear = this.clone();
@@ -150,7 +167,7 @@ impl SettingsView {
                                 .label(hexa_i18n::t("No shortcut", "Tanpa shortcut"))
                                 .on_click(move |_, window, cx| {
                                     _ = this_clear
-                                        .update(cx, |this, cx| this.set(ix, Some(""), cx));
+                                        .update(cx, |this, cx| this.set(&key_clear, Some(""), cx));
                                     window.close_dialog(cx);
                                 }),
                         )
@@ -167,8 +184,9 @@ impl SettingsView {
                                     let Some(shortcut) = save.read(cx).shortcut(cx) else {
                                         return;
                                     };
-                                    _ = this_save
-                                        .update(cx, |this, cx| this.set(ix, Some(&shortcut), cx));
+                                    _ = this_save.update(cx, |this, cx| {
+                                        this.set(&key_save, Some(&shortcut), cx)
+                                    });
                                     window.close_dialog(cx);
                                 }),
                         ),
@@ -212,6 +230,7 @@ impl SettingsView {
                     return None;
                 }
                 let overridden = is_overridden(command, &self.store);
+                let key = command.key();
                 Some(
                     h_flex()
                         .id(("shortcut", ix))
@@ -259,7 +278,7 @@ impl SettingsView {
                                 ))
                                 .disabled(!overridden)
                                 .on_click(
-                                    cx.listener(move |this, _, _, cx| this.set(ix, None, cx)),
+                                    cx.listener(move |this, _, _, cx| this.set(&key, None, cx)),
                                 ),
                         )
                         .into_any_element(),

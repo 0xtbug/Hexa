@@ -2,6 +2,7 @@
 //! and known hosts. Secrets never reach this crate in plain text; the vault
 //! hands it sealed bytes.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -191,6 +192,13 @@ const MIGRATIONS: &[&str] = &[
 "#,
     r#"
     ALTER TABLE plugins ADD COLUMN author_key TEXT;
+"#,
+    // Which snippets a plugin made, so it can change only those.
+    r#"
+    CREATE TABLE plugin_snippets (
+        plugin_id TEXT NOT NULL,
+        snippet_id INTEGER PRIMARY KEY REFERENCES snippets(id) ON DELETE CASCADE
+    );
 "#,
 ];
 
@@ -981,7 +989,34 @@ impl Store {
             "DELETE FROM plugin_groups WHERE plugin_id = ?1",
             params![id],
         )?;
+        // Its snippets stay, as the user's own.
+        tx.execute(
+            "DELETE FROM plugin_snippets WHERE plugin_id = ?1",
+            params![id],
+        )?;
         tx.execute("DELETE FROM plugins WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The ids of the snippets the plugin made.
+    pub fn plugin_snippets(&self, plugin_id: &str) -> Result<HashSet<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT snippet_id FROM plugin_snippets WHERE plugin_id = ?1")?;
+        let rows = stmt.query_map(params![plugin_id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds a snippet and remembers that the plugin made it.
+    pub fn add_plugin_snippet(&self, plugin_id: &str, snippet: &mut Snippet) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        snippet.id = 0;
+        self.save_snippet(snippet)?;
+        tx.execute(
+            "INSERT INTO plugin_snippets (plugin_id, snippet_id) VALUES (?1, ?2)",
+            params![plugin_id, snippet.id],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -1996,6 +2031,34 @@ mod tests {
         );
         store.set_setting("theme", None).unwrap();
         assert_eq!(store.setting("theme").unwrap(), None);
+    }
+
+    #[test]
+    fn plugin_snippets_belong_to_the_plugin_until_removed() {
+        let store = Store::open_in_memory().unwrap();
+        let mut snippet = Snippet {
+            id: 0,
+            name: "up".into(),
+            body: "uptime".into(),
+            tags: Vec::new(),
+            package: "Test".into(),
+        };
+        store.add_plugin_snippet("dev.test", &mut snippet).unwrap();
+        assert!(
+            store
+                .plugin_snippets("dev.test")
+                .unwrap()
+                .contains(&snippet.id)
+        );
+        assert!(store.plugin_snippets("dev.other").unwrap().is_empty());
+        // The plugin goes; what it saved is the user's now.
+        store.remove_plugin("dev.test").unwrap();
+        assert!(store.plugin_snippets("dev.test").unwrap().is_empty());
+        assert_eq!(store.snippets().unwrap().len(), 1);
+        // A deleted snippet takes its row along.
+        store.add_plugin_snippet("dev.test", &mut snippet).unwrap();
+        store.delete_snippet(snippet.id).unwrap();
+        assert!(store.plugin_snippets("dev.test").unwrap().is_empty());
     }
 
     #[test]

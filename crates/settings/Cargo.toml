@@ -13,5 +13,8 @@ hexa-store.workspace = true
 hexa-theme.workspace = true
 hexa-terminal.workspace = true
 
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

@@ -14,10 +14,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use hexa_forwarding::{ForwardState, Forwarder};
 use hexa_plugin_host::{
-    Approval, Capability, GrantKey, Level, Panel, PluginHost, PluginHostEvent, SessionInfo,
-    SessionKind, Widget,
+    Approval, Capability, ForwardReport, GrantKey, Level, Panel, PluginHost, PluginHostEvent,
+    SessionInfo, SessionKind, ThemeColors, Widget,
 };
+use hexa_store::ForwardRule;
 use hexa_vault::Secret;
 use zeroize::Zeroizing;
 
@@ -73,13 +75,158 @@ impl Workspace {
             });
         }
         let snapshot = (active, list);
-        if self.plugin_sessions_sent.as_ref() == Some(&snapshot) {
+        if self.plugin_sessions_sent.as_ref() != Some(&snapshot) {
+            self.plugin_sessions_sent = Some(snapshot.clone());
+            let (active, list) = snapshot;
+            self.plugins
+                .update(cx, |host, _| host.set_sessions(active, list, connections));
+        }
+        // After the list, so plugins know the sessions these are about.
+        self.sync_plugin_failures(cx);
+    }
+
+    /// Tells the plugins once about each session that failed.
+    fn sync_plugin_failures(&mut self, cx: &mut Context<Self>) {
+        let failed: HashMap<u64, String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                SessionTab::Ssh(panel) => {
+                    let why = panel.read(cx).failure()?.to_string();
+                    Some((tab.id().as_u64(), why))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, why) in &failed {
+            if self.plugin_failures_sent.get(id) != Some(why) {
+                self.plugins.read(cx).session_failed(*id, why);
+            }
+        }
+        self.plugin_failures_sent = failed;
+    }
+
+    /// Tells the plugins the window's colors; the host drops repeats.
+    pub(super) fn sync_plugin_theme(&mut self, cx: &mut Context<Self>) {
+        let theme = cx.theme();
+        let rgb = |color: Hsla| u32::from(Rgba::from(color)) >> 8;
+        let colors = ThemeColors {
+            dark: theme.is_dark(),
+            background: rgb(theme.background),
+            foreground: rgb(theme.foreground),
+            accent: rgb(theme.primary),
+        };
+        self.plugins.update(cx, |host, _| host.set_theme(colors));
+    }
+
+    /// Rebuilds the shortcut list when the plugins' commands changed.
+    pub(super) fn sync_plugin_commands(&mut self, cx: &mut Context<Self>) {
+        let now = self.plugins.read(cx).commands();
+        if now == self.plugin_commands {
             return;
         }
-        self.plugin_sessions_sent = Some(snapshot.clone());
-        let (active, list) = snapshot;
-        self.plugins
-            .update(cx, |host, _| host.set_sessions(active, list, connections));
+        self.plugin_commands = now.clone();
+        let plugins = now
+            .into_iter()
+            .map(|c| hexa_settings::PluginKeyCommand {
+                plugin_id: c.plugin_id,
+                plugin_name: c.plugin_name,
+                id: c.id,
+                title: c.title,
+                shortcut: c.shortcut,
+            })
+            .collect();
+        let commands =
+            hexa_settings::with_plugin_commands(&super::key_commands(), plugins, &self.store, cx);
+        self.commands = Rc::new(commands);
+        hexa_settings::apply_keymap(&self.commands, &self.store, cx);
+        crate::menus::sync(cx);
+        if let Some(view) = self.settings_view.clone() {
+            let commands = self.commands.clone();
+            view.update(cx, |view, cx| view.set_commands(commands, cx));
+        }
+    }
+
+    /// The forwards this window runs or saw fail, for `forwards.list`.
+    fn forward_reports(&self, cx: &App) -> Vec<(i64, ForwardReport)> {
+        let forwarder = self.forwarder.read(cx);
+        let rules = self.store.forward_rules().unwrap_or_default();
+        rules
+            .into_iter()
+            .filter_map(|rule| {
+                let report = match forwarder.status(rule.id) {
+                    Some(status) => ForwardReport {
+                        state: match status.state {
+                            ForwardState::Starting => hexa_plugin_host::ForwardState::Starting,
+                            ForwardState::Listening(at) => {
+                                hexa_plugin_host::ForwardState::Listening(at)
+                            }
+                            ForwardState::Failed(why) => {
+                                hexa_plugin_host::ForwardState::Failed(why)
+                            }
+                        },
+                        bytes_in: status.bytes_in,
+                        bytes_out: status.bytes_out,
+                    },
+                    None => ForwardReport {
+                        state: hexa_plugin_host::ForwardState::Failed(
+                            forwarder.stopped_reason(rule.id)?.to_string(),
+                        ),
+                        ..Default::default()
+                    },
+                };
+                Some((rule.id, report))
+            })
+            .collect()
+    }
+
+    /// Starts or stops a rule for a plugin, if this window can.
+    fn switch_forward(
+        &mut self,
+        plugin_id: &str,
+        request: u32,
+        rule: &ForwardRule,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let running = self.forwarder.read(cx).is_running(rule.id);
+        let connection = self
+            .live
+            .get(&rule.host_id)
+            .and_then(|weak| weak.upgrade())
+            .filter(|c| !c.is_closed());
+        let able = if on { connection.is_some() } else { running };
+        let claimed = able
+            && self
+                .plugins
+                .update(cx, |host, _| host.take_switch(plugin_id, request));
+        if !claimed {
+            return;
+        }
+        if !on {
+            self.forwarder.update(cx, |f, cx| f.stop(rule.id, cx));
+            self.plugins
+                .read(cx)
+                .answer_switch(plugin_id, request, Ok(()));
+            return;
+        }
+        let listening = self
+            .forwarder
+            .read(cx)
+            .status(rule.id)
+            .is_some_and(|s| matches!(s.state, ForwardState::Listening(_)));
+        if let Some(connection) = connection.filter(|_| !listening) {
+            self.forwarder
+                .update(cx, |f, cx| f.start(rule, connection, cx));
+        }
+        answer_when_listening(
+            self.forwarder.clone(),
+            self.plugins.downgrade(),
+            plugin_id.to_string(),
+            request,
+            rule.id,
+            cx,
+        );
     }
 
     /// Puts the plugins' output tap on the terminals of watched sessions and
@@ -354,6 +501,9 @@ impl Workspace {
                 Some(dir) => img(dir.join(&image.path))
                     .w(px(f32::from(image.width)))
                     .h(px(f32::from(image.height)))
+                    // A panel taller than the window would squeeze it to
+                    // nothing.
+                    .flex_none()
                     .into_any_element(),
                 None => div().into_any_element(),
             },
@@ -441,6 +591,28 @@ impl Workspace {
                     self.plugins
                         .update(cx, |host, _| host.answer_input(plugin_id, *request, result));
                 }
+                return;
+            }
+            PluginHostEvent::SwitchForward {
+                plugin_id,
+                request,
+                rule,
+                on,
+            } => {
+                self.switch_forward(plugin_id, *request, rule, *on, cx);
+                return;
+            }
+            PluginHostEvent::ReportForwards => {
+                let reports = self.forward_reports(cx);
+                self.plugins
+                    .update(cx, |host, _| host.report_forwards(reports));
+                return;
+            }
+            PluginHostEvent::SnippetsChanged => {
+                if let Some(view) = self.snippets_view.clone() {
+                    view.update(cx, |view, cx| view.reload(cx));
+                }
+                cx.notify();
                 return;
             }
             PluginHostEvent::HostsSynced {
@@ -617,7 +789,26 @@ impl Workspace {
                 window,
                 cx,
             ),
-            PluginHostEvent::SendPassword { .. }
+            PluginHostEvent::ConfirmForward {
+                plugin_id,
+                plugin_name,
+                request,
+                host_label,
+                rule,
+            } => confirm_forward(
+                host,
+                plugin_id.clone(),
+                plugin_name,
+                *request,
+                host_label,
+                rule,
+                window,
+                cx,
+            ),
+            PluginHostEvent::SwitchForward { .. }
+            | PluginHostEvent::ReportForwards
+            | PluginHostEvent::SnippetsChanged
+            | PluginHostEvent::SendPassword { .. }
             | PluginHostEvent::SendInput { .. }
             | PluginHostEvent::PackageReady { .. }
             | PluginHostEvent::HostsSynced { .. }
@@ -640,10 +831,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let title: SharedString = hexa_i18n::tf!(
-            "Give {} the password for {}?",
-            "Berikan password {} ke {}?",
-            host_label,
-            plugin_name
+            "Give {plugin_name} the password for {host_label}?",
+            "Berikan password {host_label} ke {plugin_name}?"
         )
         .into();
         let text: SharedString = hexa_i18n::tf!(
@@ -674,9 +863,10 @@ impl Workspace {
                 });
             });
         });
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .description(text.clone())
                 .confirm()
@@ -820,9 +1010,10 @@ fn confirm(
         }
     };
     let answer = Rc::new(answer);
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, _, cx| {
         let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
         alert
+            .bg(hexa_theme::solid_background(cx))
             .title(title.clone())
             .description(text.clone())
             .confirm()
@@ -860,10 +1051,13 @@ fn prompt(
     let title: SharedString = title.into();
     let label: SharedString = label.into();
     let focus = field.read(cx).focus_handle(cx);
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
         let read = field.clone();
+        // Enter in the field confirms, like the OK button.
+        let (entered, typed) = (answer.clone(), field.clone());
         dialog
+            .bg(hexa_theme::solid_background(cx))
             .title(title.clone())
             .child(
                 v_flex()
@@ -871,6 +1065,11 @@ fn prompt(
                     .child(div().text_sm().child(label.clone()))
                     .child(Input::new(&field)),
             )
+            .on_ok(move |_, _, cx| {
+                let value = typed.read(cx).value().to_string();
+                entered(Some(value), cx);
+                true
+            })
             .on_close(move |_, _, cx| close(None, cx))
             .footer(
                 DialogFooter::new()
@@ -956,6 +1155,39 @@ fn approve_host(
                 "Plugin bisa mengetik apa pun di sana seolah-olah Anda, termasuk perintah yang mengubah atau menghapus sesuatu.",
             ),
         ),
+        Capability::SftpRead => (
+            hexa_i18n::tf!(
+                "Let {plugin} read files on {server}?",
+                "Izinkan {plugin} membaca file di {server}?"
+            )
+            .into(),
+            hexa_i18n::t(
+                "It can list and read every file your login can, private keys and configuration included.",
+                "Plugin bisa melihat dan membaca semua file yang bisa dibuka login Anda, termasuk kunci privat dan konfigurasi.",
+            ),
+        ),
+        Capability::SftpWrite => (
+            hexa_i18n::tf!(
+                "Let {plugin} change files on {server}?",
+                "Izinkan {plugin} mengubah file di {server}?"
+            )
+            .into(),
+            hexa_i18n::t(
+                "It can replace, rename and delete every file your login can. Every change is written to the plugin's log.",
+                "Plugin bisa mengganti, menamai ulang, dan menghapus semua file yang bisa diubah login Anda. Setiap perubahan dicatat di log plugin.",
+            ),
+        ),
+        Capability::Forwards => (
+            hexa_i18n::tf!(
+                "Let {plugin} start and stop port forwards on {server}?",
+                "Izinkan {plugin} menyalakan dan mematikan port forward di {server}?"
+            )
+            .into(),
+            hexa_i18n::t(
+                "A running forward opens a way into the network behind the server. It can only use rules you saved.",
+                "Forward yang menyala membuka jalan ke jaringan di balik server. Plugin hanya bisa memakai aturan yang Anda simpan.",
+            ),
+        ),
     };
     let once = Once::default();
     let answer = Rc::new(move |approval: Approval, cx: &mut App| {
@@ -978,6 +1210,7 @@ fn approve_host(
             answer.clone(),
         );
         dialog
+            .bg(hexa_theme::solid_background(cx))
             .title(title.clone())
             .child(div().text_sm().text_color(danger).child(warning))
             .children(place.map(|line| div().text_sm().text_color(danger).child(line)))
@@ -1015,6 +1248,105 @@ fn approve_host(
     });
 }
 
+/// Tells the plugin how starting a forward went, once it is known.
+fn answer_when_listening(
+    forwarder: Entity<Forwarder>,
+    host: WeakEntity<PluginHost>,
+    plugin_id: String,
+    request: u32,
+    rule: i64,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let mut result = Err("the forward didn't start within 10 s".to_string());
+        for _ in 0..100 {
+            let state = forwarder.read_with(cx, |f, _| f.status(rule).map(|s| s.state));
+            match state {
+                Some(ForwardState::Starting) => {}
+                Some(ForwardState::Listening(_)) => {
+                    result = Ok(());
+                    break;
+                }
+                Some(ForwardState::Failed(why)) => {
+                    result = Err(why);
+                    break;
+                }
+                None => {
+                    result = Err("the forward was stopped".to_string());
+                    break;
+                }
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+        }
+        let _ = host.update(cx, |host, _| {
+            host.answer_switch(&plugin_id, request, result)
+        });
+    })
+    .detach();
+}
+
+/// Shows a rule a plugin suggests, and saves it only on Allow.
+#[allow(clippy::too_many_arguments, reason = "one dialog's inputs")]
+fn confirm_forward(
+    host: WeakEntity<PluginHost>,
+    plugin_id: String,
+    plugin_name: &str,
+    request: u32,
+    host_label: &str,
+    rule: &ForwardRule,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title: SharedString = hexa_i18n::tf!(
+        "Let {} add a port forwarding rule?",
+        "Izinkan {} menambah aturan port forwarding?",
+        plugin_name
+    )
+    .into();
+    let name = if rule.label.is_empty() {
+        String::new()
+    } else {
+        format!("\u{201c}{}\u{201d}: ", rule.label)
+    };
+    let text: SharedString = hexa_i18n::tf!(
+        "{}{} through {}. It is saved but not started. A forward opens a way into the network behind the server.",
+        "{}{} lewat {}. Aturan disimpan tetapi tidak dinyalakan. Forward membuka jalan ke jaringan di balik server.",
+        name,
+        hexa_forwarding::describe(rule),
+        host_label
+    )
+    .into();
+    let once = Once::default();
+    let answer = Rc::new(move |allow: bool, cx: &mut App| {
+        if once.take() {
+            let _ = host.update(cx, |host, cx| {
+                host.answer_new_forward(&plugin_id, request, allow, cx)
+            });
+        }
+    });
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
+        alert
+            .bg(hexa_theme::solid_background(cx))
+            .title(title.clone())
+            .description(text.clone())
+            .confirm()
+            .ok_text(hexa_i18n::t("Allow", "Izinkan"))
+            .cancel_text(hexa_i18n::t("Deny", "Tolak"))
+            .on_ok(move |_, _, cx| {
+                ok(true, cx);
+                true
+            })
+            .on_cancel(move |_, _, cx| {
+                cancel(false, cx);
+                true
+            })
+            .on_close(move |_, _, cx| close(false, cx))
+    });
+}
+
 /// Asks whether a plugin with `network-ask` may reach a server, showing
 /// the server's certificate fingerprint for the user to compare.
 fn approve_server(
@@ -1045,9 +1377,10 @@ fn approve_server(
             let _ = host.update(cx, |host, _| host.answer_server(&plugin_id, &origin, allow));
         }
     });
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, _, cx| {
         let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
         alert
+            .bg(hexa_theme::solid_background(cx))
             .title(title.clone())
             .description(text.clone())
             .confirm()

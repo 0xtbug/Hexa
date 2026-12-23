@@ -59,6 +59,8 @@ pub enum HostsEvent {
     OpenLocalTerminal,
     /// Open a serial console (COM port).
     OpenSerial,
+    /// The picked card changed; `None` when none is.
+    Selected(Option<i64>),
 }
 
 /// The order hosts are listed in.
@@ -528,6 +530,7 @@ impl HostsView {
         .when(selected, |this| this.border_color(theme.ring))
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             this.selected = Some(id);
+            cx.emit(HostsEvent::Selected(Some(id)));
             if event.click_count() >= 2 {
                 cx.emit(HostsEvent::Connect(id));
             }
@@ -581,6 +584,7 @@ impl HostsView {
         .on_click(cx.listener(move |this, _, _, cx| {
             this.group = Some(id);
             this.selected = None;
+            cx.emit(HostsEvent::Selected(None));
             cx.notify();
         }))
         .child(edit_button(

@@ -56,7 +56,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("plugin.toml"),
-            "id = \"Bad Id\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"0.6\"\n\n[permissions]\nnetwork = true\n",
+            "id = \"Bad Id\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"0.7\"\n\n[permissions]\nnetwork = true\n",
         )
         .unwrap();
         std::fs::write(
@@ -74,7 +74,7 @@ mod tests {
     fn themed(dir: &Path, theme: Option<&str>) {
         std::fs::write(
             dir.join("plugin.toml"),
-            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.6\"\nthemes = [\"assets/ocean.json\"]\n\n[permissions]\nappearance = true\n",
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.7\"\nthemes = [\"assets/ocean.json\"]\n\n[permissions]\nappearance = true\n",
         )
         .unwrap();
         std::fs::write(
@@ -129,7 +129,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("plugin.toml"),
-            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.6\"\n",
+            "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"0.7\"\n",
         )
         .unwrap();
         std::fs::write(tmp.path().join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();

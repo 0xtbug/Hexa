@@ -3,8 +3,8 @@
 //! tests can drive each API through `on-event`.
 
 use hexa_plugin_sdk::{
-    Event, Level, Plugin, appearance, export_plugin, files, host, http, secrets, hosts, local, remote, sessions, terminal, timers,
-    ui,
+    Event, Level, Plugin, appearance, commands, export_plugin, files, forwards, host, hosts, http,
+    local, remote, secrets, sessions, sftp, snippets, terminal, timers, ui,
 };
 
 fn entry(key: &str, label: &str, address: &str) -> hosts::Entry {
@@ -20,6 +20,63 @@ fn entry(key: &str, label: &str, address: &str) -> hosts::Entry {
 
 struct Fixture;
 
+/// `sftp:<call>:<session>:<path>[:<more>]`
+fn sftp_call(rest: &str) -> Result<u32, String> {
+    let mut parts = rest.splitn(4, ':');
+    let call = parts.next().unwrap_or("");
+    let session = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let path = parts.next().unwrap_or("");
+    let more = parts.next().unwrap_or("");
+    match call {
+        "list" => sftp::list(session, path),
+        "stat" => sftp::stat(session, path),
+        "read" => sftp::read(session, path),
+        "write" => sftp::write(session, path, more.as_bytes()),
+        "write-big" => sftp::write(session, path, &vec![0; 8 * 1024 * 1024 + 1]),
+        "mkdir" => sftp::create_folder(session, path),
+        "rename" => sftp::rename(session, path, more),
+        "remove" => sftp::remove(session, path),
+        "chmod" => sftp::set_permissions(session, path, u32::from_str_radix(more, 8).unwrap_or(0)),
+        _ => Err("no such call".into()),
+    }
+}
+
+/// `forward:<list|start|stop|create>[:<rule or host>[:<bind port>]]`
+fn forward_call(rest: &str) -> Result<u32, String> {
+    let mut parts = rest.split(':');
+    let call = parts.next().unwrap_or("");
+    let id = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    match call {
+        "list" => forwards::list(),
+        "start" => forwards::start(id),
+        "stop" => forwards::stop(id),
+        _ => forwards::create(&forwards::NewRule {
+            host_id: id,
+            label: "from plugin".into(),
+            kind: forwards::Kind::Local,
+            bind_address: "127.0.0.1".into(),
+            bind_port: parts.next().and_then(|p| p.parse().ok()).unwrap_or(0),
+            target_host: "db.internal".into(),
+            target_port: 5432,
+        }),
+    }
+}
+
+/// `snippet:<list|remove|save>[:<id, or - for a new one>[:<name>:<body>]]`
+fn snippet_call(rest: &str) -> Result<u32, String> {
+    let mut parts = rest.splitn(4, ':');
+    let call = parts.next().unwrap_or("");
+    let id: Option<u64> = parts.next().and_then(|s| s.parse().ok());
+    match call {
+        "list" => snippets::list(),
+        "remove" => snippets::remove(id.unwrap_or(0)),
+        _ => {
+            let name = parts.next().unwrap_or("");
+            snippets::save(id, name, parts.next().unwrap_or(""), &["lab".to_string()])
+        }
+    }
+}
+
 fn say(text: String) {
     host::notify(Level::Info, &text);
 }
@@ -30,7 +87,8 @@ impl Plugin for Fixture {
         Ok(())
     }
 
-    fn run_command(_id: String) -> Result<(), String> {
+    fn run_command(id: String) -> Result<(), String> {
+        say(format!("ran {id}"));
         Ok(())
     }
 
@@ -183,6 +241,23 @@ impl Plugin for Fixture {
                 {
                     let host = host.parse().unwrap_or(0);
                     say(format!("secret {:?}", secrets::request_password(host, reason)));
+                }
+                else if let Some(rest) = other.strip_prefix("sftp:") {
+                    say(format!("sftp {:?}", sftp_call(rest)));
+                } else if let Some(rest) = other.strip_prefix("forward:") {
+                    say(format!("forward {:?}", forward_call(rest)));
+                } else if let Some(rest) = other.strip_prefix("snippet:") {
+                    say(format!("snippet {:?}", snippet_call(rest)));
+                }
+                // "command:<shortcut>"
+                else if let Some(shortcut) = other.strip_prefix("command:") {
+                    let command = commands::Command {
+                        id: "go".into(),
+                        title: "Go".into(),
+                        keywords: Vec::new(),
+                        shortcut: Some(shortcut.into()),
+                    };
+                    say(format!("command {:?}", commands::register(&command)));
                 }
                 // "exec:<session>:<command>"
                 else if let Some(rest) = other.strip_prefix("exec:")

@@ -1,4 +1,4 @@
-package hexa:plugin@0.6.0;
+package hexa:plugin@0.7.0;
 
 /// Shapes shared by the host and plugins.
 interface types {
@@ -60,8 +60,15 @@ interface commands {
     title: string,
     /// Extra words the palette search matches.
     keywords: list<string>,
+    /// A suggested shortcut, such as "ctrl-alt-m": at least two of `ctrl`,
+    /// `alt`, `shift` and `secondary` (Cmd on macOS, Ctrl elsewhere), not
+    /// only `shift`, then a letter, a digit or `f1` to `f12`. It is left
+    /// unset while something else uses the keys; the user can change it in
+    /// Settings.
+    shortcut: option<string>,
   }
 
+  /// Fails for a shortcut that isn't in the form above.
   register: func(cmd: command) -> result<_, string>;
 }
 
@@ -190,6 +197,128 @@ interface terminal {
   send-input: func(session: u64, text: string) -> result<u32, string>;
 }
 
+/// Files on the session's server over SFTP, on hosts the user approves.
+/// Permission `sftp.read` for `list`, `stat` and `read`; `sftp.write` for
+/// the rest, asked separately. SSH sessions only. Each call returns a
+/// request id and its answer arrives as an event; the first call on a host
+/// waits for the user's approval. At most 32 requests at a time. Paths use
+/// "/"; one that doesn't start with it is relative to the login folder.
+interface sftp {
+  record entry {
+    /// Without its folder.
+    name: string,
+    /// For a link, whether it points at a folder.
+    is-folder: bool,
+    is-link: bool,
+    /// 0 for a folder.
+    size: u64,
+    /// Seconds since 1970.
+    modified: option<s64>,
+    /// Unix mode bits, such as 0o644.
+    permissions: option<u32>,
+  }
+
+  /// What a folder holds ("" for the login folder), folders first; fails
+  /// over 5000 entries. Answered with `event.sftp-listed`.
+  %list: func(session: u64, path: string) -> result<u32, string>;
+  /// Answered with `event.sftp-stat-done`.
+  stat: func(session: u64, path: string) -> result<u32, string>;
+  /// A file of at most 8 MB. Answered with `event.sftp-read-done`.
+  read: func(session: u64, path: string) -> result<u32, string>;
+  /// Creates or replaces a file with `data`, at most 8 MB. This and every
+  /// call below is answered with `event.sftp-done`.
+  write: func(session: u64, path: string, data: list<u8>) -> result<u32, string>;
+  create-folder: func(session: u64, path: string) -> result<u32, string>;
+  rename: func(session: u64, old-path: string, new-path: string) -> result<u32, string>;
+  /// Removes a file, a link, or an empty folder.
+  remove: func(session: u64, path: string) -> result<u32, string>;
+  /// `mode` is Unix mode bits, 0 to 0o7777.
+  set-permissions: func(session: u64, path: string, mode: u32) -> result<u32, string>;
+}
+
+/// Permission `forwards`: the saved port forwarding rules.
+interface forwards {
+  /// Local listens on this PC, remote on the server, dynamic is a SOCKS5
+  /// proxy on this PC.
+  enum kind { local, remote, dynamic }
+
+  variant state {
+    stopped,
+    starting,
+    /// The address it listens on.
+    listening(string),
+    failed(string),
+  }
+
+  record rule {
+    id: u64,
+    /// The saved host it goes through, as in `hosts.saved-host`.
+    host-id: u64,
+    label: string,
+    kind: kind,
+    bind-address: string,
+    bind-port: u16,
+    /// Empty and 0 for dynamic.
+    target-host: string,
+    target-port: u16,
+    /// Starts when a session to the host connects.
+    autostart: bool,
+    state: state,
+    /// Bytes since it started.
+    bytes-in: u64,
+    bytes-out: u64,
+  }
+
+  record new-rule {
+    host-id: u64,
+    label: string,
+    kind: kind,
+    bind-address: string,
+    bind-port: u16,
+    target-host: string,
+    target-port: u16,
+  }
+
+  /// Every rule and how it is doing. Answered with `event.forwards-listed`;
+  /// fails while the vault is locked.
+  %list: func() -> result<u32, string>;
+  /// Starts a rule over an open SSH session to its host. Answered with
+  /// `event.forward-done` once it listens or failed. The user is asked
+  /// first unless they always allow the plugin on that host.
+  start: func(rule: u64) -> result<u32, string>;
+  /// Stops a running rule; asks like `start`.
+  stop: func(rule: u64) -> result<u32, string>;
+  /// Saves a new rule, not started, after the user confirms it. Every rule
+  /// asks. Answered with `event.forward-created` and the rule's id.
+  create: func(rule: new-rule) -> result<u32, string>;
+}
+
+/// Saved snippets: permission `snippets.read` for `list`, `snippets.write`
+/// for the rest.
+interface snippets {
+  record snippet {
+    id: u64,
+    name: string,
+    /// May hold `{{name}}` placeholders.
+    body: string,
+    tags: list<string>,
+    /// The package (folder) it is in.
+    folder: option<string>,
+    /// This plugin made it, so it may change and remove it.
+    mine: bool,
+  }
+
+  /// Answered with `event.snippets-listed`.
+  %list: func() -> result<u32, string>;
+  /// Adds a snippet to the plugin's own folder, or with `id` changes one it
+  /// made. At most 200 per plugin and 64 KB each. Answered with
+  /// `event.snippet-saved` and the snippet's id.
+  save: func(id: option<u64>, name: string, body: string, tags: list<string>) -> result<u32, string>;
+  /// Removes a snippet the plugin made. Answered with
+  /// `event.snippet-removed`.
+  remove: func(id: u64) -> result<u32, string>;
+}
+
 /// Permission `hosts.write`: groups of hosts the plugin keeps up to date.
 interface hosts {
   record entry {
@@ -311,6 +440,18 @@ interface appearance {
   set-backdrop: func(backdrop: backdrop, opacity: f32) -> result<_, string>;
 }
 
+/// Sent as `event.theme-changed`; no permission.
+interface theme {
+  /// The window's colors now, as 0xRRGGBB. They follow the terminal color
+  /// scheme in front.
+  record colors {
+    dark: bool,
+    background: u32,
+    foreground: u32,
+    accent: u32,
+  }
+}
+
 /// Permission `ui` (granted by default): status bar items, a panel, and
 /// dialogs, drawn by Hexa in its own style.
 interface ui {
@@ -408,6 +549,10 @@ interface events {
   use http.{response};
   use files.{picked};
   use secrets.{credential};
+  use sftp.{entry};
+  use forwards.{rule};
+  use snippets.{snippet};
+  use theme.{colors};
 
   variant event {
     timer(u32),
@@ -444,6 +589,34 @@ interface events {
     file-saved(tuple<u32, result<string, string>>),
     /// The answer to `secrets.request-password`.
     credential(tuple<u32, result<credential, string>>),
+    /// A session couldn't connect or lost its connection: its id and why.
+    /// Goes with the `sessions` permission.
+    session-failed(tuple<u64, string>),
+    /// The saved host picked on the Hosts page, or none. Goes with
+    /// `hosts.read`.
+    host-selected(option<u64>),
+    /// Sent once after the plugin starts, then on every change.
+    theme-changed(colors),
+    /// The answer to `sftp.list`.
+    sftp-listed(tuple<u32, result<list<entry>, string>>),
+    /// The answer to `sftp.stat`.
+    sftp-stat-done(tuple<u32, result<entry, string>>),
+    /// The answer to `sftp.read`.
+    sftp-read-done(tuple<u32, result<list<u8>, string>>),
+    /// The answer to the `sftp` calls that change something.
+    sftp-done(tuple<u32, result<_, string>>),
+    /// The answer to `forwards.list`.
+    forwards-listed(tuple<u32, result<list<rule>, string>>),
+    /// The answer to `forwards.start` and `forwards.stop`.
+    forward-done(tuple<u32, result<_, string>>),
+    /// The answer to `forwards.create`: the new rule's id.
+    forward-created(tuple<u32, result<u64, string>>),
+    /// The answer to `snippets.list`.
+    snippets-listed(tuple<u32, result<list<snippet>, string>>),
+    /// The answer to `snippets.save`: the snippet's id.
+    snippet-saved(tuple<u32, result<u64, string>>),
+    /// The answer to `snippets.remove`.
+    snippet-removed(tuple<u32, result<_, string>>),
   }
 }
 
@@ -459,6 +632,10 @@ world plugin {
   import local;
   import remote;
   import terminal;
+  import sftp;
+  import forwards;
+  import snippets;
+  import theme;
   import hosts;
   import appearance;
   import http;

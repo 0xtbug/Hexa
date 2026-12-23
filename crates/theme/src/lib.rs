@@ -5,8 +5,10 @@ pub mod ui;
 
 use std::rc::Rc;
 
-use gpui_kit::component::{Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeRegistry};
-use gpui_kit::{App, Global, SharedString, Window, WindowBackgroundAppearance};
+use gpui_kit::component::{
+    ActiveTheme as _, Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeRegistry,
+};
+use gpui_kit::{App, Global, Hsla, SharedString, Window, WindowBackgroundAppearance};
 
 const HEXA_THEMES: &str = include_str!("../../../themes/hexa.json");
 const DARK: &str = "Hexa Dark";
@@ -267,6 +269,13 @@ pub fn fade(colors: &mut ThemeColor, alpha: f32) {
     ] {
         color.a *= alpha;
     }
+}
+
+/// The window background color without the see-through [`fade`] gives it.
+/// GPUI Kit's dialogs use the faded color; the ones that ask for a decision
+/// set this instead, so nothing behind them mixes with their text.
+pub fn solid_background(cx: &App) -> Hsla {
+    cx.theme().background.alpha(1.0)
 }
 
 /// Applies the current [`WindowLook`] to the global theme's colors; called

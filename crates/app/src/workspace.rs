@@ -19,9 +19,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_forwarding::{Forwarder, ForwardingEvent, ForwardingView};
 use hexa_hosts::{HostsEvent, HostsView, ImportSource};
-use hexa_plugin_host::{DecorLayer, Level, PluginHost, PluginHostEvent, PluginsView, SessionInfo};
+use hexa_plugin_host::{
+    DecorLayer, Level, PluginCommand, PluginHost, PluginHostEvent, PluginsView, SessionInfo,
+};
 use hexa_session::{Auth, ConnectParams, Connection, Login, SessionEvent, WeakConnection};
-use hexa_settings::{BackupRequest, KeyCommand, SettingsEvent, SettingsView};
+use hexa_settings::{BackupRequest, KeyCommand, RunPluginCommand, SettingsEvent, SettingsView};
 use hexa_sftp::{ConnectHost, PickHost, PickerHost, SftpPanel};
 use hexa_snippets::{RunForm, RunTarget, SnippetsEvent, SnippetsView, variables};
 use hexa_store::{HistoryEntry, Host, Store};
@@ -640,6 +642,12 @@ pub struct Workspace {
     /// What this window last told the plugins about its sessions; cleared
     /// when the window becomes active so it tells them again.
     plugin_sessions_sent: Option<(Option<u64>, Vec<SessionInfo>)>,
+    /// Failed sessions the plugins were told about, with the reason, until
+    /// the session tries again.
+    plugin_failures_sent: HashMap<u64, String>,
+    /// The plugin commands `commands` was built from.
+    plugin_commands: Vec<PluginCommand>,
+    snippets_view: Option<Entity<SnippetsView>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -724,6 +732,9 @@ impl Workspace {
                 HostsEvent::OpenSftp(id) => this.connect_host(*id, Purpose::Sftp, window, cx),
                 HostsEvent::OpenLocalTerminal => this.open_terminal(window, cx),
                 HostsEvent::OpenSerial => this.open_serial(window, cx),
+                HostsEvent::Selected(id) => {
+                    this.plugins.update(cx, |p, _| p.set_selected_host(*id));
+                }
                 HostsEvent::QuickConnect(login) => {
                     let host = Host {
                         label: match &login.username {
@@ -762,7 +773,10 @@ impl Workspace {
                     this.on_plugin_event(event, window, cx)
                 },
             ),
-            cx.observe(&plugins, |_, _, cx| cx.notify()),
+            cx.observe(&plugins, |this, _, cx| {
+                this.sync_plugin_commands(cx);
+                cx.notify();
+            }),
             cx.subscribe(
                 &status_bar,
                 |this, _, event: &StatusBarEvent, cx| match event {
@@ -866,6 +880,9 @@ impl Workspace {
             plugin_panel: None,
             plugin_inputs: HashMap::new(),
             plugin_sessions_sent: None,
+            plugin_failures_sent: HashMap::new(),
+            plugin_commands: Vec::new(),
+            snippets_view: None,
             _subscriptions: subscriptions,
         }
     }
@@ -917,6 +934,7 @@ impl Workspace {
             Section::Snippets => {
                 let store = self.store.clone();
                 let view = cx.new(|cx| SnippetsView::new(store, window, cx));
+                self.snippets_view = Some(view.clone());
                 cx.subscribe_in(
                     &view,
                     window,
@@ -2758,6 +2776,8 @@ impl Workspace {
             self.go_to_tab(n, window, cx);
         } else if any.is::<ToggleSidebar>() {
             self.toggle_sidebar(cx);
+        } else if let Some(run) = any.downcast_ref::<RunPluginCommand>() {
+            self.plugins.read(cx).run_command(&run.plugin, &run.command);
         } else if any.is::<ToggleTheme>() {
             self.toggle_theme(window, cx);
         } else if let Some(section) = section_for(action) {
@@ -4856,6 +4876,7 @@ impl Render for Workspace {
         }
         self.sync_chrome(window, cx);
         self.sync_plugin_sessions(window, cx);
+        self.sync_plugin_theme(cx);
         self.sync_output_taps(cx);
         self.sync_plugin_inputs(window, cx);
         v_flex()
@@ -4868,6 +4889,9 @@ impl Render for Workspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, run: &RunPluginCommand, _, cx| {
+                this.plugins.read(cx).run_command(&run.plugin, &run.command)
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)),
             )
@@ -5126,12 +5150,13 @@ mod tests {
 
     use super::{ActiveTab, CloseTab, CloseWindow, Workspace, key_commands};
 
-    fn default_of(name: &str) -> &'static str {
+    fn default_of(name: &str) -> gpui_kit::SharedString {
         key_commands()
             .iter()
             .find(|command| command.name() == name)
             .unwrap_or_else(|| panic!("no key command named {name:?}"))
             .default
+            .clone()
     }
 
     #[test]

@@ -12,26 +12,26 @@ use serde::Deserialize;
 use crate::Permission;
 
 /// The plugin API versions this Hexa runs, as `api` in the manifest.
-pub const SUPPORTED_APIS: &[&str] = &["0.6"];
+pub const SUPPORTED_APIS: &[&str] = &["0.7"];
 
 /// Which plugin API, and so which WIT world, a plugin was built for. A new
 /// API version adds a variant here and a folder under `wit/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ApiVersion {
-    V0_6,
+    V0_7,
 }
 
 impl ApiVersion {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            "0.6" => Some(Self::V0_6),
+            "0.7" => Some(Self::V0_7),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::V0_6 => "0.6",
+            Self::V0_7 => "0.7",
         }
     }
 }
@@ -281,7 +281,7 @@ mod tests {
 id = "dev.example.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.6"
+api = "0.7"
 description = "Falling snow and a pixel cat."
 author = "Example"
 homepage = "https://example.dev"
@@ -302,7 +302,7 @@ storage = false
         assert_eq!(m.id, "dev.example.snow-cat");
         assert_eq!(m.name, "Snow Cat");
         assert_eq!(m.version, "1.0.0");
-        assert_eq!(m.api, ApiVersion::V0_6);
+        assert_eq!(m.api, ApiVersion::V0_7);
         assert_eq!(m.description, "Falling snow and a pixel cat.");
         assert_eq!(m.author.as_deref(), Some("Example"));
         assert_eq!(m.homepage.as_deref(), Some("https://example.dev"));
@@ -312,10 +312,10 @@ storage = false
 
     #[test]
     fn rejects_other_api_version() {
-        let err = Manifest::parse(&FULL.replace("api = \"0.6\"", "api = \"9.0\""))
+        let err = Manifest::parse(&FULL.replace("api = \"0.7\"", "api = \"9.0\""))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("9.0") && err.contains("0.6"), "{err}");
+        assert!(err.contains("9.0") && err.contains("0.7"), "{err}");
     }
 
     #[test]

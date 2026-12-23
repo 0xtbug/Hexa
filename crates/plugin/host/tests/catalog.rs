@@ -58,7 +58,7 @@ fn server(index_sig: Option<&str>, package: Vec<u8>, listed: &[u8], wasm: String
             id: ID.into(),
             name: "Events".into(),
             version: "1.1.0".into(),
-            api: "0.6".into(),
+            api: "0.7".into(),
             url: PACKAGE.into(),
             sha256: sha256_hex(listed),
             wasm_sha256: wasm,

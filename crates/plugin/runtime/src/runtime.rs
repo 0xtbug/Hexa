@@ -19,7 +19,7 @@ use crate::{NetworkRules, Permission};
 /// The plugin world, generated from the WIT of the API version Hexa runs.
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit/v0.6",
+        path: "wit/v0.7",
         world: "plugin",
         additional_derives: [PartialEq],
     });
@@ -29,10 +29,12 @@ mod host;
 
 pub use bindings::WorldState;
 pub use bindings::hexa::plugin::events::Event;
+pub use bindings::hexa::plugin::theme::Colors as ThemeColors;
 pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
 
 use crate::{
-    LocalSource, Panel, RemoteOutput, SessionInfo, StatusItem, Timers, Trace, TraceEntry, TraceKind,
+    ForwardInfo, LocalSource, NewForward, Panel, RemoteOutput, SessionInfo, SftpKind, SftpOp,
+    SftpReply, SnippetDraft, SnippetInfo, StatusItem, Timers, Trace, TraceEntry, TraceKind,
 };
 
 /// Time a call may run before it is stopped.
@@ -163,6 +165,8 @@ pub struct CommandSpec {
     pub id: String,
     pub title: String,
     pub keywords: Vec<String>,
+    /// The suggested shortcut, checked by [`crate::plugin_shortcut`].
+    pub shortcut: Option<String>,
 }
 
 /// A decorations call, applied by the UI's decoration layer.
@@ -287,6 +291,44 @@ pub enum Effect {
         host: u64,
         reason: String,
     },
+    /// Work on files of the session's server once the host is approved;
+    /// answered with [`sftp_event`].
+    Sftp {
+        request: u32,
+        session: u64,
+        op: SftpOp,
+    },
+    /// List the forwarding rules; answered with `forwards-listed`.
+    ListForwards {
+        request: u32,
+    },
+    /// Start or stop a saved rule once its host is approved; answered with
+    /// `forward-done`.
+    SwitchForward {
+        request: u32,
+        rule: u64,
+        on: bool,
+    },
+    /// Save a rule if the user confirms it; answered with
+    /// `forward-created`.
+    CreateForward {
+        request: u32,
+        rule: NewForward,
+    },
+    /// List snippets; answered with `snippets-listed`.
+    ListSnippets {
+        request: u32,
+    },
+    /// Answered with `snippet-saved`.
+    SaveSnippet {
+        request: u32,
+        draft: SnippetDraft,
+    },
+    /// Answered with `snippet-removed`.
+    RemoveSnippet {
+        request: u32,
+        id: u64,
+    },
 }
 
 /// `session-activated`: the active session changed (`None`: none is).
@@ -325,6 +367,19 @@ fn event_name(event: &Event) -> &'static str {
         Event::FilePicked(_) => "file-picked",
         Event::FileSaved(_) => "file-saved",
         Event::Credential(_) => "credential",
+        Event::SessionFailed(_) => "session-failed",
+        Event::HostSelected(_) => "host-selected",
+        Event::ThemeChanged(_) => "theme-changed",
+        Event::SftpListed(_) => "sftp-listed",
+        Event::SftpStatDone(_) => "sftp-stat-done",
+        Event::SftpReadDone(_) => "sftp-read-done",
+        Event::SftpDone(_) => "sftp-done",
+        Event::ForwardsListed(_) => "forwards-listed",
+        Event::ForwardDone(_) => "forward-done",
+        Event::ForwardCreated(_) => "forward-created",
+        Event::SnippetsListed(_) => "snippets-listed",
+        Event::SnippetSaved(_) => "snippet-saved",
+        Event::SnippetRemoved(_) => "snippet-removed",
     }
 }
 
@@ -446,6 +501,80 @@ pub fn synced_event(request: u32, result: Result<SyncSummary, String>) -> Event 
             removed: s.removed,
         }),
     ))
+}
+
+/// A session couldn't connect or lost its connection.
+pub fn session_failed_event(session: u64, reason: String) -> Event {
+    Event::SessionFailed((session, reason))
+}
+
+pub fn theme_changed_event(colors: ThemeColors) -> Event {
+    Event::ThemeChanged(colors)
+}
+
+/// The answer to an `sftp` call of this `kind`.
+pub fn sftp_event(request: u32, kind: SftpKind, result: Result<SftpReply, String>) -> Event {
+    // An answer of the wrong shape would be a bug in the host; the plugin
+    // still gets one.
+    let odd = || "Hexa gave an unexpected answer".to_string();
+    match kind {
+        SftpKind::List => Event::SftpListed((
+            request,
+            result.and_then(|reply| match reply {
+                SftpReply::Entries(entries) => {
+                    Ok(entries.into_iter().map(host::sftp_entry).collect())
+                }
+                _ => Err(odd()),
+            }),
+        )),
+        SftpKind::Stat => Event::SftpStatDone((
+            request,
+            result.and_then(|reply| match reply {
+                SftpReply::Entry(entry) => Ok(host::sftp_entry(entry)),
+                _ => Err(odd()),
+            }),
+        )),
+        SftpKind::Read => Event::SftpReadDone((
+            request,
+            result.and_then(|reply| match reply {
+                SftpReply::Data(data) => Ok(data),
+                _ => Err(odd()),
+            }),
+        )),
+        SftpKind::Change => Event::SftpDone((request, result.map(|_| ()))),
+    }
+}
+
+/// The answer to `forwards.list`.
+pub fn forwards_listed_event(request: u32, result: Result<Vec<ForwardInfo>, String>) -> Event {
+    let result = result.map(|rules| rules.into_iter().map(host::forward_rule).collect());
+    Event::ForwardsListed((request, result))
+}
+
+/// The answer to `forwards.start` and `forwards.stop`.
+pub fn forward_done_event(request: u32, result: Result<(), String>) -> Event {
+    Event::ForwardDone((request, result))
+}
+
+/// The answer to `forwards.create`: the new rule's id.
+pub fn forward_created_event(request: u32, result: Result<u64, String>) -> Event {
+    Event::ForwardCreated((request, result))
+}
+
+/// The answer to `snippets.list`.
+pub fn snippets_listed_event(request: u32, result: Result<Vec<SnippetInfo>, String>) -> Event {
+    let result = result.map(|list| list.into_iter().map(host::snippet).collect());
+    Event::SnippetsListed((request, result))
+}
+
+/// The answer to `snippets.save`: the snippet's id.
+pub fn snippet_saved_event(request: u32, result: Result<u64, String>) -> Event {
+    Event::SnippetSaved((request, result))
+}
+
+/// The answer to `snippets.remove`.
+pub fn snippet_removed_event(request: u32, result: Result<(), String>) -> Event {
+    Event::SnippetRemoved((request, result))
 }
 
 /// Why a call into a plugin failed.

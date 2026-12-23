@@ -12,6 +12,7 @@ mod host;
 mod http;
 mod inspector;
 mod registry;
+mod sftp;
 mod terminal;
 mod ui_state;
 mod view;
@@ -25,12 +26,13 @@ pub use decor::{DecorState, MAX_PARTICLES, MAX_SPRITES, SpriteView};
 pub use decor_view::DecorLayer;
 pub use dev::{DEV_FOLDERS_KEY, DevWatcher, dev_wasm};
 pub use exec::{
-    Answered, Approval, Capability, GateDecision, GrantKey, HostGate, MAX_RUNNING,
+    Answered, Approval, Capability, GateDecision, GrantKey, HostGate, HostOp, MAX_RUNNING,
     Pending as ExecPending, run as run_exec,
 };
-pub use host::{CommandBook, PluginCommand, PluginHost, PluginHostEvent};
+pub use host::{CommandBook, ForwardReport, PluginCommand, PluginHost, PluginHostEvent};
 pub use http::{Fetcher, Prober, curl_args, curl_fetch, curl_probe, parse_response};
 pub use registry::{Installed, Pending, Registry};
+pub use sftp::run as run_sftp;
 pub use terminal::{OutputBuffer, OutputTap, Watchers, strip_escapes};
 pub use ui_state::UiState;
 pub use view::PluginsView;

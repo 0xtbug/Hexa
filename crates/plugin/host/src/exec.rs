@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use hexa_plugin_runtime::{RemoteOutput, SessionInfo};
+use hexa_plugin_runtime::{RemoteOutput, SessionInfo, SftpOp};
 use hexa_session::WeakConnection;
 
 /// How many commands one plugin may have running at once; more wait.
@@ -17,15 +17,30 @@ pub enum Capability {
     RemoteExec,
     TerminalRead,
     TerminalWrite,
+    SftpRead,
+    SftpWrite,
+    Forwards,
 }
 
 impl Capability {
+    pub const ALL: [Self; 6] = [
+        Self::RemoteExec,
+        Self::TerminalRead,
+        Self::TerminalWrite,
+        Self::SftpRead,
+        Self::SftpWrite,
+        Self::Forwards,
+    ];
+
     /// The permission's name, also the store's capability column.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::RemoteExec => "remote.exec",
             Self::TerminalRead => "terminal.read",
             Self::TerminalWrite => "terminal.write",
+            Self::SftpRead => "sftp.read",
+            Self::SftpWrite => "sftp.write",
+            Self::Forwards => "forwards",
         }
     }
 }
@@ -67,6 +82,27 @@ pub struct Pending {
     pub timeout_ms: u32,
 }
 
+/// Work on a server that runs as soon as its host is approved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostOp {
+    Sftp(SftpOp),
+    /// Start (`on`) or stop a saved forwarding rule.
+    Forward {
+        rule: i64,
+        on: bool,
+    },
+}
+
+impl HostOp {
+    pub fn capability(&self) -> Capability {
+        match self {
+            Self::Sftp(op) if op.writes() => Capability::SftpWrite,
+            Self::Sftp(_) => Capability::SftpRead,
+            Self::Forward { .. } => Capability::Forwards,
+        }
+    }
+}
+
 /// A request behind an approval dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Waiter {
@@ -75,13 +111,17 @@ enum Waiter {
     Watch(u32, u64),
     /// A `terminal.send-input`: request id, session and text.
     Input(u32, u64, String),
+    /// Request id, session and what to do.
+    Op(u32, u64, HostOp),
 }
 
 impl Waiter {
     fn session(&self) -> u64 {
         match self {
             Self::Exec(pending) => pending.session,
-            Self::Watch(_, session) | Self::Input(_, session, _) => *session,
+            Self::Watch(_, session) | Self::Input(_, session, _) | Self::Op(_, session, _) => {
+                *session
+            }
         }
     }
 }
@@ -111,6 +151,9 @@ pub struct Answered {
     pub input_allowed: Vec<(u32, u64, String)>,
     /// Input refused: request ids.
     pub input_denied: Vec<u32>,
+    /// Work to do now: request id, session and what.
+    pub ops_allowed: Vec<(u32, u64, HostOp)>,
+    pub ops_denied: Vec<(u32, HostOp)>,
 }
 
 /// Which hosts each plugin may use each capability on, and the running
@@ -269,6 +312,26 @@ impl HostGate {
         )
     }
 
+    /// Work on a host's files or forwards: `Run` when it is already allowed.
+    pub fn request_op(
+        &mut self,
+        plugin_id: &str,
+        request: u32,
+        session: &SessionInfo,
+        op: &HostOp,
+    ) -> GateDecision {
+        let capability = op.capability();
+        if self.allowed(plugin_id, capability, session) {
+            return GateDecision::Run;
+        }
+        self.wait(
+            plugin_id,
+            capability,
+            session,
+            Waiter::Op(request, session.id, op.clone()),
+        )
+    }
+
     /// Takes a slot for the request, or queues it. Returns it if it may
     /// run now.
     fn admit(&mut self, pending: Pending) -> Option<Pending> {
@@ -309,6 +372,7 @@ impl HostGate {
                         answered.watch_denied.push((request, session));
                     }
                     Waiter::Input(request, ..) => answered.input_denied.push(request),
+                    Waiter::Op(request, _, op) => answered.ops_denied.push((request, op)),
                 }
             }
             return answered;
@@ -339,6 +403,9 @@ impl HostGate {
                 }
                 Waiter::Input(request, session, text) => {
                     answered.input_allowed.push((request, session, text));
+                }
+                Waiter::Op(request, session, op) => {
+                    answered.ops_allowed.push((request, session, op));
                 }
             }
         }
@@ -519,6 +586,34 @@ mod tests {
         );
         assert!(answered.run.is_empty() && answered.denied.is_empty());
         assert!(gate.finished("p").is_none());
+    }
+
+    #[test]
+    fn writing_files_is_approved_apart_from_reading() {
+        let mut gate = HostGate::default();
+        let web = ssh(1, Some(3));
+        let read = HostOp::Sftp(SftpOp::Read { path: "/a".into() });
+        let remove = HostOp::Sftp(SftpOp::Remove { path: "/a".into() });
+        gate.request_op("p", 1, &web, &read);
+        let answered = gate.answer(
+            "p",
+            Capability::SftpRead,
+            GrantKey::Host(3),
+            Approval::Always,
+        );
+        assert_eq!(answered.ops_allowed, vec![(1, 1, read.clone())]);
+        assert_eq!(gate.request_op("p", 2, &web, &read), GateDecision::Run);
+        assert!(matches!(
+            gate.request_op("p", 3, &web, &remove),
+            GateDecision::Ask { .. }
+        ));
+        let answered = gate.answer(
+            "p",
+            Capability::SftpWrite,
+            GrantKey::Host(3),
+            Approval::Deny,
+        );
+        assert_eq!(answered.ops_denied, vec![(3, remove)]);
     }
 
     fn watch(gate: &mut HostGate, request: u32, session: &SessionInfo) -> GateDecision {

@@ -475,7 +475,8 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
     for command in workspace
         .key_commands()
         .iter()
-        .filter(|c| c.action.name() != "hexa::OpenPalette")
+        // Plugins' commands have their own group below.
+        .filter(|c| c.action.name() != "hexa::OpenPalette" && !c.is_plugin())
     {
         let action = command.action.boxed_clone();
         let mut item = Item::new(
@@ -517,15 +518,19 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
     }
     for command in workspace.plugins().read(cx).commands() {
         let (plugin_id, id) = (command.plugin_id.clone(), command.id.clone());
-        items.push(
-            Item::new(
-                hexa_i18n::t("Plugins", "Plugin"),
-                format!("{}: {}", command.plugin_name, command.title),
-                Leading::Icon(IconName::Puzzle),
-                run(move |ws, _, cx| ws.plugins().read(cx).run_command(&plugin_id, &id)),
-            )
-            .keywords(command.keywords.into_iter().map(SharedString::from)),
-        );
+        let action = hexa_settings::RunPluginCommand {
+            plugin: plugin_id.clone().into(),
+            command: id.clone().into(),
+        };
+        let mut item = Item::new(
+            hexa_i18n::t("Plugins", "Plugin"),
+            format!("{}: {}", command.plugin_name, command.title),
+            Leading::Icon(IconName::Puzzle),
+            run(move |ws, _, cx| ws.plugins().read(cx).run_command(&plugin_id, &id)),
+        )
+        .keywords(command.keywords.into_iter().map(SharedString::from));
+        item.action = Some(Rc::new(action));
+        items.push(item);
     }
     items.push(
         Item::new(

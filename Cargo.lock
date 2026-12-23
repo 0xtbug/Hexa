@@ -4164,6 +4164,7 @@ dependencies = [
  "hexa-i18n",
  "hexa-plugin-runtime",
  "hexa-session",
+ "hexa-sftp",
  "hexa-store",
  "hexa-terminal",
  "hexa-theme",

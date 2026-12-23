@@ -26,16 +26,18 @@ use anyhow::{Context as _, Result};
 use hexa_plugin_runtime::{
     CallError, CommandSpec, Effect, Engine, Event, HostCtx, Instance, LocalSource, Manifest,
     Permission, credential_event, exec_done_event, file_picked_event, file_saved_event,
-    hosts_listed_event, http_done_event, input_sent_event, load_component, password_prompt,
-    password_sent_event, session_activated_event, synced_event, terminal_output_event,
-    watch_done_event,
+    forward_created_event, forward_done_event, forwards_listed_event, hosts_listed_event,
+    http_done_event, input_sent_event, load_component, password_prompt, password_sent_event,
+    session_activated_event, session_failed_event, sftp_event, snippet_removed_event,
+    snippet_saved_event, snippets_listed_event, synced_event, terminal_output_event,
+    theme_changed_event, watch_done_event,
 };
 use serde_json::{Value, json};
 
 pub use hexa_plugin_runtime::{
-    Backdrop, DecorChange, Disk, Fetch, FetchResponse, HostEntry, Level, LocalStats, Panel,
-    RemoteOutput, SavedHostInfo, SessionInfo, SessionKind, StatusItem, SyncSummary, TraceEntry,
-    Widget, WorldState,
+    Backdrop, DecorChange, Disk, Fetch, FetchResponse, ForwardInfo, ForwardKind, ForwardState,
+    HostEntry, Level, LocalStats, NewForward, Panel, RemoteOutput, SavedHostInfo, SessionInfo,
+    SessionKind, SnippetInfo, StatusItem, SyncSummary, ThemeColors, TraceEntry, Widget, WorldState,
 };
 
 /// The plugin a crate builds with `cargo hexa build`.
@@ -88,6 +90,8 @@ impl LocalSource for FakeLocal {
     }
 }
 
+mod server;
+
 /// What a fake server answers to commands starting with `prefix`.
 struct FakeExec {
     prefix: String,
@@ -133,6 +137,7 @@ pub struct Harness {
     /// Saved hosts' logins: user and password.
     credentials: HashMap<u64, (String, String)>,
     execs: Vec<(String, String)>,
+    servers: server::FakeServers,
     status: BTreeMap<u8, StatusItem>,
     /// The panels shown now, by id.
     panels: BTreeMap<String, Panel>,
@@ -149,7 +154,7 @@ pub struct Harness {
 impl Harness {
     /// Loads the plugin and runs its `init`. The API version and
     /// permissions come from the `plugin.toml` in the nearest folder above
-    /// `wasm`; without one it is a 0.6 plugin asking for every permission.
+    /// `wasm`; without one it is a 0.7 plugin asking for every permission.
     /// Like an installed plugin, it starts with every permission it asks
     /// for; [`Harness::grant`] narrows them.
     pub fn load(wasm: impl AsRef<Path>) -> Result<Harness> {
@@ -218,6 +223,7 @@ impl Harness {
             saved_files: Vec::new(),
             credentials: HashMap::new(),
             execs: Vec::new(),
+            servers: server::FakeServers::default(),
             status: BTreeMap::new(),
             panels: BTreeMap::new(),
             notifications: Vec::new(),
@@ -301,7 +307,8 @@ impl Harness {
     }
 
     /// Whether the user allows commands on servers and reading their
-    /// terminals (default yes). With no, every request ends with "denied by
+    /// terminals (default yes), as well as work on their files and
+    /// forwards. With no, every request ends with "denied by
     /// the user".
     pub fn approve_hosts(&mut self, approve: bool) {
         self.approve = approve;
@@ -442,6 +449,52 @@ impl Harness {
     pub fn set_credential(&mut self, host: u64, user: &str, password: &str) {
         self.credentials
             .insert(host, (user.to_string(), password.to_string()));
+    }
+
+    /// Puts a file on the session's server, for `sftp`; the folders above it
+    /// come along.
+    pub fn remote_file(&mut self, session: u64, path: &str, data: &[u8]) {
+        self.servers.put(session, path, data);
+    }
+
+    /// What the server's file holds now; `None` without one.
+    pub fn remote_file_data(&self, session: u64, path: &str) -> Option<Vec<u8>> {
+        self.servers.file(session, path)
+    }
+
+    /// The saved forwarding rules `forwards.list` answers with.
+    pub fn forward_rules(&mut self, rules: Vec<ForwardInfo>) {
+        self.servers.forwards = rules;
+    }
+
+    /// The rules as the plugin left them.
+    pub fn forwards(&self) -> Vec<ForwardInfo> {
+        self.servers.forwards.clone()
+    }
+
+    /// The snippets `snippets.list` answers with; mark the plugin's own.
+    pub fn saved_snippets(&mut self, snippets: Vec<SnippetInfo>) {
+        self.servers.snippets = snippets;
+    }
+
+    /// The snippets as the plugin left them.
+    pub fn snippets(&self) -> Vec<SnippetInfo> {
+        self.servers.snippets.clone()
+    }
+
+    /// The session couldn't connect or lost its connection.
+    pub fn session_failed(&mut self, session: u64, reason: &str) {
+        self.call(|i| i.call_event(session_failed_event(session, reason.to_string())));
+    }
+
+    /// The user picks a host on the Hosts page, or none.
+    pub fn select_host(&mut self, host: Option<u64>) {
+        self.call(|i| i.call_event(Event::HostSelected(host)));
+    }
+
+    /// The window's colors change.
+    pub fn set_theme(&mut self, colors: ThemeColors) {
+        self.call(|i| i.call_event(theme_changed_event(colors)));
     }
 
     /// The plugin's private folder (`files`).
@@ -780,6 +833,47 @@ impl Harness {
                     }
                 };
                 self.answers.push(event);
+            }
+            Effect::Sftp {
+                request,
+                session,
+                op,
+            } => {
+                let kind = op.kind();
+                let result = if self.approve {
+                    self.servers.sftp(session, op)
+                } else {
+                    Err("denied by the user".to_string())
+                };
+                self.answers.push(sftp_event(request, kind, result));
+            }
+            Effect::ListForwards { request } => {
+                let result = if self.vault_locked {
+                    Err("the vault is locked".to_string())
+                } else {
+                    Ok(self.servers.forwards.clone())
+                };
+                self.answers.push(forwards_listed_event(request, result));
+            }
+            Effect::SwitchForward { request, rule, on } => {
+                let result = self.servers.switch_forward(rule, on, self.approve);
+                self.answers.push(forward_done_event(request, result));
+            }
+            Effect::CreateForward { request, rule } => {
+                let result = self.servers.create_forward(rule, self.approve);
+                self.answers.push(forward_created_event(request, result));
+            }
+            Effect::ListSnippets { request } => {
+                let result = Ok(self.servers.snippets.clone());
+                self.answers.push(snippets_listed_event(request, result));
+            }
+            Effect::SaveSnippet { request, draft } => {
+                let result = self.servers.save_snippet(draft);
+                self.answers.push(snippet_saved_event(request, result));
+            }
+            Effect::RemoveSnippet { request, id } => {
+                let result = self.servers.remove_snippet(id);
+                self.answers.push(snippet_removed_event(request, result));
             }
         }
     }

@@ -80,12 +80,12 @@ fn event_reaches_plugin() {
 }
 
 #[test]
-fn manifest_accepts_only_api_0_6() {
+fn manifest_accepts_only_api_0_7() {
     assert_eq!(
-        Manifest::parse(&manifest("0.6")).unwrap().api,
-        ApiVersion::V0_6
+        Manifest::parse(&manifest("0.7")).unwrap().api,
+        ApiVersion::V0_7
     );
-    for old_or_new in ["0.5", "0.7"] {
+    for old_or_new in ["0.6", "0.8"] {
         let err = Manifest::parse(&manifest(old_or_new)).unwrap_err();
         assert!(format!("{err:#}").contains(old_or_new), "{err:#}");
     }

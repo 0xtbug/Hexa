@@ -8,11 +8,15 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+mod server;
+
 use anyhow::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use gpui_kit::*;
-use hexa_store::{NetGrant, Store, SyncedHost};
+use hexa_store::{ForwardRule, NetGrant, Store, SyncedHost};
+
+pub use server::ForwardReport;
 
 use crate::Permission;
 use crate::catalog::{Catalog, CatalogDone, Downloader};
@@ -34,7 +38,7 @@ use hexa_plugin_runtime::{
 use hexa_plugin_runtime::{
     CatalogEntry, FILE_MAX, Fetch, FetchResponse, HTTP_IN_FLIGHT, SUPPORTED_APIS, SavedHostInfo,
     append_line, credential_event, file_picked_event, file_saved_event, hosts_listed_event,
-    http_done_event, input_sent_event, newer, parse_schemes,
+    http_done_event, input_sent_event, newer, parse_schemes, theme_changed_event,
 };
 use hexa_session::WeakConnection;
 
@@ -57,6 +61,8 @@ pub struct PluginCommand {
     pub id: String,
     pub title: String,
     pub keywords: Vec<String>,
+    /// The shortcut the plugin suggests.
+    pub shortcut: Option<String>,
 }
 
 /// The commands every running plugin registered.
@@ -79,6 +85,7 @@ impl CommandBook {
             id: spec.id.clone(),
             title: spec.title.clone(),
             keywords: spec.keywords.clone(),
+            shortcut: spec.shortcut.clone(),
         });
         self.commands
             .sort_by(|a, b| (&a.plugin_name, &a.title).cmp(&(&b.plugin_name, &b.title)));
@@ -195,6 +202,29 @@ pub enum PluginHostEvent {
         host_label: String,
         reason: String,
     },
+    /// Start or stop a saved rule. The window that can do it takes the
+    /// request with [`PluginHost::take_switch`] and answers with
+    /// [`PluginHost::answer_switch`]; if none does, the host answers.
+    SwitchForward {
+        plugin_id: String,
+        request: u32,
+        rule: ForwardRule,
+        on: bool,
+    },
+    /// A plugin asked how the forwards are doing: every window reports its
+    /// own with [`PluginHost::report_forwards`] while it handles this.
+    ReportForwards,
+    /// A plugin added, changed or removed snippets: show them.
+    SnippetsChanged,
+    /// Ask the user whether to save a rule a plugin suggests; answer with
+    /// [`PluginHost::answer_new_forward`].
+    ConfirmForward {
+        plugin_id: String,
+        plugin_name: String,
+        request: u32,
+        host_label: String,
+        rule: ForwardRule,
+    },
 }
 
 /// A finished `http.fetch`: plugin id, request id, result.
@@ -251,6 +281,7 @@ pub struct PluginHost {
     server_asking: HashMap<ServerKey, Probe>,
     /// Servers the user denied, until the plugin restarts.
     server_denied: HashSet<ServerKey>,
+    servers: server::Servers,
 }
 
 impl EventEmitter<PluginHostEvent> for PluginHost {}
@@ -288,6 +319,7 @@ impl PluginHost {
             server_waiting: HashMap::new(),
             server_asking: HashMap::new(),
             server_denied: HashSet::new(),
+            servers: server::Servers::default(),
         };
         host.rescan();
         host.kv_sent = host.store.can_read_sealed();
@@ -381,16 +413,15 @@ impl PluginHost {
                 vec![plugin.wasm.clone(), plugin.dir.join("plugin.toml")],
             );
         }
-        for capability in [
-            Capability::RemoteExec,
-            Capability::TerminalRead,
-            Capability::TerminalWrite,
-        ] {
+        for capability in Capability::ALL {
             let saved = self
                 .store
                 .host_grants(id, capability.as_str())
                 .unwrap_or_default();
             self.gate.set_saved(id, capability, saved);
+        }
+        if let Some(colors) = &self.servers.theme {
+            worker.send(Request::Event(theme_changed_event(*colors)));
         }
         self.workers.insert(id.to_string(), worker);
         self.seen.remove(id);
@@ -456,6 +487,9 @@ impl PluginHost {
 
     /// Applies what the plugins produced since the last poll.
     fn poll(&mut self, cx: &mut Context<Self>) {
+        // Before new requests are read, so every window has had its turn at
+        // the ones sent out in an earlier poll.
+        self.settle_forwards();
         let mut changed = false;
         let ids: Vec<String> = self.workers.keys().cloned().collect();
         for id in ids {
@@ -592,6 +626,28 @@ impl PluginHost {
                         host,
                         reason,
                     } => self.request_password(&id, &name, request, host, reason, cx),
+                    Effect::Sftp {
+                        request,
+                        session,
+                        op,
+                    } => self.request_sftp(&id, &name, request, session, op, cx),
+                    Effect::ListForwards { request } => self.list_forwards(&id, request, cx),
+                    Effect::SwitchForward { request, rule, on } => {
+                        self.request_switch(&id, &name, request, rule, on, cx);
+                    }
+                    Effect::CreateForward { request, rule } => {
+                        self.request_new_forward(&id, &name, request, rule, cx);
+                    }
+                    Effect::ListSnippets { request } => self.list_snippets(&id, request),
+                    Effect::SaveSnippet { request, draft } => {
+                        self.save_snippet(&id, &name, request, draft, cx);
+                    }
+                    Effect::RemoveSnippet {
+                        request,
+                        id: snippet,
+                    } => {
+                        self.remove_snippet(&id, request, snippet, cx);
+                    }
                 }
             }
             if self.seen.get(&id) != Some(&status) {
@@ -630,6 +686,7 @@ impl PluginHost {
         for (plugin_id, request, session, text) in std::mem::take(&mut self.allowed_input) {
             self.start_input(&plugin_id, request, session, text, cx);
         }
+        self.finish_server_work(cx);
         let fetched: Vec<FetchResult> = self.fetch_done.1.try_iter().collect();
         for (plugin_id, request, result) in fetched {
             if let Some(n) = self.fetching.get_mut(&plugin_id) {
@@ -771,6 +828,7 @@ impl PluginHost {
             self.allowed_input
                 .push((plugin_id.to_string(), request, session, text));
         }
+        self.release_ops(plugin_id, answered.ops_allowed, answered.ops_denied);
     }
 
     #[allow(clippy::too_many_arguments, reason = "one effect's fields")]
@@ -993,6 +1051,7 @@ impl PluginHost {
         self.server_waiting.retain(|(p, _), _| p != plugin_id);
         self.server_asking.retain(|(p, _), _| p != plugin_id);
         self.server_denied.retain(|(p, _)| p != plugin_id);
+        self.servers.forget_plugin(plugin_id);
     }
 
     /// Replaces how certificates are read; tests use a fake.
@@ -1593,6 +1652,7 @@ mod tests {
             id: id.into(),
             title: title.into(),
             keywords: vec!["k".into()],
+            shortcut: None,
         })
     }
 
@@ -1612,6 +1672,7 @@ mod tests {
                 id: "a.one".into(),
                 title: "One".into(),
                 keywords: vec!["k".into()],
+                shortcut: None,
             }
         );
     }

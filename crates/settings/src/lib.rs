@@ -4,7 +4,10 @@
 mod keymap;
 mod view;
 
-pub use keymap::{KeyCommand, apply_keymap, binding_text, shortcut_of};
+pub use keymap::{
+    KeyCommand, PluginKeyCommand, RunPluginCommand, apply_keymap, binding_text, shortcut_of,
+    with_plugin_commands,
+};
 pub use view::{BackupRequest, SettingsEvent, SettingsView};
 
 use gpui_kit::{App, Window};
