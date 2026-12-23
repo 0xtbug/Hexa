@@ -1233,6 +1233,34 @@ impl Workspace {
         self.select_tab(ActiveTab::Session(moved.focused), window, cx);
     }
 
+    /// Reorders the title bar while a tab is dragged along it: `source`'s
+    /// tab takes the place of `target`'s once the pointer is past the middle
+    /// of it. Waiting for the middle keeps tabs of different widths from
+    /// swapping back and forth under a still pointer.
+    fn drag_tab_past(
+        &mut self,
+        source: EntityId,
+        target: EntityId,
+        bounds: Bounds<Pixels>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        // Below the title bar the tab is on its way into a terminal.
+        if at.y < bounds.top() || at.y > bounds.bottom() {
+            return;
+        }
+        let place = |id| self.groups.iter().position(|g| g.layout.contains(id));
+        let (Some(from), Some(to)) = (place(source), place(target)) else {
+            return;
+        };
+        let middle = bounds.center().x;
+        if (from < to && at.x > middle) || (from > to && at.x < middle) {
+            let group = self.groups.remove(from);
+            self.groups.insert(to, group);
+            cx.notify();
+        }
+    }
+
     /// A spot in the title bar where a dragged pane becomes its own tab.
     fn detach_zone(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -3285,6 +3313,22 @@ impl Workspace {
                             },
                             Self::drag_preview(cx.entity().downgrade()),
                         )
+                        .on_drag_move::<DraggedTab>(cx.listener(
+                            move |this, e: &DragMoveEvent<DraggedTab>, _, cx| {
+                                let dragged = e.drag(cx);
+                                if !dragged.single {
+                                    let pane = dragged.pane;
+                                    this.drag_tab_past(
+                                        pane,
+                                        focused,
+                                        e.bounds,
+                                        e.event.position,
+                                        cx,
+                                    );
+                                }
+                            },
+                        ))
+                        .debug_selector(|| format!("session-tab-{key}"))
                         .context_menu(move |menu, _, cx| {
                             let menu =
                                 tab_menu(menu, &this, focused, several, broadcast, can_again);
@@ -5502,6 +5546,78 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn dragging_a_tab_along_the_title_bar_reorders_it(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+        let keys = view.update_in(cx, |this, window, cx| {
+            // Names of different lengths, so the tabs differ in width.
+            for label in ["A", "A much longer name", "C"] {
+                let host = hexa_store::Host {
+                    label: label.into(),
+                    ..Default::default()
+                };
+                this.ask_login_tab(host, None, None, window, cx);
+            }
+            this.groups.iter().map(|g| g.key).collect::<Vec<_>>()
+        });
+        let [a, b, c] = keys[..] else {
+            panic!("three tabs should be open");
+        };
+        render_frame(cx);
+        let active = cx.read(|app| view.read(app).active_tab);
+        let order = |cx: &mut VisualTestContext| {
+            cx.read(|app| {
+                view.read(app)
+                    .groups
+                    .iter()
+                    .map(|g| g.key)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let tab = |cx: &mut VisualTestContext, key: u64| {
+            let name: &'static str = Box::leak(format!("session-tab-{key}").into_boxed_str());
+            cx.debug_bounds(name).unwrap()
+        };
+        let none = gpui_kit::Modifiers::default();
+        let held = Some(super::MouseButton::Left);
+        let nudge = super::point(super::px(4.), super::px(0.));
+
+        // Right, past one tab: a still pointer must not swap them back.
+        let start = tab(cx, a).center();
+        cx.simulate_mouse_down(start, super::MouseButton::Left, none);
+        cx.simulate_mouse_move(start + nudge, held, none);
+        let short = tab(cx, b).center() - nudge;
+        cx.simulate_mouse_move(short, held, none);
+        assert_eq!(order(cx), [a, b, c], "not past the middle yet");
+        let past = tab(cx, b).center() + nudge;
+        for _ in 0..3 {
+            cx.simulate_mouse_move(past, held, none);
+            render_frame(cx);
+            assert_eq!(order(cx), [b, a, c]);
+        }
+        // On past the last tab in one jump, then down to a terminal.
+        let end = tab(cx, c).top_right() + super::point(super::px(20.), super::px(5.));
+        cx.simulate_mouse_move(end, held, none);
+        render_frame(cx);
+        assert_eq!(order(cx), [b, c, a]);
+        let below = super::point(tab(cx, b).left(), super::px(300.));
+        cx.simulate_mouse_move(below, held, none);
+        assert_eq!(order(cx), [b, c, a], "only the title bar reorders");
+
+        // Back to the front in one jump.
+        let front = tab(cx, b).center() - nudge;
+        cx.simulate_mouse_move(front, held, none);
+        render_frame(cx);
+        assert_eq!(order(cx), [a, b, c]);
+        cx.simulate_mouse_up(front, super::MouseButton::Left, none);
+        render_frame(cx);
+        cx.read(|app| {
+            let this = view.read(app);
+            assert_eq!(this.active_tab, active, "moving a tab doesn't switch to it");
+            assert_eq!(this.dragging, None);
+        });
     }
 
     #[gpui_kit::test]

@@ -12,6 +12,7 @@
 - SSH, Telnet, serial, and local terminals (PowerShell on Windows, your `$SHELL` elsewhere).
 - On macOS and Linux, serial uses the port's current speed; set it with `stty` first.
 - A connect page with progress, host key prompts, and a login form when the server refuses.
+- Drag a session tab left or right along the title bar to reorder it; `Ctrl+1` … `Ctrl+9` follow the new order.
 - Tabs can be split right or down, moved between tabs, and typed into together (broadcast).
 - Terminal themes; the window follows the active theme's colors. See [Themes](#themes).
 - Workspace templates: save a layout of several sessions and reopen it from the New Tab page.
