@@ -139,6 +139,7 @@ Set `HEXA_DATA_DIR` to a scratch folder to try things without touching your own 
 - [Features](docs/features.md): everything Hexa does, terminal themes, and shortcuts.
 - [Security](docs/security.md): what is encrypted and how.
 - [Architecture](docs/architecture.md): how the crates fit together.
+- [Changelog](CHANGELOG.md): what changed in each version.
 - [Releases](docs/release.md): branches, CI, and packages.
 - [Plugins](docs/plugins.md): what plugins can do and how to make one.
 
