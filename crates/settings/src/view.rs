@@ -151,12 +151,13 @@ impl SettingsView {
         .into();
         let key = self.commands[ix].key();
         let this = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let (key_save, key_clear) = (key.clone(), key.clone());
             let save = capture.clone();
             let this_save = this.clone();
             let this_clear = this.clone();
             dialog
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .close_button(false)
                 .child(capture.clone())

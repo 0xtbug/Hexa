@@ -643,6 +643,7 @@ fn show(
     let view = palette.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         dialog
+            .bg(hexa_theme::solid_background(cx))
             .w(width)
             .p_3()
             .margin_top(top)

@@ -2623,10 +2623,11 @@ impl Workspace {
         let subscription = Rc::new(subscription);
 
         let title: SharedString = hexa_i18n::tf!("Log in to {}", "Login ke {}", host.label).into();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let submit = submit.clone();
             let _keep = subscription.clone();
             dialog
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .close_button(false)
                 .child(form.clone())
@@ -3093,10 +3094,11 @@ impl Workspace {
         ));
 
         let title: SharedString = hexa_i18n::tf!("Run {name}", "Jalankan {name}").into();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let submit = submit.clone();
             let _keep = subscription.clone();
             dialog
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .close_button(false)
                 .child(form.clone())
@@ -5733,6 +5735,46 @@ mod tests {
             cx.cx.windows().is_empty(),
             "CloseWindow should remove the window even with a dialog open"
         );
+    }
+
+    /// A see-through window must not show through its dialogs: what is
+    /// behind them would mix with their text.
+    #[gpui_kit::test]
+    fn dialogs_stay_solid_in_a_see_through_window(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+        cx.update(|_, app| {
+            hexa_theme::WindowLook {
+                backdrop: hexa_theme::Backdrop::Transparent,
+                opacity: 0.6,
+            }
+            .set(app);
+            let background = gpui_kit::component::Theme::global(app).background;
+            assert!(background.a < 1.0, "setup: see-through");
+        });
+        view.update_in(cx, crate::palette::open);
+        cx.run_until_parked();
+        render_frame(cx);
+        // Past the fade it opens with.
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        render_frame(cx);
+        let bounds = cx.debug_bounds("dialog-0").expect("the palette's dialog");
+        let alpha = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let near = |a: f32, b: gpui_kit::Pixels| (a - f32::from(b) * scale).abs() < 1.0;
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    near(quad.bounds.origin.x.0, bounds.origin.x)
+                        && near(quad.bounds.size.width.0, bounds.size.width)
+                        && near(quad.bounds.size.height.0, bounds.size.height)
+                })
+                .filter_map(|quad| quad.background.as_solid().map(|color| color.a))
+                .fold(0.0_f32, f32::max)
+        });
+        assert_eq!(alpha, 1.0);
     }
 
     /// The palette runs commands through `run_action` (its dialog sits

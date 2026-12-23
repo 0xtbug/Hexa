@@ -32,9 +32,10 @@ impl LogsView {
 
     fn confirm_clear(&self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(t("Clear all logs?", "Hapus semua log?"))
                 .description(t(
                     "The session history is removed from this device. Hosts and keys stay.",

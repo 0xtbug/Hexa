@@ -301,9 +301,10 @@ impl HostsView {
             hexa_i18n::tf!("Delete \"{}\"?", "Hapus \"{}\"?", host.label).into();
         let id = host.id;
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .description(hexa_i18n::t(
                     "The host is removed from the list. Its keychain identity stays.",
@@ -331,9 +332,10 @@ impl HostsView {
             hexa_i18n::tf!("Delete group \"{}\"?", "Hapus grup \"{}\"?", group.name).into();
         let id = group.id;
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .description(hexa_i18n::t(
                     "Its hosts and subgroups move to the top level.",

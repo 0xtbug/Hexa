@@ -158,9 +158,10 @@ impl VaultView {
         let id = identity.id;
         let title: SharedString =
             hexa_i18n::tf!("Delete \"{}\"?", "Hapus \"{}\"?", identity.name).into();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let vault = vault.clone();
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .description(hexa_i18n::t(
                     "Hosts that use this identity will need another one.",

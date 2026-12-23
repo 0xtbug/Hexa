@@ -334,9 +334,10 @@ impl ForwardingView {
         let title: SharedString =
             hexa_i18n::tf!("Delete forwarding {}?", "Hapus aturan {}?", describe(rule)).into();
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .description(hexa_i18n::t(
                     "It is stopped first if it is running.",

@@ -28,10 +28,11 @@ impl KnownHostsView {
             hexa_i18n::tf!("Forget the key for {}?", "Lupakan kunci {}?", known.host).into();
         let (host, port) = (known.host.clone(), known.port);
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             let host = host.clone();
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .description(hexa_i18n::t(
                     "The next connection to this host will ask about its fingerprint again.",
@@ -271,6 +272,7 @@ pub fn verify_host_key(
             hexa_i18n::t("Add and continue", "Simpan dan lanjut")
         };
         dialog
+            .bg(hexa_theme::solid_background(cx))
             .title(
                 h_flex()
                     .gap_2()

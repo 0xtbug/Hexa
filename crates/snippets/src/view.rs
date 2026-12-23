@@ -191,9 +191,10 @@ impl SnippetsView {
         let name = editor.name.read(cx).value();
         let title: SharedString = hexa_i18n::tf!("Delete \"{name}\"?", "Hapus \"{name}\"?").into();
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .confirm()
                 .cancel_text(hexa_i18n::t("Cancel", "Batal"))

@@ -56,6 +56,7 @@ pub fn ask_backup(vault: Entity<Vault>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let (password, confirm, vault) = (password.clone(), confirm.clone(), vault.clone());
         dialog
+            .bg(hexa_theme::solid_background(cx))
             .title(hexa_i18n::t("Back up Hexa", "Backup Hexa"))
             .close_button(false)
             .child(
@@ -185,6 +186,7 @@ fn confirm_restore(
     window.open_dialog(cx, move |dialog, _, cx| {
         let (password, vault, bytes, done) = (password.clone(), vault.clone(), bytes.clone(), done.clone());
         dialog
+            .bg(hexa_theme::solid_background(cx))
             .title(hexa_i18n::t("Restore backup", "Pulihkan backup"))
             .close_button(false)
             .child(

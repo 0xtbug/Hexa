@@ -1557,10 +1557,11 @@ impl SftpPanel {
             },
         ));
         let focus = input.read(cx).focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let submit = submit.clone();
             let _keep = subscription.clone();
             dialog
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .close_button(false)
                 .child(Input::new(&input))
@@ -1681,10 +1682,11 @@ impl SftpPanel {
             (Side::Local, true) => hexa_i18n::t("This folder and everything in it is deleted from this computer, not moved to the Recycle Bin. This cannot be undone.", "Folder ini dan semua isinya dihapus dari komputer ini, tidak dipindah ke Recycle Bin. Ini tidak bisa dibatalkan.").into(),
             (Side::Local, false) => hexa_i18n::t("Deleted from this computer, not moved to the Recycle Bin. This cannot be undone.", "Dihapus dari komputer ini, tidak dipindah ke Recycle Bin. Ini tidak bisa dibatalkan.").into(),
         };
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let this = this.clone();
             let targets = targets.clone();
             alert
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .description(description.clone())
                 .confirm()
@@ -1796,6 +1798,7 @@ impl SftpPanel {
                 }
             };
             dialog
+                .bg(hexa_theme::solid_background(cx))
                 .title(title.clone())
                 .close_button(false)
                 .child(
