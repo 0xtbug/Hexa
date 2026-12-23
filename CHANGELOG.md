@@ -2,13 +2,13 @@
 
 What changed in each version of Hexa, newest first.
 
-## Unreleased
+## 0.4.0 (2026-12-24)
 
 **New**
 
 - Plugins: WebAssembly plugins that can add commands, panels, tabs, menu items and new looks, each limited to the permissions you allow.
 - A catalog on the Plugins page: search, pick a category, read about a plugin and install it. Plugins from the catalog update on their own.
-- `cargo hexa` and [guides](docs/plugins.md) for making your own plugins.
+- `cargo hexa` and [guides](https://github.com/0xtbug/Hexa/blob/main/docs/plugins.md) for making your own plugins.
 - Drag a session tab along the title bar to reorder it.
 - `Ctrl+Shift+arrow` moves to the session in that direction.
 - Window background in Settings: opaque, transparent, blurred or Mica.

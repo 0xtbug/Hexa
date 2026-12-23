@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-hexa"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4098,7 +4098,7 @@ checksum = "e712f64ec3850b98572bffac52e2c6f282b29fe6c5fa6d42334b30be438d95c1"
 
 [[package]]
 name = "hexa"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -4124,7 +4124,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-forwarding"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -4139,7 +4139,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-hosts"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -4153,11 +4153,11 @@ dependencies = [
 
 [[package]]
 name = "hexa-i18n"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "hexa-plugin-host"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4185,7 +4185,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-plugin-runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4206,7 +4206,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-plugin-test"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "hexa-plugin-runtime",
@@ -4216,7 +4216,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-session"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-settings"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gpui-kit",
  "hexa-i18n",
@@ -4243,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-sftp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -4260,7 +4260,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-snippets"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gpui-kit",
  "hexa-i18n",
@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -4282,7 +4282,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-story"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gpui-kit",
  "hexa-theme",
@@ -4290,7 +4290,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-terminal"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -4305,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-theme"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gpui-kit",
  "hexa-i18n",
@@ -4313,7 +4313,7 @@ dependencies = [
 
 [[package]]
 name = "hexa-vault"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "argon2",
