@@ -1,9 +1,12 @@
 //! The Hexa design system: `themes/hexa.json` registered with GPUI Kit.
 
+mod look;
 pub mod os;
 pub mod ui;
 
 use std::rc::Rc;
+
+pub use look::{LookColors, UiLook, mix, paint_accent, paint_surfaces, text_on};
 
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeRegistry,
@@ -67,7 +70,7 @@ pub fn init(cx: &mut App) {
         }
     });
     Theme::sync_system_appearance(None, cx);
-    fade_theme(cx);
+    finish_theme(cx);
 }
 
 /// Switches between the Hexa light and dark themes.
@@ -78,7 +81,7 @@ pub fn toggle(cx: &mut App) {
         ThemeMode::Dark
     };
     Theme::change(mode, None, cx);
-    fade_theme(cx);
+    finish_theme(cx);
 }
 
 /// Which theme the user wants (PRD G-3).
@@ -126,7 +129,7 @@ pub fn apply(appearance: Appearance, window: Option<&mut Window>, cx: &mut App) 
         Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
         Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
     }
-    fade_theme(cx);
+    finish_theme(cx);
 }
 
 /// The OS material behind every Hexa window (Settings → Appearance →
@@ -242,7 +245,7 @@ impl WindowLook {
         cx.set_global(self);
         let mode = Theme::global(cx).mode;
         Theme::change(mode, None, cx);
-        fade_theme(cx);
+        finish_theme(cx);
         for handle in cx.windows() {
             let _ = handle.update(cx, |_, window, _| self.apply_to(window));
         }
@@ -278,8 +281,14 @@ pub fn solid_background(cx: &App) -> Hsla {
     cx.theme().background.alpha(1.0)
 }
 
-/// Applies the current [`WindowLook`] to the global theme's colors; called
-/// after anything that reloads the theme.
+/// Puts the plugins' look and the window's see-through surfaces over the
+/// theme; called after anything that reloads it.
+pub fn finish_theme(cx: &mut App) {
+    UiLook::paint(cx);
+    fade_theme(cx);
+}
+
+/// Applies the current [`WindowLook`] to the global theme's colors.
 pub fn fade_theme(cx: &mut App) {
     let alpha = WindowLook::get(cx).surface_alpha();
     if alpha < 1.0 {

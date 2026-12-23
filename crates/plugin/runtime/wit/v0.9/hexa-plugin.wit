@@ -1,4 +1,4 @@
-package hexa:plugin@0.7.0;
+package hexa:plugin@0.9.0;
 
 /// Shapes shared by the host and plugins.
 interface types {
@@ -68,7 +68,8 @@ interface commands {
     shortcut: option<string>,
   }
 
-  /// Fails for a shortcut that isn't in the form above.
+  /// Adds a command, or replaces the one with its id. Fails for a shortcut
+  /// that isn't in the form `command.shortcut` describes.
   register: func(cmd: command) -> result<_, string>;
 }
 
@@ -110,7 +111,8 @@ interface timers {
 
 /// Permission `sessions` (granted by default): the open terminal sessions.
 interface sessions {
-  enum kind { ssh, telnet, serial, local }
+  /// `plugin` is a terminal a plugin opened (`terminals.open`).
+  enum kind { ssh, telnet, serial, local, plugin }
 
   record session {
     /// Stable for as long as the session is open.
@@ -126,6 +128,16 @@ interface sessions {
   active: func() -> option<session>;
   /// Every open session.
   all: func() -> list<session>;
+
+  /// Permission `sessions.control`: opens a terminal on a saved host, as if
+  /// the user had picked it. Asks per host. Answered with
+  /// `event.session-open-done` and the session's id; whether it connects
+  /// comes later (`session-activated`, `session-failed`).
+  open: func(host: u64) -> result<u32, string>;
+  /// Permission `sessions.control`: closes a session. One the plugin opened
+  /// closes at once; for any other the user is asked, per host. Answered with
+  /// `event.session-close-done`.
+  close: func(session: u64) -> result<u32, string>;
 }
 
 /// Permission `local.stats`: this PC's system use.
@@ -195,6 +207,144 @@ interface terminal {
   /// serial port asks per session. Fails right away when the session
   /// doesn't exist.
   send-input: func(session: u64, text: string) -> result<u32, string>;
+
+  /// Colors from the terminal's own scheme, so marked text stays readable.
+  enum highlight-color { red, yellow, green, blue, magenta, cyan }
+
+  record highlight {
+    /// A regular expression matched within one line, at most 200
+    /// characters.
+    pattern: string,
+    color: highlight-color,
+    bold: bool,
+    underline: bool,
+  }
+
+  /// Permission `terminal.highlight`: marks matching text in every
+  /// terminal. Hexa does the matching and the plugin sees none of the text.
+  /// Replaces the plugin's earlier list (at most 32; empty removes it).
+  set-highlights: func(rules: list<highlight>) -> result<_, string>;
+
+  /// The line a session's cursor is on, as the screen shows it. What a
+  /// program doesn't show, such as a password being typed, isn't here.
+  record line {
+    session: u64,
+    /// The whole line, prompt included, wrapped rows joined.
+    text: string,
+    /// The part after what was there when the user began to type; none
+    /// when that can't be told, such as after the screen was cleared.
+    input: option<string>,
+  }
+
+  /// What happens to a line the user entered.
+  variant line-answer {
+    /// Enter goes through.
+    send,
+    /// The typed line is cleared and this is entered in its place: one
+    /// line without control characters. The clearing keys work in shells
+    /// with the usual line editing.
+    replace(string),
+    /// Enter isn't sent. The line stays, for the user to change.
+    drop,
+    /// The plugin needs longer, such as for `ui.confirm`: the terminal
+    /// waits up to 2 minutes for another answer, then drops the line.
+    /// Ctrl+C ends the wait.
+    hold,
+  }
+
+  /// Permission `terminal.intercept`: lines typed or pasted into the
+  /// session wait for the plugin before Enter is sent. The first call on a
+  /// host waits for the user's approval; the answer arrives as
+  /// `event.intercept-done`. Then `event.line-changed` follows the line and
+  /// `event.line-entered` asks about it. A plugin that doesn't answer
+  /// within 250 ms lets the line through, so this helps the user but is no
+  /// security barrier. Full-screen programs are left alone.
+  intercept: func(session: u64) -> result<u32, string>;
+  stop-intercept: func(session: u64);
+  /// Answers `event.line-entered`. If several plugins intercept, one
+  /// `drop` wins, then the first `replace`.
+  answer-line: func(id: u32, answer: line-answer) -> result<_, string>;
+  /// Shows `text` dimmed after the cursor of an intercepted session, as a
+  /// completion the user takes with Right or End. It goes away at the next
+  /// key; none removes it. One line of at most 1000 characters.
+  suggest: func(session: u64, text: option<string>) -> result<_, string>;
+}
+
+/// Permission `programs`: programs on this PC, from the `programs` list in
+/// `plugin.toml`. The user approves each one the first time it runs, for
+/// the file it was found at.
+interface programs {
+  use remote.{output};
+
+  record command {
+    /// A name from the manifest's list, such as "git"; found on PATH.
+    program: string,
+    /// Passed as they are, without a shell.
+    args: list<string>,
+    /// An existing folder, as a full path; none for the user's home folder.
+    cwd: option<string>,
+    /// Set on top of the user's environment.
+    env: list<tuple<string, string>>,
+  }
+
+  enum output-stream { stdout, stderr }
+
+  /// Runs a program to its end with `input` as its standard input. At most
+  /// 10 minutes; each stream is cut at 1 MB. Answered with
+  /// `event.program-done`.
+  run: func(command: command, input: list<u8>, timeout-ms: u32) -> result<u32, string>;
+  /// Starts a program that keeps running and returns its id. What it writes
+  /// arrives as `event.program-output`; `event.program-exited` says it
+  /// ended or couldn't start. It stops with the plugin. At most 8 programs
+  /// at a time, `run` included.
+  start: func(command: command) -> result<u32, string>;
+  /// To a started program's standard input, at most 1 MB.
+  write: func(id: u32, data: list<u8>) -> result<_, string>;
+  /// Closes its standard input, which ends many programs.
+  close-input: func(id: u32);
+  /// Ends it at once.
+  stop: func(id: u32);
+}
+
+/// Permission `terminals`: terminal tabs of the plugin's own, such as a
+/// shell in a container. Hexa draws them like any other, with the plugin's
+/// name.
+interface terminals {
+  use programs.{command};
+
+  variant source {
+    /// The plugin is the other end: `event.terminal-input` brings what the
+    /// user types and `write` shows output, escape sequences included.
+    plugin,
+    /// Permission `programs`: a program on this PC, approved like any
+    /// other, such as `docker exec -it web sh` or `mosh`.
+    program(command),
+    /// Permission `remote.exec`: a command with a terminal on an SSH
+    /// session's server, on a host the user approves, over the session's
+    /// connection. The session's id and the command.
+    remote(tuple<u64, string>),
+  }
+
+  /// Opens a tab in front. `title` is one line of at most 80 characters.
+  /// Answered with `event.terminal-opened` and the session's id, which the
+  /// `sessions` and `terminal` calls take too. At most 8 at a time.
+  open: func(title: string, source: source) -> result<u32, string>;
+  /// Shows output in a terminal with the source `plugin`, at most 1 MB.
+  write: func(session: u64, data: list<u8>) -> result<_, string>;
+  /// Ends a terminal with the source `plugin`. The tab stays and shows the
+  /// message; `sessions.close` closes it.
+  finish: func(session: u64, message: option<string>) -> result<_, string>;
+}
+
+/// The system clipboard, text only.
+interface clipboard {
+  /// Permission `clipboard.write`: replaces what is on it, at most 1 MB.
+  write: func(text: string) -> result<_, string>;
+  /// Permission `clipboard.read`: what is on it now, wherever it was
+  /// copied, only while a Hexa window is in front. Answered with
+  /// `event.clipboard-read`. With this permission the plugin also gets
+  /// `event.copied` for text copied from a terminal.
+  read: func() -> result<u32, string>;
 }
 
 /// Files on the session's server over SFTP, on hosts the user approves.
@@ -361,6 +511,26 @@ interface hosts {
   /// Permission `hosts.read`: every saved host. The answer arrives as
   /// `event.hosts-listed`; it fails while the vault is locked.
   %list: func() -> result<u32, string>;
+
+  /// What `create` and `update` set. In `update`, none keeps what is there;
+  /// `create` needs an address. An empty username or group clears it.
+  record host-change {
+    label: option<string>,
+    address: option<string>,
+    port: option<u16>,
+    username: option<string>,
+    /// By name; made if there is no such group.
+    group: option<string>,
+    tags: option<list<string>>,
+  }
+
+  /// Permission `hosts.edit`: adds, changes or deletes any saved host. Each
+  /// call shows the user exactly what would change and waits for a yes.
+  /// Passwords, keys and jump hosts can't be seen or set. Answered with
+  /// `event.host-edited` and the host's id.
+  create: func(host: host-change) -> result<u32, string>;
+  update: func(id: u64, change: host-change) -> result<u32, string>;
+  remove: func(id: u64) -> result<u32, string>;
 }
 
 /// Permission `network`: HTTPS requests to the hosts listed under
@@ -412,6 +582,10 @@ interface files {
   /// Shows the save dialog for `data`, suggesting `name`; the chosen file
   /// name arrives as `event.file-saved`.
   pick-save: func(name: string, data: list<u8>) -> result<u32, string>;
+
+  /// The private folder's full path, for handing its files to a program
+  /// (see `programs`).
+  folder: func() -> result<string, string>;
 }
 
 /// Permission `secrets.request`: one saved password, each time the user
@@ -427,8 +601,8 @@ interface secrets {
   request-password: func(host: u64, reason: string) -> result<u32, string>;
 }
 
-/// Permission `appearance`: the window's backdrop. Color schemes come from
-/// the `themes` list in `plugin.toml`, not from a call.
+/// Permission `appearance`: how Hexa looks. Color schemes for terminals
+/// come from the `themes` list in `plugin.toml`, not from a call.
 interface appearance {
   enum backdrop { opaque, transparent, blurred, mica, mica-alt }
 
@@ -438,6 +612,89 @@ interface appearance {
   /// Mica and Mica Alt need Windows 11 and look blurred or transparent
   /// elsewhere. Fails for an opacity outside 0.0 to 1.0.
   set-backdrop: func(backdrop: backdrop, opacity: f32) -> result<_, string>;
+
+  /// The window's colors as 0xRRGGBB; none keeps Hexa's. Lighter and darker
+  /// shades for hovering and borders follow from these.
+  record ui-colors {
+    background: option<u32>,
+    text: option<u32>,
+    /// Labels and hints.
+    muted-text: option<u32>,
+    /// The page list at the left.
+    sidebar: option<u32>,
+    /// The tabs at the top.
+    title-bar: option<u32>,
+    /// Fields, cards and plain buttons.
+    surface: option<u32>,
+    /// Menus and dropdowns.
+    menu: option<u32>,
+    border: option<u32>,
+    /// Main buttons, links and what is picked.
+    accent: option<u32>,
+    /// Text on the accent.
+    accent-text: option<u32>,
+  }
+
+  record look {
+    /// With the dark and with the light theme; each may be left out.
+    dark: option<ui-colors>,
+    light: option<ui-colors>,
+    /// An installed font, for everything but terminals.
+    font: option<string>,
+    /// 10 to 24 pixels.
+    font-size: option<f32>,
+    /// How round corners are, 0 to 24 pixels.
+    radius: option<f32>,
+    terminal-font: option<string>,
+    /// 9 to 28.
+    terminal-font-size: option<f32>,
+    /// A color scheme's name, for terminals without one of their own.
+    terminal-scheme: option<string>,
+  }
+
+  /// Restyles every window while the plugin runs; the user's own settings
+  /// stay as they are and come back when it stops. The last plugin to call
+  /// it wins. Fails when text would be hard to read (contrast under 3 to 1)
+  /// or a value is out of range. A font that isn't installed is skipped.
+  set-look: func(look: look) -> result<_, string>;
+  clear-look: func();
+
+  /// Replaces icons everywhere while the plugin runs. Each is a Lucide name
+  /// such as "server" and an SVG from `assets/`, at most 64 KB, drawn in
+  /// the color of its place. At most 200; replaces the earlier list.
+  set-icons: func(icons: list<tuple<string, string>>) -> result<_, string>;
+}
+
+/// Permission `pages`: the list of pages at the left. It lasts while the
+/// plugin runs.
+interface pages {
+  enum page { hosts, keychain, port-forwarding, snippets, known-hosts, logs }
+
+  record page-change {
+    page: page,
+    /// Takes it off the list; Hosts can't be hidden. The command palette
+    /// still opens it.
+    hidden: bool,
+    /// 1 to 40 characters.
+    title: option<string>,
+    /// A Lucide name such as "server".
+    icon: option<string>,
+    /// Shows the plugin's tab with this id in the page's place, with a
+    /// button that goes to Hexa's own page.
+    replaced-by: option<string>,
+  }
+
+  /// A page of the plugin's own, after Hexa's.
+  record new-page {
+    /// The id of a tab set with `ui.set-tab`, whose widgets it shows.
+    tab: string,
+    title: string,
+    icon: string,
+  }
+
+  /// Replaces what the plugin changed before; two empty lists undo it. At
+  /// most 4 new pages. Plugins and Settings always stay as they are.
+  customize: func(changes: list<page-change>, new-pages: list<new-page>) -> result<_, string>;
 }
 
 /// Sent as `event.theme-changed`; no permission.
@@ -504,6 +761,100 @@ interface ui {
     height: u16,
   }
 
+  /// A heading row and rows of cells.
+  record table {
+    columns: list<string>,
+    /// At most 500.
+    rows: list<table-row>,
+  }
+
+  record table-row {
+    /// Sent as `event.click(id)` when the row is clicked; empty for a row
+    /// that isn't clickable.
+    id: string,
+    cells: list<string>,
+  }
+
+  record choice {
+    id: string,
+    label: string,
+  }
+
+  /// A dropdown; a pick arrives as `event.input-changed(id, choice id)`.
+  record select {
+    id: string,
+    label: string,
+    /// At most 200.
+    options: list<choice>,
+    /// The id of the choice shown.
+    selected: option<string>,
+  }
+
+  /// A color that follows the theme, or a fixed one.
+  variant color {
+    text,
+    muted,
+    accent,
+    success,
+    warning,
+    danger,
+    info,
+    /// 0xRRGGBB.
+    rgb(u32),
+  }
+
+  enum text-size { small, normal, large, title }
+
+  /// Text with a style.
+  record label {
+    text: string,
+    color: color,
+    size: text-size,
+    bold: bool,
+    /// In the terminal's font.
+    mono: bool,
+  }
+
+  /// A `bar` in a color.
+  record meter {
+    label: string,
+    value: string,
+    fraction: f32,
+    color: color,
+  }
+
+  enum button-style { normal, primary, danger, quiet }
+
+  record styled-button {
+    id: string,
+    label: string,
+    style: button-style,
+    /// A Lucide name such as "play".
+    icon: option<string>,
+  }
+
+  variant layout {
+    /// Below each other.
+    column,
+    /// Beside each other, sharing the width evenly.
+    row,
+    /// Beside each other, each as wide as it needs, wrapping.
+    flow,
+    /// This many columns, 1 to 6, filled row by row.
+    grid(u8),
+  }
+
+  /// Lays out the widgets up to its `group-end`. Groups nest 6 deep.
+  record group {
+    layout: layout,
+    /// Pixels between the widgets, at most 48.
+    gap: u8,
+    /// Pixels around them, at most 48.
+    padding: u8,
+    background: option<color>,
+    border: option<color>,
+  }
+
   variant widget {
     heading(string),
     text(string),
@@ -518,6 +869,22 @@ interface ui {
     /// At most 100 rows.
     rows(list<row>),
     image(image),
+    /// Markdown: headings, lists, emphasis, code and https links. At most
+    /// 20000 characters; images and HTML aren't shown.
+    markdown(string),
+    table(table),
+    select(select),
+    /// A field that hides what is typed; changes arrive as
+    /// `event.input-changed`. Its value is never put back by Hexa.
+    password(button),
+    /// A field of several lines.
+    text-area(input),
+    label(label),
+    meter(meter),
+    styled-button(styled-button),
+    /// Every start needs its `group-end`; both count as widgets.
+    group-start(group),
+    group-end,
   }
 
   record status-item {
@@ -535,16 +902,115 @@ interface ui {
   /// and dashes); at most 4 panels per plugin and 200 widgets each.
   set-panel: func(id: string, title: string, widgets: list<widget>) -> result<_, string>;
   clear-panel: func(id: string);
+
+  /// Adds or replaces a tab in the title bar, with the same ids and widgets
+  /// as a panel; at most 8 per plugin. It shows once `open-tab` is called
+  /// and stays until the user or `clear-tab` closes it.
+  set-tab: func(id: string, title: string, widgets: list<widget>) -> result<_, string>;
+  /// Brings the tab to the front of the active window.
+  open-tab: func(id: string) -> result<_, string>;
+  clear-tab: func(id: string);
+
+  /// Where a menu item shows.
+  enum menu-place {
+    /// Right-click on a saved host.
+    host,
+    /// Right-click in a terminal.
+    terminal,
+    /// Right-click on a session's tab.
+    tab,
+    /// A button in the title bar.
+    toolbar,
+    /// Right-click on files in the SFTP tab.
+    sftp,
+  }
+
+  record menu-item {
+    /// 1 to 64 characters.
+    id: string,
+    /// At most 40 characters; shown with the plugin's name.
+    label: string,
+    place: menu-place,
+  }
+
+  /// A file or folder in the SFTP tab.
+  record file-pick {
+    /// Its full path.
+    path: string,
+    is-folder: bool,
+    /// On this PC, not on the server.
+    on-this-pc: bool,
+  }
+
+  /// Which item was picked, and on what.
+  record menu-pick {
+    id: string,
+    place: menu-place,
+    /// The host right-clicked, or the session's saved host; for `sftp`, the
+    /// host the tab is connected to.
+    host: option<u64>,
+    /// The session right-clicked, or for `toolbar` the one in front; for
+    /// `sftp`, an open session on the same host.
+    session: option<u64>,
+    /// For `sftp`, what the item was picked on; otherwise empty.
+    files: list<file-pick>,
+  }
+
+  /// Replaces the plugin's menu items: at most 5 per place, 2 in the
+  /// toolbar. Picks arrive as `event.menu-picked`.
+  set-menu: func(items: list<menu-item>) -> result<_, string>;
+  /// Shows the SFTP tab's folders again, after changing files in them.
+  reload-files: func();
   /// Yes/no; the answer arrives as `event.confirmed`.
   confirm: func(title: string, text: string) -> u32;
   /// A line of text; the answer arrives as `event.prompted`.
   prompt: func(title: string, label: string, default: string) -> u32;
 }
 
+/// Permission `network`: long-lived connections to the plugin's servers.
+interface sockets {
+  variant data {
+    /// A WebSocket text message.
+    text(string),
+    /// A WebSocket binary message, or bytes of a TCP or TLS stream.
+    binary(list<u8>),
+  }
+
+  /// Connects to `wss://host/path`, `ws://host/path`, `tls://host:port` or
+  /// `tcp://host:port`. `wss` and `tls` follow the rules of `http.fetch`:
+  /// the host is on the manifest's list, or with `network-ask` the user
+  /// approves its certificate. `ws` and `tcp` aren't encrypted, so they
+  /// need `network-ask` and the user approves every such server. Returns
+  /// the socket's id; `event.socket-opened` says how it went. At most 4 at
+  /// a time.
+  connect: func(url: string) -> result<u32, string>;
+  /// At most 1 MB. Fails for a socket that isn't open.
+  send: func(socket: u32, data: data) -> result<_, string>;
+  close: func(socket: u32);
+}
+
+/// Permission `messages`: talking to other plugins. Hexa fills in the
+/// sender, and only plugins that have this permission receive any.
+interface messages {
+  record message {
+    /// The id of the plugin that sent it.
+    sender: string,
+    topic: string,
+    data: list<u8>,
+  }
+
+  /// To the plugin with this id, if it is running. At most 64 KB.
+  send: func(plugin: string, topic: string, data: list<u8>) -> result<_, string>;
+  /// To every other running plugin with the permission.
+  publish: func(topic: string, data: list<u8>) -> result<_, string>;
+}
+
 /// What Hexa tells a plugin through `on-event`.
 interface events {
   use sessions.{session};
   use remote.{output};
+  use terminal.{line};
+  use programs.{output-stream};
   use hosts.{summary, saved-host};
   use http.{response};
   use files.{picked};
@@ -553,6 +1019,9 @@ interface events {
   use forwards.{rule};
   use snippets.{snippet};
   use theme.{colors};
+  use ui.{menu-pick};
+  use sockets.{data};
+  use messages.{message};
 
   variant event {
     timer(u32),
@@ -617,6 +1086,48 @@ interface events {
     snippet-saved(tuple<u32, result<u64, string>>),
     /// The answer to `snippets.remove`.
     snippet-removed(tuple<u32, result<_, string>>),
+    /// A menu item or toolbar button of the plugin was picked.
+    menu-picked(menu-pick),
+    /// The user closed the plugin's tab with this id.
+    tab-closed(string),
+    /// The answer to `sessions.open`: the new session's id.
+    session-open-done(tuple<u32, result<u64, string>>),
+    /// The answer to `sessions.close`.
+    session-close-done(tuple<u32, result<_, string>>),
+    /// The answer to `hosts.create`, `update` and `remove`: the host's id.
+    host-edited(tuple<u32, result<u64, string>>),
+    /// The socket is open, or why it couldn't be opened.
+    socket-opened(tuple<u32, result<_, string>>),
+    socket-data(tuple<u32, data>),
+    /// The socket closed, with the reason when it wasn't a normal close.
+    socket-closed(tuple<u32, option<string>>),
+    /// Another plugin sent a message.
+    message-received(message),
+    /// The answer to `terminal.intercept`.
+    intercept-done(tuple<u32, result<_, string>>),
+    /// The line changed as the user typed, at most every 30 ms.
+    line-changed(line),
+    /// The user pressed Enter: answer with `terminal.answer-line` and this
+    /// id, within 250 ms.
+    line-entered(tuple<u32, line>),
+    /// The answer to `programs.run`.
+    program-done(tuple<u32, result<output, string>>),
+    program-output(tuple<u32, output-stream, list<u8>>),
+    /// A started program ended, with its exit code if it has one, or
+    /// couldn't start.
+    program-exited(tuple<u32, result<option<s32>, string>>),
+    /// The answer to `terminals.open`: the session's id.
+    terminal-opened(tuple<u32, result<u64, string>>),
+    /// What the user typed into a terminal with the source `plugin`.
+    terminal-input(tuple<u64, list<u8>>),
+    /// Its size in columns and rows: once it shows, then on every change.
+    terminal-resized(tuple<u64, u16, u16>),
+    /// A terminal the plugin opened was closed.
+    terminal-closed(u64),
+    /// The answer to `clipboard.read`; empty when there is no text.
+    clipboard-read(tuple<u32, result<string, string>>),
+    /// Text was copied from a terminal. Goes with `clipboard.read`.
+    copied(string),
   }
 }
 
@@ -641,6 +1152,12 @@ world plugin {
   import http;
   import files;
   import secrets;
+  import sockets;
+  import messages;
+  import programs;
+  import terminals;
+  import clipboard;
+  import pages;
   import ui;
 
   /// Called once after loading.

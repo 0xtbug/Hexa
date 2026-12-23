@@ -2,7 +2,7 @@
 //! public key, and a pretend shell that echoes, answers `whoami` and `size`,
 //! asks for the password on `sudo`, and closes on `exit`. It also serves SFTP from a folder, carries local
 //! (-L/-D) and remote (-R) port forwards, and answers a few exec commands
-//! (see [`exec_answer`]).
+//! (see [`exec_answer`]); `shell` as an exec command is the pretend shell.
 
 #![allow(
     clippy::unwrap_used,
@@ -236,6 +236,13 @@ impl server::Handler for TestServer {
             tokio::spawn(async move { while unread.wait().await.is_some() {} });
         }
         session.channel_success(channel)?;
+        // The pretend shell again, as `docker exec -it … sh` would give.
+        if data == b"shell" || data.starts_with(b"docker exec -it ") {
+            self.shells.insert(channel);
+            let prompt = self.prompt();
+            session.data(channel, prompt.into_bytes())?;
+            return Ok(());
+        }
         let answer = exec_answer(&String::from_utf8_lossy(data));
         let handle = session.handle();
         // The handle respects the channel window, so large output streams
@@ -324,6 +331,13 @@ impl server::Handler for TestServer {
                         out.push_str("\x08 \x08");
                     }
                 }
+                // Ctrl+U clears the line, as in a real shell.
+                '\x15' => {
+                    let typed = std::mem::take(&mut self.line).chars().count();
+                    if !self.at_sudo {
+                        out.push_str(&"\x08 \x08".repeat(typed));
+                    }
+                }
                 '\x03' => {
                     self.line.clear();
                     self.at_sudo = false;
@@ -363,6 +377,8 @@ pub const PROC_OUTPUT: &str = include_str!("test_server/proc.txt");
 /// - `printf-bytes <n>`: n bytes of 0xFF, exit 0.
 /// - `stderr <text>`: `<text>` on stderr, exit 1.
 /// - `cat /proc/stat ...`: [`PROC_OUTPUT`], exit 0.
+/// - `docker ps ...`: two containers, as the format of the Containers
+///   plugin prints them.
 /// - `sleep <ms>`: waits, then exit 0.
 /// - anything else: `unknown command` on stderr, exit 127.
 pub fn exec_answer(command: &str) -> ExecAnswer {
@@ -379,6 +395,13 @@ pub fn exec_answer(command: &str) -> ExecAnswer {
         "printf-bytes" => answer(vec![0xFF; rest.trim().parse().unwrap_or(0)], "", 0),
         "stderr" => answer(Vec::new(), rest, 1),
         "cat" if rest.starts_with("/proc/stat") => answer(PROC_OUTPUT.as_bytes().to_vec(), "", 0),
+        "docker" if rest.starts_with("ps") => answer(
+            b"4f1c22aa90be\tshop-web\tnginx:1.29\tUp 3 days\n\
+              9b07d31e5c44\tshop-db\tpostgres:18\tUp 3 days\n"
+                .to_vec(),
+            "",
+            0,
+        ),
         "sleep" => ExecAnswer {
             delay: Some(std::time::Duration::from_millis(
                 rest.trim().parse().unwrap_or(0),

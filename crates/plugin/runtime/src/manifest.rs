@@ -9,29 +9,29 @@ use std::collections::BTreeMap;
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 
-use crate::Permission;
+use crate::{Category, Permission, valid_icon_name};
 
 /// The plugin API versions this Hexa runs, as `api` in the manifest.
-pub const SUPPORTED_APIS: &[&str] = &["0.7"];
+pub const SUPPORTED_APIS: &[&str] = &["0.9"];
 
 /// Which plugin API, and so which WIT world, a plugin was built for. A new
 /// API version adds a variant here and a folder under `wit/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ApiVersion {
-    V0_7,
+    V0_9,
 }
 
 impl ApiVersion {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            "0.7" => Some(Self::V0_7),
+            "0.9" => Some(Self::V0_9),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::V0_7 => "0.7",
+            Self::V0_9 => "0.9",
         }
     }
 }
@@ -47,6 +47,10 @@ pub struct Manifest {
     pub author: Option<String>,
     pub homepage: Option<String>,
     pub min_hexa: Option<String>,
+    /// What it is for, to find it by in the catalog.
+    pub category: Option<Category>,
+    /// The Lucide icon shown with it, such as `cpu`.
+    pub icon: Option<String>,
     pub permissions: BTreeSet<Permission>,
     /// Terminal color schemes the plugin adds, as paths under `assets/` in
     /// the `themes/terminal.json` format. Needs the `appearance` permission.
@@ -57,6 +61,9 @@ pub struct Manifest {
     /// `network-ask`: the plugin may also reach servers the user approves
     /// one by one, such as a LAN address. Goes with `network`.
     pub network_ask: bool,
+    /// The programs on this PC the plugin may run, such as `git`. Goes with
+    /// the `programs` permission.
+    pub programs: Vec<String>,
 }
 
 /// `plugin.toml` as written, before checking.
@@ -72,12 +79,16 @@ struct Raw {
     author: Option<String>,
     homepage: Option<String>,
     min_hexa: Option<String>,
+    category: Option<String>,
+    icon: Option<String>,
     #[serde(default)]
     themes: Vec<String>,
     #[serde(default)]
     network: Vec<String>,
     #[serde(default)]
     network_ask: bool,
+    #[serde(default)]
+    programs: Vec<String>,
     #[serde(default)]
     permissions: BTreeMap<String, bool>,
 }
@@ -142,6 +153,27 @@ fn network_problems(raw: &Raw) -> Vec<String> {
     problems
 }
 
+/// The problems with `raw`'s program list: it and the `programs`
+/// permission go together, and each entry is a plain name.
+fn program_problems(raw: &Raw) -> Vec<String> {
+    let mut problems: Vec<String> = raw
+        .programs
+        .iter()
+        .filter(|p| !crate::valid_program_name(p))
+        .map(|p| {
+            format!("program {p:?} must be a plain name such as \"git\", without a folder or .exe")
+        })
+        .collect();
+    let permission = raw.permissions.get(Permission::Programs.as_str()) == Some(&true);
+    if permission && raw.programs.is_empty() {
+        problems.push("the \"programs\" permission needs a programs list".into());
+    }
+    if !permission && !raw.programs.is_empty() {
+        problems.push("a programs list needs the \"programs\" permission".into());
+    }
+    problems
+}
+
 /// The problems with `raw`'s theme list: bad paths, and themes without the
 /// `appearance` permission.
 fn theme_problems(raw: &Raw) -> Vec<String> {
@@ -153,6 +185,25 @@ fn theme_problems(raw: &Raw) -> Vec<String> {
     let appearance = raw.permissions.get(Permission::Appearance.as_str()) == Some(&true);
     if !raw.themes.is_empty() && !appearance {
         problems.push("themes need the \"appearance\" permission".into());
+    }
+    problems
+}
+
+/// The problems with how `raw` shows in the catalog.
+fn listing_problems(raw: &Raw) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(category) = &raw.category
+        && Category::parse(category).is_none()
+    {
+        problems.push(format!(
+            "unknown category {category:?}: use one of {}",
+            Category::ALL.map(Category::as_str).join(", ")
+        ));
+    }
+    if let Some(icon) = &raw.icon
+        && !valid_icon_name(icon)
+    {
+        problems.push(format!("{icon:?} is not a Lucide icon name"));
     }
     problems
 }
@@ -200,12 +251,22 @@ impl Manifest {
                 problem
             ));
         }
+        if let Some(problem) = program_problems(&raw).into_iter().next() {
+            anyhow::bail!(hexa_i18n::tf!(
+                "the plugin's programs list is invalid: {}",
+                "daftar program plugin ini tidak valid: {}",
+                problem
+            ));
+        }
         if let Some(problem) = theme_problems(&raw).into_iter().next() {
             anyhow::bail!(hexa_i18n::tf!(
                 "the plugin's themes are invalid: {}",
                 "tema plugin ini tidak valid: {}",
                 problem
             ));
+        }
+        if let Some(problem) = listing_problems(&raw).into_iter().next() {
+            anyhow::bail!(problem);
         }
         let mut permissions = BTreeSet::new();
         for (name, wanted) in raw.permissions {
@@ -225,10 +286,13 @@ impl Manifest {
             author: raw.author,
             homepage: raw.homepage,
             min_hexa: raw.min_hexa,
+            category: raw.category.as_deref().and_then(Category::parse),
+            icon: raw.icon,
             permissions,
             themes: raw.themes,
             network: raw.network,
             network_ask: raw.network_ask,
+            programs: raw.programs,
         })
     }
 
@@ -261,6 +325,8 @@ impl Manifest {
         }
         problems.extend(theme_problems(&raw));
         problems.extend(network_problems(&raw));
+        problems.extend(program_problems(&raw));
+        problems.extend(listing_problems(&raw));
         problems
     }
 
@@ -281,7 +347,7 @@ mod tests {
 id = "dev.example.snow-cat"
 name = "Snow Cat"
 version = "1.0.0"
-api = "0.7"
+api = "0.9"
 description = "Falling snow and a pixel cat."
 author = "Example"
 homepage = "https://example.dev"
@@ -291,6 +357,19 @@ min-hexa = "0.4.0"
 decorations = true
 storage = false
 "#;
+
+    #[test]
+    fn category_and_icon_are_checked() {
+        let with = |line: &str| FULL.replace("[permissions]", &format!("{line}\n[permissions]"));
+        let m = Manifest::parse(&with("category = \"fun\"\nicon = \"cat\"")).unwrap();
+        assert_eq!(
+            (m.category, m.icon.as_deref()),
+            (Some(Category::Fun), Some("cat"))
+        );
+        let problems = Manifest::problems(&with("category = \"games\"\nicon = \"Cat!\""));
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(Manifest::parse(&with("category = \"games\"")).is_err());
+    }
 
     fn with_id(id: &str) -> String {
         FULL.replace("dev.example.snow-cat", id)
@@ -302,7 +381,7 @@ storage = false
         assert_eq!(m.id, "dev.example.snow-cat");
         assert_eq!(m.name, "Snow Cat");
         assert_eq!(m.version, "1.0.0");
-        assert_eq!(m.api, ApiVersion::V0_7);
+        assert_eq!(m.api, ApiVersion::V0_9);
         assert_eq!(m.description, "Falling snow and a pixel cat.");
         assert_eq!(m.author.as_deref(), Some("Example"));
         assert_eq!(m.homepage.as_deref(), Some("https://example.dev"));
@@ -312,10 +391,10 @@ storage = false
 
     #[test]
     fn rejects_other_api_version() {
-        let err = Manifest::parse(&FULL.replace("api = \"0.7\"", "api = \"9.0\""))
+        let err = Manifest::parse(&FULL.replace("api = \"0.9\"", "api = \"9.0\""))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("9.0") && err.contains("0.7"), "{err}");
+        assert!(err.contains("9.0") && err.contains("0.9"), "{err}");
     }
 
     #[test]

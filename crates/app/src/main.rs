@@ -11,6 +11,7 @@ mod logs;
 mod menus;
 mod palette;
 mod panels;
+mod plugin_terminal;
 mod section;
 mod serial;
 mod ssh;

@@ -2,53 +2,67 @@
 //! effects on the UI thread, and offers what the app shows (palette
 //! commands, notifications, decorations, the Plugins page).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-
-mod server;
 
 use anyhow::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use gpui_kit::*;
-use hexa_store::{ForwardRule, NetGrant, Store, SyncedHost};
+use hexa_store::{Store, SyncedHost};
 
+pub use custom::PluginPage;
+pub use programs::ProgramGrant;
+pub use reach::HostField;
 pub use server::ForwardReport;
+pub use terminals::TerminalStart;
 
 use crate::Permission;
-use crate::catalog::{Catalog, CatalogDone, Downloader};
+use crate::catalog::{Catalog, CatalogDone};
 use crate::cert::Probe;
 use crate::decor::DecorState;
 use crate::dev::DevWatcher;
-use crate::exec::{Approval, Capability, GateDecision, GrantKey, HostGate, Pending as ExecPending};
+use crate::exec::{Capability, HostGate};
 use crate::http::{Fetcher, Prober, curl_fetch, curl_probe};
-use crate::registry::{Installed, Pending, Registry};
-use crate::terminal::{OutputTap, Watchers};
+use crate::registry::Registry;
+use crate::terminal::Watchers;
 use crate::ui_state::UiState;
-use crate::worker::{Request, Stats, Status, Worker};
+use crate::worker::{Request, Status, Worker};
 use hexa_plugin_runtime::{
-    Backdrop, Effect, Event, HostCtx, HostEntry, Level, LocalSource, RemoteOutput, SessionInfo,
-    SessionKind, SyncSummary, SystemSource, TraceEntry, WorldState, exec_done_event,
-    password_sent_event, session_activated_event, session_opened_event, synced_event,
-    terminal_output_event, watch_done_event,
+    Effect, Event, HostCtx, HostEntry, Level, LocalSource, RemoteOutput, SessionInfo, SyncSummary,
+    SystemSource, WorldState, exec_done_event, password_sent_event, synced_event,
+    terminal_output_event,
 };
 use hexa_plugin_runtime::{
-    CatalogEntry, FILE_MAX, Fetch, FetchResponse, HTTP_IN_FLIGHT, SUPPORTED_APIS, SavedHostInfo,
-    append_line, credential_event, file_picked_event, file_saved_event, hosts_listed_event,
-    http_done_event, input_sent_event, newer, parse_schemes, theme_changed_event,
+    FILE_MAX, SavedHostInfo, append_line, credential_event, file_picked_event, file_saved_event,
+    hosts_listed_event, http_done_event, parse_schemes, theme_changed_event,
 };
 use hexa_session::WeakConnection;
 
-/// What a request to a server the user denied gets.
-fn denied(origin: &str) -> String {
-    format!("the user denied access to {origin}")
-}
+mod custom;
+mod event;
+mod lines;
+mod manage;
+mod net;
+mod programs;
+mod reach;
+mod server;
+mod sessions;
+mod terminals;
+mod updates;
+
+pub use event::PluginHostEvent;
+use net::{FetchResult, ProbeResult, ServerKey, Waiting};
 
 /// How often the host collects what plugins produced.
 const POLL: Duration = Duration::from_millis(50);
+
+/// The same while the user is waiting for a plugin: typing in its terminal
+/// or on a line it looks at, or for a program's output.
+const POLL_BUSY: Duration = Duration::from_millis(10);
 
 /// How often development folders are checked for a new build.
 const DEV_CHECK: Duration = Duration::from_millis(500);
@@ -100,139 +114,6 @@ impl CommandBook {
     }
 }
 
-/// What the host tells the window.
-#[derive(Clone, Debug)]
-pub enum PluginHostEvent {
-    /// Show a notification.
-    Notify(Level, String),
-    /// Ask the user yes or no; answer with [`PluginHost::answer_confirm`].
-    Confirm {
-        plugin_id: String,
-        plugin_name: String,
-        id: u32,
-        title: String,
-        text: String,
-    },
-    /// Ask the user for a line of text; answer with
-    /// [`PluginHost::answer_prompt`].
-    Prompt {
-        plugin_id: String,
-        plugin_name: String,
-        id: u32,
-        title: String,
-        label: String,
-        default: String,
-    },
-    /// Ask whether the plugin may use `capability` on a server; answer
-    /// with [`PluginHost::answer_host`].
-    ApproveHost {
-        plugin_id: String,
-        plugin_name: String,
-        host_label: String,
-        key: GrantKey,
-        capability: Capability,
-        /// What the session is: a local shell or serial port gets its own
-        /// warning, and only "once".
-        kind: SessionKind,
-    },
-    /// A plugin with `network-ask` wants a server the user hasn't answered
-    /// for; answer with [`PluginHost::answer_server`].
-    ApproveServer {
-        plugin_id: String,
-        plugin_name: String,
-        /// `host:port`.
-        origin: String,
-        /// The SHA-256 of the server's certificate, `AB:CD:…`.
-        fingerprint: String,
-    },
-    /// Type the session's login password at its prompt; answer with
-    /// [`PluginHost::answer_password`]. Only sent for a watched session.
-    SendPassword {
-        plugin_id: String,
-        request: u32,
-        session: u64,
-    },
-    /// A plugin's `hosts.sync` changed the host list: tell the user and
-    /// show the new hosts. The host already answered the plugin.
-    HostsSynced {
-        plugin_name: String,
-        summary: SyncSummary,
-    },
-    /// A plugin set the window backdrop: save it as the user's setting and
-    /// apply it to every window. `opacity` is already checked.
-    SetBackdrop {
-        plugin_name: String,
-        backdrop: Backdrop,
-        opacity: f32,
-    },
-    /// Type `text` into the session; answer with
-    /// [`PluginHost::answer_input`]. Sent once the user allowed the host.
-    SendInput {
-        plugin_id: String,
-        request: u32,
-        session: u64,
-        text: String,
-    },
-    /// Show the open dialog; answer with [`PluginHost::answer_pick_open`].
-    PickOpen {
-        plugin_id: String,
-        plugin_name: String,
-        request: u32,
-        title: String,
-    },
-    /// Show the save dialog for `data`; answer with
-    /// [`PluginHost::answer_pick_save`].
-    PickSave {
-        plugin_id: String,
-        plugin_name: String,
-        request: u32,
-        name: String,
-        data: Vec<u8>,
-    },
-    /// The catalog package for `id` was downloaded and checked; the
-    /// Plugins page that asked for it installs it from `path`.
-    PackageReady { id: String, path: PathBuf },
-    /// Ask the user whether the plugin may have this saved host's
-    /// password; answer with [`PluginHost::answer_credential`].
-    RequestPassword {
-        plugin_id: String,
-        plugin_name: String,
-        request: u32,
-        host_id: i64,
-        host_label: String,
-        reason: String,
-    },
-    /// Start or stop a saved rule. The window that can do it takes the
-    /// request with [`PluginHost::take_switch`] and answers with
-    /// [`PluginHost::answer_switch`]; if none does, the host answers.
-    SwitchForward {
-        plugin_id: String,
-        request: u32,
-        rule: ForwardRule,
-        on: bool,
-    },
-    /// A plugin asked how the forwards are doing: every window reports its
-    /// own with [`PluginHost::report_forwards`] while it handles this.
-    ReportForwards,
-    /// A plugin added, changed or removed snippets: show them.
-    SnippetsChanged,
-    /// Ask the user whether to save a rule a plugin suggests; answer with
-    /// [`PluginHost::answer_new_forward`].
-    ConfirmForward {
-        plugin_id: String,
-        plugin_name: String,
-        request: u32,
-        host_label: String,
-        rule: ForwardRule,
-    },
-}
-
-/// A finished `http.fetch`: plugin id, request id, result.
-type FetchResult = (String, u32, Result<FetchResponse, String>);
-/// A plugin, and a server (`host:port`) the user hasn't answered for yet.
-type ServerKey = (String, String);
-type ProbeResult = (ServerKey, Result<Probe, String>);
-
 /// A finished command: plugin id, request id, result.
 type ExecResult = (String, u32, Result<RemoteOutput, String>);
 
@@ -276,12 +157,18 @@ pub struct PluginHost {
     /// Certificates read for servers the user is asked about.
     probe_done: (mpsc::Sender<ProbeResult>, mpsc::Receiver<ProbeResult>),
     /// Requests waiting for the user to answer for their server.
-    server_waiting: HashMap<ServerKey, Vec<(u32, Fetch)>>,
+    server_waiting: HashMap<ServerKey, Vec<Waiting>>,
     /// Servers being asked about, with the key that will be pinned.
     server_asking: HashMap<ServerKey, Probe>,
     /// Servers the user denied, until the plugin restarts.
     server_denied: HashSet<ServerKey>,
     servers: server::Servers,
+    reach: reach::Reach,
+    lines: lines::Lines,
+    terminals: terminals::Terminals,
+    programs: programs::ProgramState,
+    custom: custom::Custom,
+    updates: updates::Updates,
 }
 
 impl EventEmitter<PluginHostEvent> for PluginHost {}
@@ -320,12 +207,22 @@ impl PluginHost {
             server_asking: HashMap::new(),
             server_denied: HashSet::new(),
             servers: server::Servers::default(),
+            reach: reach::Reach::default(),
+            lines: lines::Lines::default(),
+            terminals: terminals::Terminals::default(),
+            programs: programs::ProgramState::default(),
+            custom: custom::Custom::default(),
+            updates: updates::Updates::default(),
         };
+        host.load_custom();
         host.rescan();
         host.kv_sent = host.store.can_read_sealed();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(POLL).await;
+                let Ok(wait) = this.read_with(cx, |host, _| host.poll_gap()) else {
+                    return;
+                };
+                cx.background_executor().timer(wait).await;
                 if this.update(cx, |host, cx| host.poll(cx)).is_err() {
                     return;
                 }
@@ -333,6 +230,13 @@ impl PluginHost {
         })
         .detach();
         host
+    }
+
+    fn poll_gap(&self) -> Duration {
+        let busy = self.programs.engine.busy()
+            || self.terminals.busy()
+            || !self.lines.sessions().is_empty();
+        if busy { POLL_BUSY } else { POLL }
     }
 
     /// Reads the plugin folders again without touching running plugins.
@@ -388,6 +292,7 @@ impl PluginHost {
                 .contains(&Permission::LocalStats)
                 .then(|| SystemSource::shared() as Arc<dyn LocalSource>),
             network: plugin.manifest.network_rules(),
+            programs: plugin.manifest.programs.clone(),
             files_dir: plugin
                 .granted()
                 .contains(&Permission::Files)
@@ -476,7 +381,17 @@ impl PluginHost {
         self.gate.forget_plugin(id);
         self.watchers.forget_plugin(id);
         self.forget_servers(id);
+        self.forget_reach(id);
+        self.forget_own(id);
         self.dev_watcher.unwatch(id);
+    }
+
+    /// Lets go of the plugin's terminals, lines, programs and look.
+    fn forget_own(&mut self, id: &str) {
+        self.lines.forget_plugin(id);
+        self.terminals.forget_plugin(id);
+        self.programs.forget_plugin(id);
+        self.custom.forget_plugin(id);
     }
 
     fn name_of(&self, id: &str) -> String {
@@ -490,6 +405,8 @@ impl PluginHost {
         // Before new requests are read, so every window has had its turn at
         // the ones sent out in an earlier poll.
         self.settle_forwards();
+        self.settle_opens();
+        self.settle_terminals(cx);
         let mut changed = false;
         let ids: Vec<String> = self.workers.keys().cloned().collect();
         for id in ids {
@@ -515,7 +432,9 @@ impl PluginHost {
                     }
                     Effect::Decor(change) => self.decor.apply(&id, change),
                     Effect::Command(_) => {}
-                    Effect::Status(..) | Effect::Panel(..) => self.ui.apply(&id, &name, &effect),
+                    Effect::Status(..) | Effect::Panel(..) | Effect::Tab(..) | Effect::Menu(_) => {
+                        self.ui.apply(&id, &name, &effect)
+                    }
                     Effect::Confirm {
                         id: dialog,
                         title,
@@ -648,6 +567,35 @@ impl PluginHost {
                     } => {
                         self.remove_snippet(&id, request, snippet, cx);
                     }
+                    Effect::OpenTab(_)
+                    | Effect::Highlights(_)
+                    | Effect::OpenSession { .. }
+                    | Effect::CloseSession { .. }
+                    | Effect::EditHost { .. }
+                    | Effect::SocketConnect { .. }
+                    | Effect::SocketSend { .. }
+                    | Effect::SocketClose { .. }
+                    | Effect::Message { .. } => self.apply_reach(&id, &name, effect, cx),
+                    Effect::OpenTerminal { .. }
+                    | Effect::TerminalWrite { .. }
+                    | Effect::TerminalFinish { .. }
+                    | Effect::Intercept { .. }
+                    | Effect::StopIntercept { .. }
+                    | Effect::AnswerLine { .. }
+                    | Effect::Suggest { .. }
+                    | Effect::ClipboardWrite(_)
+                    | Effect::ClipboardRead { .. }
+                    | Effect::RunProgram { .. }
+                    | Effect::StartProgram { .. }
+                    | Effect::ProgramWrite { .. }
+                    | Effect::ProgramCloseInput { .. }
+                    | Effect::ProgramStop { .. }
+                    | Effect::Look(_)
+                    | Effect::Icons(_)
+                    | Effect::Pages(_)
+                    | Effect::ReloadFiles => {
+                        self.apply_own(&id, &name, effect, cx);
+                    }
                 }
             }
             if self.seen.get(&id) != Some(&status) {
@@ -659,6 +607,8 @@ impl PluginHost {
                     self.gate.forget_plugin(&id);
                     self.watchers.forget_plugin(&id);
                     self.forget_servers(&id);
+                    self.forget_reach(&id);
+                    self.forget_own(&id);
                     cx.emit(PluginHostEvent::Notify(
                         Level::Error,
                         hexa_i18n::tf!("{} stopped: {}", "{} berhenti: {}", name, reason),
@@ -670,23 +620,35 @@ impl PluginHost {
         for (plugin_id, session, text) in self.watchers.take_ready(Instant::now()) {
             self.send_event(&plugin_id, terminal_output_event(session, text));
         }
+        self.tell_update_news(cx);
         for done in self.catalog.poll() {
             changed = true;
             match done {
-                CatalogDone::Refreshed => {}
+                CatalogDone::Refreshed => self.index_refreshed(cx),
+                CatalogDone::Page => {}
                 CatalogDone::Ready { id, path } => {
-                    cx.emit(PluginHostEvent::PackageReady { id, path });
+                    if !self.update_arrived(&id, Ok(&path), cx) {
+                        cx.emit(PluginHostEvent::PackageReady { id, path });
+                    }
                 }
-                CatalogDone::Failed { id, error } => cx.emit(PluginHostEvent::Notify(
-                    Level::Error,
-                    hexa_i18n::tf!("{}: {}", "{}: {}", id, error),
-                )),
+                CatalogDone::Failed { id, error } => {
+                    if !self.update_arrived(&id, Err(&error), cx) {
+                        cx.emit(PluginHostEvent::Notify(
+                            Level::Error,
+                            hexa_i18n::tf!("{}: {}", "{}: {}", id, error),
+                        ));
+                    }
+                }
             }
         }
         for (plugin_id, request, session, text) in std::mem::take(&mut self.allowed_input) {
             self.start_input(&plugin_id, request, session, text, cx);
         }
         self.finish_server_work(cx);
+        self.finish_sockets();
+        self.finish_programs();
+        self.settle_lines(cx);
+        self.settle_custom(cx);
         let fetched: Vec<FetchResult> = self.fetch_done.1.try_iter().collect();
         for (plugin_id, request, result) in fetched {
             if let Some(n) = self.fetching.get_mut(&plugin_id) {
@@ -735,160 +697,60 @@ impl PluginHost {
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "one effect's fields")]
-    fn request_exec(
-        &mut self,
-        plugin_id: &str,
-        plugin_name: &str,
-        request: u32,
-        session: u64,
-        command: &str,
-        timeout_ms: u32,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(info) = self.sessions.iter().find(|s| s.id == session).cloned() else {
-            self.send_event(
-                plugin_id,
-                exec_done_event(request, Err("the session is closed".into())),
-            );
-            return;
-        };
-        match self
-            .gate
-            .request(plugin_id, request, &info, command, timeout_ms)
-        {
-            GateDecision::Run => self.spawn_exec(ExecPending {
-                plugin_id: plugin_id.to_string(),
+    /// Handles the effects about the plugin's own terminals and programs,
+    /// typed lines, the clipboard, and Hexa's look and pages.
+    fn apply_own(&mut self, id: &str, name: &str, effect: Effect, cx: &mut Context<Self>) {
+        match effect {
+            Effect::OpenTerminal {
                 request,
-                session,
-                command: command.to_string(),
+                title,
+                source,
+            } => self.request_terminal(id, name, request, title, source, cx),
+            Effect::TerminalWrite { session, data } => self.write_terminal(id, session, data, cx),
+            Effect::TerminalFinish { session, message } => {
+                self.finish_terminal(id, session, message, cx);
+            }
+            Effect::Intercept { request, session } => {
+                self.request_intercept(id, name, request, session, cx);
+            }
+            Effect::StopIntercept { session } => self.stop_intercept(id, session),
+            Effect::AnswerLine { id: line, answer } => self.answer_line(id, line, answer),
+            Effect::Suggest { session, text } => {
+                if self.lines.is_watching(id, session)
+                    && self.lines.suggest(id, session, text.is_some())
+                {
+                    cx.emit(PluginHostEvent::Suggest { session, text });
+                }
+            }
+            Effect::ClipboardWrite(text) => Self::write_clipboard(text, cx),
+            Effect::ClipboardRead { request } => self.read_clipboard(id, request, cx),
+            Effect::RunProgram {
+                id: run,
+                command,
+                input,
                 timeout_ms,
-            }),
-            GateDecision::Ask { host_label } => cx.emit(PluginHostEvent::ApproveHost {
-                plugin_id: plugin_id.to_string(),
-                plugin_name: plugin_name.to_string(),
-                host_label,
-                key: GrantKey::of(&info),
-                kind: info.kind,
-                capability: Capability::RemoteExec,
-            }),
-            GateDecision::Queue => {}
+            } => {
+                let call = programs::Call::Run {
+                    id: run,
+                    command,
+                    input,
+                    timeout: Duration::from_millis(u64::from(timeout_ms)),
+                };
+                self.request_program(id, name, call, cx);
+            }
+            Effect::StartProgram { id: run, command } => {
+                let call = programs::Call::Start { id: run, command };
+                self.request_program(id, name, call, cx);
+            }
+            Effect::ProgramWrite { id: run, data } => self.write_program(id, run, data),
+            Effect::ProgramCloseInput { id: run } => self.programs.engine.close_input(id, run),
+            Effect::ProgramStop { id: run } => self.stop_program(id, run),
+            Effect::Look(look) => self.custom.set_look(id, look.map(|l| *l)),
+            Effect::Icons(icons) => self.custom.set_icons(id, icons),
+            Effect::Pages(pages) => self.custom.set_pages(id, pages),
+            Effect::ReloadFiles => cx.emit(PluginHostEvent::ReloadFiles),
+            _ => {}
         }
-    }
-
-    fn spawn_exec(&self, pending: ExecPending) {
-        let connection = self.connections.get(&pending.session).cloned();
-        let done = self.exec_done.0.clone();
-        hexa_session::runtime().spawn(async move {
-            let result = crate::exec::run(connection, pending.command, pending.timeout_ms).await;
-            let _ = done.send((pending.plugin_id, pending.request, result));
-        });
-    }
-
-    /// The user answered an [`PluginHostEvent::ApproveHost`] dialog.
-    pub fn answer_host(
-        &mut self,
-        plugin_id: &str,
-        capability: Capability,
-        key: GrantKey,
-        approval: Approval,
-    ) {
-        if let (Approval::Always, GrantKey::Host(host)) = (approval, key)
-            && self.workers.contains_key(plugin_id)
-        {
-            let _ = self.store.grant_host(plugin_id, host, capability.as_str());
-        }
-        let answered = self.gate.answer(plugin_id, capability, key, approval);
-        for pending in answered.denied {
-            self.send_event(
-                plugin_id,
-                exec_done_event(pending.request, Err("denied by the user".into())),
-            );
-        }
-        for pending in answered.run {
-            self.spawn_exec(pending);
-        }
-        for (request, _) in answered.watch_denied {
-            self.send_event(
-                plugin_id,
-                watch_done_event(request, Err("denied by the user".into())),
-            );
-        }
-        for (request, session) in answered.watch_allowed {
-            self.start_watch(plugin_id, request, session);
-        }
-        for request in answered.input_denied {
-            self.send_event(
-                plugin_id,
-                input_sent_event(request, Err("denied by the user".into())),
-            );
-        }
-        // Sent on the next poll, which can emit to the app.
-        for (request, session, text) in answered.input_allowed {
-            self.allowed_input
-                .push((plugin_id.to_string(), request, session, text));
-        }
-        self.release_ops(plugin_id, answered.ops_allowed, answered.ops_denied);
-    }
-
-    #[allow(clippy::too_many_arguments, reason = "one effect's fields")]
-    fn request_input(
-        &mut self,
-        plugin_id: &str,
-        plugin_name: &str,
-        request: u32,
-        session: u64,
-        text: String,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(info) = self.sessions.iter().find(|s| s.id == session).cloned() else {
-            self.send_event(
-                plugin_id,
-                input_sent_event(request, Err("the session is closed".into())),
-            );
-            return;
-        };
-        match self.gate.request_input(plugin_id, request, &info, &text) {
-            GateDecision::Run => self.start_input(plugin_id, request, session, text, cx),
-            GateDecision::Ask { host_label } => cx.emit(PluginHostEvent::ApproveHost {
-                plugin_id: plugin_id.to_string(),
-                plugin_name: plugin_name.to_string(),
-                host_label,
-                key: GrantKey::of(&info),
-                kind: info.kind,
-                capability: Capability::TerminalWrite,
-            }),
-            GateDecision::Queue => {}
-        }
-    }
-
-    /// Hands allowed input to the window holding the session.
-    fn start_input(
-        &mut self,
-        plugin_id: &str,
-        request: u32,
-        session: u64,
-        text: String,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.sessions.iter().any(|s| s.id == session) {
-            self.send_event(
-                plugin_id,
-                input_sent_event(request, Err("the session is closed".into())),
-            );
-            return;
-        }
-        cx.emit(PluginHostEvent::SendInput {
-            plugin_id: plugin_id.to_string(),
-            request,
-            session,
-            text,
-        });
-    }
-
-    /// The app typed (or couldn't type) a plugin's input.
-    pub fn answer_input(&self, plugin_id: &str, request: u32, result: Result<(), String>) {
-        self.send_event(plugin_id, input_sent_event(request, result));
     }
 
     /// Every saved host without credentials, for `hosts.list`.
@@ -916,147 +778,6 @@ impl PluginHost {
                 tags: h.tags,
             })
             .collect())
-    }
-
-    /// Replaces how `http.fetch` runs, for tests.
-    pub fn set_fetcher(&mut self, fetcher: Fetcher) {
-        self.fetcher = fetcher;
-    }
-
-    fn spawn_fetch(&mut self, plugin_id: &str, request: u32, mut fetch: Fetch) {
-        let in_flight = self.fetching.entry(plugin_id.to_string()).or_default();
-        if *in_flight >= HTTP_IN_FLIGHT {
-            self.send_event(
-                plugin_id,
-                http_done_event(
-                    request,
-                    Err(format!("at most {HTTP_IN_FLIGHT} requests at a time")),
-                ),
-            );
-            return;
-        }
-        // Counted from here, waiting for the user included, until it ends.
-        *in_flight += 1;
-        let Some(origin) = fetch.origin.clone() else {
-            return self.run_fetch(plugin_id, request, fetch);
-        };
-        let key = (plugin_id.to_string(), origin.clone());
-        if self.server_denied.contains(&key) {
-            return self.fetch_failed(plugin_id, request, &denied(&origin));
-        }
-        // The grants are sealed: with the vault locked, no server is known.
-        if !self.store.can_read_sealed() {
-            return self.fetch_failed(plugin_id, request, "the vault is locked");
-        }
-        let pinned = self
-            .store
-            .net_grants(plugin_id)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|g| g.origin == origin);
-        if let Some(grant) = pinned {
-            fetch.pin = Some(grant.pin);
-            return self.run_fetch(plugin_id, request, fetch);
-        }
-        let waiting = self.server_waiting.entry(key.clone()).or_default();
-        waiting.push((request, fetch));
-        if waiting.len() > 1 {
-            // Its certificate is already being read, or the user asked.
-            return;
-        }
-        append_line(
-            &self.registry.log_path(plugin_id),
-            &format!("http: reading the certificate of {origin}"),
-        );
-        let prober = self.prober.clone();
-        let done = self.probe_done.0.clone();
-        std::thread::spawn(move || {
-            let result = prober(&key.1);
-            let _ = done.send((key, result));
-        });
-    }
-
-    /// Runs an allowed request on its own thread.
-    fn run_fetch(&self, plugin_id: &str, request: u32, fetch: Fetch) {
-        append_line(
-            &self.registry.log_path(plugin_id),
-            &format!("http: {} {}", fetch.method, fetch.url),
-        );
-        let fetcher = self.fetcher.clone();
-        let done = self.fetch_done.0.clone();
-        let plugin_id = plugin_id.to_string();
-        std::thread::spawn(move || {
-            let result = fetcher(&fetch);
-            let _ = done.send((plugin_id, request, result));
-        });
-    }
-
-    /// Ends a counted request that never ran.
-    fn fetch_failed(&mut self, plugin_id: &str, request: u32, why: &str) {
-        if let Some(n) = self.fetching.get_mut(plugin_id) {
-            *n = n.saturating_sub(1);
-        }
-        self.send_event(plugin_id, http_done_event(request, Err(why.to_string())));
-    }
-
-    fn fail_waiting(&mut self, key: &ServerKey, why: &str) {
-        for (request, _) in self.server_waiting.remove(key).unwrap_or_default() {
-            self.fetch_failed(&key.0, request, why);
-        }
-    }
-
-    /// The user's answer for a server a plugin asked to reach: allowing
-    /// pins its key and runs the waiting requests; denying fails them and
-    /// later ones until the plugin restarts.
-    pub fn answer_server(&mut self, plugin_id: &str, origin: &str, allow: bool) {
-        let key = (plugin_id.to_string(), origin.to_string());
-        let Some(probe) = self.server_asking.remove(&key) else {
-            return;
-        };
-        if !allow {
-            self.server_denied.insert(key.clone());
-            append_line(
-                &self.registry.log_path(plugin_id),
-                &format!("http: the user denied {origin}"),
-            );
-            return self.fail_waiting(&key, &denied(origin));
-        }
-        if let Err(err) = self.store.grant_net(plugin_id, origin, &probe.pin) {
-            return self.fail_waiting(&key, &format!("couldn't save the server: {err:#}"));
-        }
-        append_line(
-            &self.registry.log_path(plugin_id),
-            &format!("http: the user allowed {origin} ({})", probe.fingerprint),
-        );
-        for (request, mut fetch) in self.server_waiting.remove(&key).unwrap_or_default() {
-            fetch.pin = Some(probe.pin.clone());
-            self.run_fetch(plugin_id, request, fetch);
-        }
-    }
-
-    /// Servers the user allowed the plugin to reach, for the Plugins page.
-    pub fn server_grants(&self, plugin_id: &str) -> Vec<NetGrant> {
-        self.store.net_grants(plugin_id).unwrap_or_default()
-    }
-
-    pub fn revoke_server(&mut self, plugin_id: &str, grant: i64, cx: &mut Context<Self>) {
-        if let Err(err) = self.store.revoke_net(plugin_id, grant) {
-            cx.emit(PluginHostEvent::Notify(Level::Error, format!("{err:#}")));
-        }
-        cx.notify();
-    }
-
-    /// Drops what the plugin was waiting for or was refused, when it stops.
-    fn forget_servers(&mut self, plugin_id: &str) {
-        self.server_waiting.retain(|(p, _), _| p != plugin_id);
-        self.server_asking.retain(|(p, _), _| p != plugin_id);
-        self.server_denied.retain(|(p, _)| p != plugin_id);
-        self.servers.forget_plugin(plugin_id);
-    }
-
-    /// Replaces how certificates are read; tests use a fake.
-    pub fn set_prober(&mut self, prober: Prober) {
-        self.prober = prober;
     }
 
     #[allow(clippy::too_many_arguments, reason = "one effect's fields")]
@@ -1123,53 +844,6 @@ impl PluginHost {
         self.send_event(plugin_id, file_saved_event(request, result));
     }
 
-    fn request_watch(
-        &mut self,
-        plugin_id: &str,
-        plugin_name: &str,
-        request: u32,
-        session: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(info) = self.sessions.iter().find(|s| s.id == session).cloned() else {
-            self.send_event(
-                plugin_id,
-                watch_done_event(request, Err("the session is closed".into())),
-            );
-            return;
-        };
-        match self.gate.request_watch(plugin_id, request, &info) {
-            GateDecision::Run => self.start_watch(plugin_id, request, session),
-            GateDecision::Ask { host_label } => cx.emit(PluginHostEvent::ApproveHost {
-                plugin_id: plugin_id.to_string(),
-                plugin_name: plugin_name.to_string(),
-                host_label,
-                key: GrantKey::of(&info),
-                kind: info.kind,
-                capability: Capability::TerminalRead,
-            }),
-            GateDecision::Queue => {}
-        }
-    }
-
-    /// Starts sending the session's output to the plugin.
-    fn start_watch(&mut self, plugin_id: &str, request: u32, session: u64) {
-        if !self.sessions.iter().any(|s| s.id == session) {
-            self.send_event(
-                plugin_id,
-                watch_done_event(request, Err("the session is closed".into())),
-            );
-            return;
-        }
-        self.watchers.watch(plugin_id, session);
-        self.send_event(plugin_id, watch_done_event(request, Ok(())));
-    }
-
-    /// The app tried to type the password for a [`PluginHostEvent::SendPassword`].
-    pub fn answer_password(&self, plugin_id: &str, request: u32, result: Result<(), String>) {
-        self.send_event(plugin_id, password_sent_event(request, result));
-    }
-
     /// Runs a plugin's `hosts.sync` on the store. New hosts connect
     /// through the saved host of session `via`, none for a quick
     /// connection. Done here rather than in a window, so the plugin gets
@@ -1215,108 +889,6 @@ impl PluginHost {
             });
         }
         self.send_event(plugin_id, synced_event(request, result));
-    }
-
-    /// Sessions some plugin watches. The app puts [`Self::output_tap`] on
-    /// these sessions' terminals and takes it off the others.
-    pub fn watched_sessions(&self) -> HashSet<u64> {
-        self.watchers.sessions()
-    }
-
-    /// What the app puts on a watched session's terminal.
-    pub fn output_tap(&self, session: u64) -> OutputTap {
-        self.watchers.tap(session)
-    }
-
-    /// The app's open sessions changed (or the active one did). Plugins
-    /// with the `sessions` permission get the new list and events.
-    pub fn set_sessions(
-        &mut self,
-        active: Option<u64>,
-        list: Vec<SessionInfo>,
-        connections: HashMap<u64, WeakConnection>,
-    ) {
-        let mut events = Vec::new();
-        for session in &list {
-            if !self.sessions.iter().any(|s| s.id == session.id) {
-                events.push(session_opened_event(session));
-            }
-        }
-        for session in &self.sessions {
-            if !list.iter().any(|s| s.id == session.id) {
-                events.push(Event::SessionClosed(session.id));
-            }
-        }
-        if active != self.active_session {
-            events.push(session_activated_event(
-                active.and_then(|id| list.iter().find(|s| s.id == id)),
-            ));
-        }
-        let changed = !events.is_empty() || list != self.sessions;
-        self.sessions = list;
-        self.active_session = active;
-        self.connections = connections;
-        for event in &events {
-            if let Event::SessionClosed(session) = event {
-                self.watchers.forget_session(*session);
-                self.gate.forget_session(*session);
-            }
-        }
-        if !changed {
-            return;
-        }
-        for (id, worker) in &self.workers {
-            let allowed = self
-                .registry
-                .get(id)
-                .is_some_and(|p| p.granted().contains(&Permission::Sessions));
-            if !allowed {
-                continue;
-            }
-            worker.send(Request::Sessions {
-                active: self.active_session,
-                list: self.sessions.clone(),
-            });
-            for event in &events {
-                worker.send(Request::Event(event.clone()));
-            }
-        }
-    }
-
-    /// Saved hosts the plugin may use `capability` on, with their names.
-    pub fn host_grants(&self, plugin_id: &str, capability: Capability) -> Vec<(i64, String)> {
-        let hosts = self.store.hosts().unwrap_or_default();
-        self.store
-            .host_grants(plugin_id, capability.as_str())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|id| {
-                let name = hosts
-                    .iter()
-                    .find(|h| h.id == id)
-                    .map_or_else(|| format!("#{id}"), |h| h.label.clone());
-                (id, name)
-            })
-            .collect()
-    }
-
-    pub fn revoke_host(
-        &mut self,
-        plugin_id: &str,
-        capability: Capability,
-        host_id: i64,
-    ) -> Result<()> {
-        self.store
-            .revoke_host(plugin_id, host_id, capability.as_str())?;
-        self.gate.revoke(plugin_id, capability, host_id);
-        for session in self.sessions.iter().filter(|s| s.host_id == Some(host_id)) {
-            if capability == Capability::TerminalRead {
-                // Stops at once, unsent output included.
-                self.watchers.unwatch(plugin_id, session.id);
-            }
-            self.gate.forget_once(plugin_id, capability, session.id);
-        }
-        Ok(())
     }
 
     /// Status items and panels the plugins show.
@@ -1387,229 +959,6 @@ impl PluginHost {
     pub fn restart(&mut self, id: &str, cx: &mut Context<Self>) {
         self.start(id);
         cx.notify();
-    }
-
-    pub fn installed(&self) -> &[Installed] {
-        self.registry.installed()
-    }
-
-    /// Folders that couldn't be read as plugins, with the reason.
-    pub fn problems(&self) -> &[(PathBuf, String)] {
-        &self.problems
-    }
-
-    /// `None` for a disabled plugin.
-    pub fn status(&self, id: &str) -> Option<Status> {
-        self.workers.get(id).map(Worker::status)
-    }
-
-    pub fn stats(&self, id: &str) -> Option<Stats> {
-        self.workers.get(id).map(Worker::stats)
-    }
-
-    pub fn prepare_install(&self, source: &Path) -> Result<Pending> {
-        self.registry.prepare_install(source)
-    }
-
-    /// Installs an approved plugin and starts it.
-    pub fn commit_install(
-        &mut self,
-        pending: Pending,
-        approved: BTreeSet<Permission>,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        let id = pending.manifest.id.clone();
-        self.stop(&id);
-        self.registry
-            .commit_install(pending, approved, &self.store)?;
-        self.start(&id);
-        cx.notify();
-        Ok(())
-    }
-
-    /// Removes an installed plugin, or unloads a development one (an
-    /// installed plugin it shadowed comes back).
-    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
-        let dev = self.registry.get(id).is_some_and(|p| p.dev);
-        self.stop(id);
-        self.registry.remove(id, &self.store)?;
-        if !dev {
-            // Its private folder goes with it; a dev unload keeps it for the
-            // installed copy.
-            let folder = self.plugin_data.join(id);
-            if folder.exists() {
-                std::fs::remove_dir_all(&folder)?;
-            }
-        }
-        if dev {
-            self.scan();
-            if self.registry.get(id).is_some_and(|p| p.record.enabled) {
-                self.start(id);
-            }
-        }
-        cx.notify();
-        Ok(())
-    }
-
-    pub fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) -> Result<()> {
-        self.registry.set_enabled(id, enabled, &self.store)?;
-        if enabled {
-            self.start(id);
-        } else {
-            self.stop(id);
-        }
-        cx.notify();
-        Ok(())
-    }
-
-    /// Development plugins were built again: restart them. One that now
-    /// asks for more permissions stays off until it is turned on again,
-    /// which asks the user.
-    fn reload_dev(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        self.scan();
-        for id in ids {
-            let name = self.name_of(id);
-            if self.registry.ungranted(id).is_empty() {
-                self.start(id);
-                cx.emit(PluginHostEvent::Notify(
-                    Level::Info,
-                    hexa_i18n::tf!("{} reloaded", "{} dimuat ulang", name),
-                ));
-                continue;
-            }
-            self.stop(id);
-            let _ = self.registry.set_enabled(id, false, &self.store);
-            cx.emit(PluginHostEvent::Notify(
-                Level::Warning,
-                hexa_i18n::tf!(
-                    "{} asks for new permissions: turn it on again on the Plugins page",
-                    "{} meminta izin baru: nyalakan lagi di halaman Plugins",
-                    name
-                ),
-            ));
-        }
-    }
-
-    /// Loads a plugin from its source folder (development mode) and
-    /// returns its id. It doesn't start: turning it on asks for its
-    /// permissions first.
-    pub fn load_dev(&mut self, folder: &Path, cx: &mut Context<Self>) -> Result<String> {
-        let id = self.registry.add_dev(folder, &self.store)?;
-        self.stop(&id);
-        self.scan();
-        let _ = self.registry.set_enabled(&id, false, &self.store);
-        cx.notify();
-        Ok(id)
-    }
-
-    /// The plugin's recent calls, oldest first.
-    pub fn trace(&self, id: &str) -> Vec<TraceEntry> {
-        self.workers.get(id).map(Worker::trace).unwrap_or_default()
-    }
-
-    /// The last `lines` lines of the plugin's log.
-    pub fn log_tail(&self, id: &str, lines: usize) -> Vec<String> {
-        let text = std::fs::read_to_string(self.registry.log_path(id)).unwrap_or_default();
-        let all: Vec<&str> = text.lines().collect();
-        all[all.len().saturating_sub(lines)..]
-            .iter()
-            .map(|l| l.to_string())
-            .collect()
-    }
-
-    /// Permissions the plugin asks for that the user hasn't approved.
-    pub fn ungranted(&self, id: &str) -> BTreeSet<Permission> {
-        self.registry.ungranted(id)
-    }
-
-    /// Records approved permissions; a running plugin restarts with them.
-    pub fn grant(
-        &mut self,
-        id: &str,
-        approved: BTreeSet<Permission>,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        self.registry.grant(id, approved, &self.store)?;
-        if self.workers.contains_key(id) {
-            self.start(id);
-        }
-        cx.notify();
-        Ok(())
-    }
-
-    pub fn plugins_dir(&self) -> PathBuf {
-        self.registry.plugins_dir()
-    }
-
-    /// The catalog: its index, whether it is loading, and downloads.
-    pub fn catalog(&self) -> &Catalog {
-        &self.catalog
-    }
-
-    /// Fetches the catalog's index again.
-    pub fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
-        self.catalog.refresh();
-        cx.notify();
-    }
-
-    /// Fetches the index if it is over an hour old (the page opened).
-    pub fn refresh_catalog_if_stale(&mut self, cx: &mut Context<Self>) {
-        self.catalog.refresh_if_stale();
-        cx.notify();
-    }
-
-    /// Downloads `id` from the catalog; [`PluginHostEvent::PackageReady`]
-    /// follows.
-    pub fn download_from_catalog(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
-        self.catalog.download(id).map_err(anyhow::Error::msg)?;
-        cx.notify();
-        Ok(())
-    }
-
-    /// Uses another index URL, key and downloader, for tests.
-    pub fn set_catalog_source(&mut self, url: &str, key: &str, downloader: Downloader) {
-        self.catalog.set_downloader(downloader);
-        self.catalog.set_source(url, key);
-    }
-
-    /// Whether the catalog vouches for this pending install: same id,
-    /// version and `plugin.wasm`.
-    pub fn catalog_vouches(&self, pending: &Pending) -> bool {
-        self.catalog.index().is_some_and(|index| {
-            index.vouches_for(
-                &pending.manifest.id,
-                &pending.manifest.version,
-                &pending.wasm_hash,
-            )
-        })
-    }
-
-    /// Whether the installed plugin `id` is the build the catalog lists.
-    pub fn verified(&self, id: &str) -> bool {
-        let Some(plugin) = self.registry.get(id) else {
-            return false;
-        };
-        self.catalog.index().is_some_and(|index| {
-            index.vouches_for(id, &plugin.manifest.version, &plugin.record.wasm_hash)
-        })
-    }
-
-    /// The catalog's newer release of installed plugin `id`, if any.
-    pub fn update_for(&self, id: &str) -> Option<CatalogEntry> {
-        let plugin = self.registry.get(id)?;
-        let entry = self.catalog.index()?.entry(id)?;
-        (newer(&entry.version, &plugin.manifest.version)
-            && SUPPORTED_APIS.contains(&entry.api.as_str()))
-        .then(|| entry.clone())
-    }
-
-    /// The plugin's own folder, where its panel images are.
-    pub fn plugin_dir(&self, id: &str) -> Option<PathBuf> {
-        self.registry.get(id).map(|p| p.dir.clone())
-    }
-
-    pub fn log_path(&self, id: &str) -> PathBuf {
-        self.registry.log_path(id)
     }
 
     /// Turns decorations on or off (the Animations setting).

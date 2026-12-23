@@ -513,6 +513,18 @@ impl Render for SettingsView {
                             })),
                     )
                     .child(
+                        Switch::new("auto-update-plugins")
+                            .checked(self.store.auto_update_plugins())
+                            .label(hexa_i18n::t(
+                                "Update plugins from the catalog automatically",
+                                "Perbarui plugin dari katalog otomatis",
+                            ))
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                let _ = this.store.set_auto_update_plugins(*on);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)

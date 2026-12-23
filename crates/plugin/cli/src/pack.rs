@@ -1,11 +1,15 @@
-//! `cargo hexa pack`: a built plugin as a `.hexa-plugin` file.
+//! `cargo hexa pack`: a built plugin as a `.hexa-plugin` file, and its
+//! catalog page as a `.hexa-page` file.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use hexa_plugin_runtime::{Manifest, SIGNATURE_FILE, sign_package};
+use hexa_plugin_runtime::{
+    Manifest, PAGE_CHANGELOG, PAGE_MAX, PAGE_README, PAGE_SCREENSHOTS, PAGE_TEXT_MAX,
+    SCREENSHOTS_MAX, SIGNATURE_FILE, sign_package, valid_page_file,
+};
 use zip::write::SimpleFileOptions;
 
 /// Writes `<id>-<version>.hexa-plugin` in `dir` from `plugin.toml`, the
@@ -52,6 +56,58 @@ pub fn pack(dir: &Path, limit: u64, secret: Option<&str>) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Writes `<id>-<version>.hexa-page` in `dir` from `README.md`,
+/// `CHANGELOG.md` and `screenshots/`: what the catalog shows before
+/// installing. `None` when there is nothing to show.
+pub fn pack_page(dir: &Path) -> Result<Option<PathBuf>> {
+    let manifest = Manifest::load(dir)?;
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for name in [PAGE_README, PAGE_CHANGELOG] {
+        let path = dir.join(name);
+        if path.is_file() {
+            let size = std::fs::metadata(&path)?.len();
+            anyhow::ensure!(size <= PAGE_TEXT_MAX as u64, "{name} is over 128 KB");
+            files.push((name.to_string(), path));
+        }
+    }
+    let texts = files.len();
+    let folder = PAGE_SCREENSHOTS.trim_end_matches('/');
+    if dir.join(folder).is_dir() {
+        collect(&dir.join(folder), folder, &mut files)?;
+    }
+    anyhow::ensure!(
+        files.len() - texts <= SCREENSHOTS_MAX,
+        "a page shows at most {SCREENSHOTS_MAX} screenshots"
+    );
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut contents = Vec::new();
+    for (name, path) in files {
+        anyhow::ensure!(
+            valid_page_file(&name),
+            "{name}: screenshots are .png or .jpg files named with letters, digits, - and _"
+        );
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        contents.push((name, bytes));
+    }
+    let total: usize = contents.iter().map(|(_, bytes)| bytes.len()).sum();
+    anyhow::ensure!(
+        total <= PAGE_MAX,
+        "the README, changelog and screenshots are {total} bytes; a page holds at most {PAGE_MAX}"
+    );
+    let out = dir.join(format!("{}-{}.hexa-page", manifest.id, manifest.version));
+    let file = std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in &contents {
+        zip.start_file(name.as_str(), options)?;
+        zip.write_all(bytes)?;
+    }
+    zip.finish()?;
+    Ok(Some(out))
+}
+
 /// Every file under `dir`, named with forward slashes under `prefix`.
 fn collect(dir: &Path, prefix: &str, files: &mut Vec<(String, PathBuf)>) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
@@ -75,7 +131,7 @@ mod tests {
     fn built(dir: &Path) {
         std::fs::write(
             dir.join("plugin.toml"),
-            "id = \"dev.me.x\"\nname = \"X\"\nversion = \"1.2.0\"\napi = \"0.7\"\n",
+            "id = \"dev.me.x\"\nname = \"X\"\nversion = \"1.2.0\"\napi = \"0.9\"\n",
         )
         .unwrap();
         std::fs::create_dir_all(dir.join("target/hexa")).unwrap();
@@ -115,6 +171,25 @@ mod tests {
         assert!(files.contains_key(hexa_plugin_runtime::SIGNATURE_FILE));
         let key = hexa_plugin_runtime::verify_package("dev.me.x", "1.2.0", &files).unwrap();
         assert_eq!(key, Some(hexa_plugin_runtime::public_key(secret).unwrap()));
+    }
+
+    #[test]
+    fn a_page_has_the_readme_and_screenshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        built(tmp.path());
+        assert_eq!(pack_page(tmp.path()).unwrap(), None);
+        std::fs::write(tmp.path().join("README.md"), "# X").unwrap();
+        std::fs::create_dir_all(tmp.path().join("screenshots")).unwrap();
+        std::fs::write(tmp.path().join("screenshots/1.png"), b"png").unwrap();
+        let out = pack_page(tmp.path()).unwrap().unwrap();
+        assert_eq!(out, tmp.path().join("dev.me.x-1.2.0.hexa-page"));
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        let names: Vec<String> = (0..zip.len())
+            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .collect();
+        assert_eq!(names, ["README.md", "screenshots/1.png"]);
+        std::fs::write(tmp.path().join("screenshots/a.svg"), b"svg").unwrap();
+        assert!(pack_page(tmp.path()).is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use hexa_plugin_runtime::{
@@ -28,16 +28,18 @@ use hexa_plugin_runtime::{
     Permission, credential_event, exec_done_event, file_picked_event, file_saved_event,
     forward_created_event, forward_done_event, forwards_listed_event, hosts_listed_event,
     http_done_event, input_sent_event, load_component, password_prompt, password_sent_event,
-    session_activated_event, session_failed_event, sftp_event, snippet_removed_event,
-    snippet_saved_event, snippets_listed_event, synced_event, terminal_output_event,
-    theme_changed_event, watch_done_event,
+    sftp_event, snippet_removed_event, snippet_saved_event, snippets_listed_event, synced_event,
+    watch_done_event,
 };
 use serde_json::{Value, json};
 
 pub use hexa_plugin_runtime::{
-    Backdrop, DecorChange, Disk, Fetch, FetchResponse, ForwardInfo, ForwardKind, ForwardState,
-    HostEntry, Level, LocalStats, NewForward, Panel, RemoteOutput, SavedHostInfo, SessionInfo,
-    SessionKind, SnippetInfo, StatusItem, SyncSummary, ThemeColors, TraceEntry, Widget, WorldState,
+    Backdrop, ButtonStyle, DecorChange, Disk, Fetch, FetchResponse, FilePick, ForwardInfo,
+    ForwardKind, ForwardState, Group, Highlight, HighlightColor, HostEntry, Layout, Level,
+    LineAnswer, LocalStats, Look, MenuItem, MenuPick, MenuPlace, NewForward, NewPage, Page,
+    PageChange, PageChanges, Panel, ProgramCommand, RemoteOutput, SavedHostInfo, SessionInfo,
+    SessionKind, SnippetInfo, SocketData, StatusItem, SyncSummary, TerminalSource, TextSize,
+    ThemeColors, TraceEntry, UiColors, Widget, WidgetColor, WorldState,
 };
 
 /// The plugin a crate builds with `cargo hexa build`.
@@ -90,7 +92,13 @@ impl LocalSource for FakeLocal {
     }
 }
 
+mod custom;
+mod outcome;
+mod reach;
 mod server;
+mod world;
+
+pub use reach::SentMessage;
 
 /// What a fake server answers to commands starting with `prefix`.
 struct FakeExec {
@@ -138,6 +146,8 @@ pub struct Harness {
     credentials: HashMap<u64, (String, String)>,
     execs: Vec<(String, String)>,
     servers: server::FakeServers,
+    reach: reach::Reach,
+    custom: custom::Custom,
     status: BTreeMap<u8, StatusItem>,
     /// The panels shown now, by id.
     panels: BTreeMap<String, Panel>,
@@ -154,7 +164,7 @@ pub struct Harness {
 impl Harness {
     /// Loads the plugin and runs its `init`. The API version and
     /// permissions come from the `plugin.toml` in the nearest folder above
-    /// `wasm`; without one it is a 0.7 plugin asking for every permission.
+    /// `wasm`; without one it is a 0.9 plugin asking for every permission.
     /// Like an installed plugin, it starts with every permission it asks
     /// for; [`Harness::grant`] narrows them.
     pub fn load(wasm: impl AsRef<Path>) -> Result<Harness> {
@@ -192,6 +202,10 @@ impl Harness {
                 .as_ref()
                 .map(|m| m.network_rules())
                 .unwrap_or_default(),
+            programs: manifest
+                .as_ref()
+                .map(|m| m.programs.clone())
+                .unwrap_or_default(),
             files_dir: Some(dir.path().join("files")),
             plugin_dir,
         };
@@ -224,6 +238,8 @@ impl Harness {
             credentials: HashMap::new(),
             execs: Vec::new(),
             servers: server::FakeServers::default(),
+            reach: reach::Reach::default(),
+            custom: custom::Custom::default(),
             status: BTreeMap::new(),
             panels: BTreeMap::new(),
             notifications: Vec::new(),
@@ -251,255 +267,9 @@ impl Harness {
         self.instance.set_granted(granted);
     }
 
-    /// Opens `session` and puts it in front.
-    pub fn session_active(&mut self, session: SessionInfo) {
-        let id = session.id;
-        if !self.sessions.iter().any(|s| s.id == id) {
-            self.sessions.push(session);
-        }
-        self.active = Some(id);
-        self.push_sessions();
-        let active = self.sessions.iter().find(|s| s.id == id).cloned();
-        self.call(|i| i.call_event(session_activated_event(active.as_ref())));
-    }
-
-    /// Replaces the open sessions; none is in front.
-    pub fn sessions(&mut self, list: Vec<SessionInfo>) {
-        // A closed session's watch ends with it.
-        self.watched.retain(|id| list.iter().any(|s| s.id == *id));
-        self.sessions = list;
-        self.active = None;
-        self.push_sessions();
-    }
-
     fn push_sessions(&mut self) {
         self.instance
             .set_sessions(self.active, self.sessions.clone());
-    }
-
-    /// Commands starting with `prefix` print `stdout` and exit 0. When
-    /// several rules match, the newest wins, so a test can change what a
-    /// server answers from one sample to the next.
-    pub fn on_exec(&mut self, prefix: &str, stdout: &str) {
-        self.on_exec_output(
-            prefix,
-            RemoteOutput {
-                exit_code: Some(0),
-                stdout: stdout.as_bytes().to_vec(),
-                stderr: Vec::new(),
-            },
-        );
-    }
-
-    pub fn on_exec_output(&mut self, prefix: &str, output: RemoteOutput) {
-        self.fakes.push(FakeExec {
-            prefix: prefix.to_string(),
-            result: Ok(output),
-        });
-    }
-
-    /// Commands starting with `prefix` fail to run, with `message`.
-    pub fn on_exec_error(&mut self, prefix: &str, message: &str) {
-        self.fakes.push(FakeExec {
-            prefix: prefix.to_string(),
-            result: Err(message.to_string()),
-        });
-    }
-
-    /// Whether the user allows commands on servers and reading their
-    /// terminals (default yes), as well as work on their files and
-    /// forwards. With no, every request ends with "denied by
-    /// the user".
-    pub fn approve_hosts(&mut self, approve: bool) {
-        self.approve = approve;
-    }
-
-    pub fn set_local(&mut self, stats: LocalStats) {
-        *self.local.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(stats);
-    }
-
-    /// Locks or unlocks the vault; unlocking hands the plugin what it
-    /// stored so far.
-    pub fn set_vault_locked(&mut self, locked: bool) {
-        self.vault_locked = locked;
-        if locked {
-            self.instance.lock_kv();
-        } else {
-            self.instance.set_kv(self.kv.clone());
-        }
-    }
-
-    /// Moves the clock on: answers to earlier commands arrive first, then
-    /// timers fire in order up to the new time.
-    pub fn advance(&mut self, by: Duration) {
-        for event in std::mem::take(&mut self.answers) {
-            self.call(|i| i.call_event(event));
-        }
-        let until = self.now + by;
-        while let Some(due) = self.instance.next_timer().filter(|due| *due <= until) {
-            self.now = self.now.max(due);
-            let fired = self.instance.due_timers(self.now);
-            for id in fired {
-                self.call(|i| i.call_event(Event::Timer(id)));
-            }
-            if self.stopped.is_some() {
-                break;
-            }
-        }
-        self.now = until;
-    }
-
-    /// The session prints `text`; a plugin watching it gets it at the next
-    /// [`Harness::advance`], others never do.
-    pub fn terminal_output(&mut self, session: u64, text: &str) {
-        if self.watched.contains(&session) {
-            self.answers
-                .push(terminal_output_event(session, text.to_string()));
-        }
-    }
-
-    /// The text on the session's cursor row, checked before a password is
-    /// typed.
-    pub fn set_cursor_line(&mut self, session: u64, line: &str) {
-        self.cursor_lines.insert(session, line.to_string());
-    }
-
-    /// The session logged in as `user`, with a saved password or (with
-    /// `password` false) a key.
-    pub fn set_login(&mut self, session: u64, user: &str, password: bool) {
-        self.logins.insert(session, (user.to_string(), password));
-    }
-
-    /// Sessions a password was typed into, in order.
-    pub fn passwords_sent(&self) -> Vec<u64> {
-        self.passwords_sent.clone()
-    }
-
-    /// Sessions the plugin watches now.
-    pub fn watched(&self) -> Vec<u64> {
-        self.watched.clone()
-    }
-
-    /// Every sync that succeeded: group, `via` session and entries.
-    pub fn synced(&self) -> Vec<(String, Option<u64>, Vec<HostEntry>)> {
-        self.synced.clone()
-    }
-
-    /// The last `appearance.set-backdrop`, with its opacity as Hexa would
-    /// use it (raised to 0.5).
-    pub fn backdrop(&self) -> Option<(Backdrop, f32)> {
-        self.backdrop
-    }
-
-    /// What the next sync answers. Without this, it answers the counts
-    /// against the group's previous sync.
-    pub fn sync_result(&mut self, result: Result<SyncSummary, String>) {
-        self.sync_result = Some(result);
-    }
-
-    /// Text the plugin typed into each session, in order.
-    pub fn typed(&self) -> Vec<(u64, String)> {
-        self.typed.clone()
-    }
-
-    /// The saved hosts `hosts.list` answers with.
-    pub fn saved_hosts(&mut self, hosts: Vec<SavedHostInfo>) {
-        self.saved_hosts = hosts;
-    }
-
-    /// Requests to URLs starting with `prefix` answer `status` and `body`.
-    /// When several rules match, the newest wins.
-    pub fn on_http(&mut self, prefix: &str, status: u16, body: &[u8]) {
-        self.on_http_response(
-            prefix,
-            FetchResponse {
-                status,
-                headers: Vec::new(),
-                body: body.to_vec(),
-            },
-        );
-    }
-
-    pub fn on_http_response(&mut self, prefix: &str, response: FetchResponse) {
-        self.http.push((prefix.to_string(), Ok(response)));
-    }
-
-    /// Requests to URLs starting with `prefix` fail with `message`.
-    pub fn on_http_error(&mut self, prefix: &str, message: &str) {
-        self.http
-            .push((prefix.to_string(), Err(message.to_string())));
-    }
-
-    /// Every request the plugin sent, in order.
-    pub fn fetches(&self) -> Vec<Fetch> {
-        self.fetches.clone()
-    }
-
-    /// The file the next open dialog picks. Without one, it is cancelled.
-    pub fn pick_file(&mut self, name: &str, data: &[u8]) {
-        self.open_file = Some((name.to_string(), data.to_vec()));
-    }
-
-    /// Files saved through the save dialog: name and bytes.
-    pub fn saved_files(&self) -> Vec<(String, Vec<u8>)> {
-        self.saved_files.clone()
-    }
-
-    /// The saved host's login, for `secrets.request-password`.
-    pub fn set_credential(&mut self, host: u64, user: &str, password: &str) {
-        self.credentials
-            .insert(host, (user.to_string(), password.to_string()));
-    }
-
-    /// Puts a file on the session's server, for `sftp`; the folders above it
-    /// come along.
-    pub fn remote_file(&mut self, session: u64, path: &str, data: &[u8]) {
-        self.servers.put(session, path, data);
-    }
-
-    /// What the server's file holds now; `None` without one.
-    pub fn remote_file_data(&self, session: u64, path: &str) -> Option<Vec<u8>> {
-        self.servers.file(session, path)
-    }
-
-    /// The saved forwarding rules `forwards.list` answers with.
-    pub fn forward_rules(&mut self, rules: Vec<ForwardInfo>) {
-        self.servers.forwards = rules;
-    }
-
-    /// The rules as the plugin left them.
-    pub fn forwards(&self) -> Vec<ForwardInfo> {
-        self.servers.forwards.clone()
-    }
-
-    /// The snippets `snippets.list` answers with; mark the plugin's own.
-    pub fn saved_snippets(&mut self, snippets: Vec<SnippetInfo>) {
-        self.servers.snippets = snippets;
-    }
-
-    /// The snippets as the plugin left them.
-    pub fn snippets(&self) -> Vec<SnippetInfo> {
-        self.servers.snippets.clone()
-    }
-
-    /// The session couldn't connect or lost its connection.
-    pub fn session_failed(&mut self, session: u64, reason: &str) {
-        self.call(|i| i.call_event(session_failed_event(session, reason.to_string())));
-    }
-
-    /// The user picks a host on the Hosts page, or none.
-    pub fn select_host(&mut self, host: Option<u64>) {
-        self.call(|i| i.call_event(Event::HostSelected(host)));
-    }
-
-    /// The window's colors change.
-    pub fn set_theme(&mut self, colors: ThemeColors) {
-        self.call(|i| i.call_event(theme_changed_event(colors)));
-    }
-
-    /// The plugin's private folder (`files`).
-    pub fn files_dir(&self) -> std::path::PathBuf {
-        self.dir.path().join("files")
     }
 
     /// What Hexa answers to `send-password`, checked in Hexa's order.
@@ -549,129 +319,6 @@ impl Harness {
             .filter(|b| !entries.iter().any(|e| e.key == b.key))
             .count() as u32;
         summary
-    }
-
-    /// One frame for a plugin that draws decorations.
-    pub fn tick(&mut self, state: WorldState) {
-        self.call(|i| i.call_tick(state));
-    }
-
-    pub fn run_command(&mut self, id: &str) {
-        self.call(|i| i.call_run_command(id));
-    }
-
-    pub fn click(&mut self, id: &str) {
-        self.call(|i| i.call_event(Event::Click(id.to_string())));
-    }
-
-    pub fn toggle(&mut self, id: &str, on: bool) {
-        self.call(|i| i.call_event(Event::Toggled((id.to_string(), on))));
-    }
-
-    pub fn input(&mut self, id: &str, value: &str) {
-        self.call(|i| i.call_event(Event::InputChanged((id.to_string(), value.to_string()))));
-    }
-
-    pub fn status_click(&mut self, slot: u8) {
-        self.call(|i| i.call_event(Event::StatusClicked(slot)));
-    }
-
-    /// Answers the newest open confirm dialog; does nothing without one.
-    pub fn answer_confirm(&mut self, yes: bool) {
-        if let Some(id) = self.confirm.take() {
-            self.call(|i| i.call_event(Event::Confirmed((id, yes))));
-        }
-    }
-
-    /// Answers the newest open prompt; `None` cancels it.
-    pub fn answer_prompt(&mut self, value: Option<&str>) {
-        if let Some(id) = self.prompt.take() {
-            let value = value.map(str::to_string);
-            self.call(|i| i.call_event(Event::Prompted((id, value))));
-        }
-    }
-
-    pub fn status_text(&self, slot: u8) -> Option<String> {
-        self.status.get(&slot).map(|item| item.text.clone())
-    }
-
-    pub fn status(&self, slot: u8) -> Option<StatusItem> {
-        self.status.get(&slot).cloned()
-    }
-
-    /// The panel `main` (what `PanelBuilder` shows), or else the first by
-    /// id.
-    pub fn panel(&self) -> Option<Panel> {
-        self.panels
-            .get("main")
-            .or_else(|| self.panels.values().next())
-            .cloned()
-    }
-
-    /// The panel with this id.
-    pub fn panel_by_id(&self, id: &str) -> Option<Panel> {
-        self.panels.get(id).cloned()
-    }
-
-    /// The ids of the panels shown now.
-    pub fn panel_ids(&self) -> Vec<String> {
-        self.panels.keys().cloned().collect()
-    }
-
-    /// [`Harness::panel`] as pretty JSON with sorted keys, for snapshot
-    /// tests; `null` without a panel.
-    pub fn panel_json(&self) -> String {
-        let value = self.panel().as_ref().map_or(Value::Null, panel_value);
-        serde_json::to_string_pretty(&value).unwrap_or_default()
-    }
-
-    pub fn notifications(&self) -> Vec<(Level, String)> {
-        self.notifications.clone()
-    }
-
-    /// The plugin's log: its `host.log` lines, stdout and stderr, and every
-    /// command it ran.
-    pub fn log_lines(&self) -> Vec<String> {
-        std::fs::read_to_string(self.dir.path().join("plugin.log"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// The commands the plugin ran: session label and command.
-    pub fn execs(&self) -> Vec<(String, String)> {
-        self.execs.clone()
-    }
-
-    /// The palette commands it registered.
-    pub fn commands(&self) -> Vec<CommandSpec> {
-        self.commands.clone()
-    }
-
-    /// Every decoration change, oldest first.
-    pub fn decor(&self) -> Vec<DecorChange> {
-        self.decor.clone()
-    }
-
-    /// The values it stored.
-    pub fn stored(&self) -> BTreeMap<String, Vec<u8>> {
-        self.kv.clone()
-    }
-
-    /// The plugin's recent calls, as the inspector shows them.
-    pub fn trace(&self) -> Vec<TraceEntry> {
-        self.instance
-            .trace()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entries()
-    }
-
-    /// Why the plugin was stopped (a trap, or a time or memory limit), if
-    /// it was.
-    pub fn stopped(&self) -> Option<String> {
-        self.stopped.clone()
     }
 
     /// Calls into the plugin at the fake time, then takes in what it did.
@@ -875,6 +522,7 @@ impl Harness {
                 let result = self.servers.remove_snippet(id);
                 self.answers.push(snippet_removed_event(request, result));
             }
+            other => self.apply_reach(other),
         }
     }
 }
@@ -915,5 +563,81 @@ fn widget_value(widget: &Widget) -> Value {
         Widget::Image(i) => {
             json!({ "image": { "path": i.path, "width": i.width, "height": i.height } })
         }
+        Widget::Markdown(text) => json!({ "markdown": text }),
+        Widget::Table { columns, rows } => {
+            let rows: Vec<Value> = rows
+                .iter()
+                .map(|r| json!({ "id": r.id, "cells": r.cells }))
+                .collect();
+            json!({ "table": { "columns": columns, "rows": rows } })
+        }
+        Widget::Select {
+            id,
+            label,
+            options,
+            selected,
+        } => {
+            let options: Vec<Value> = options
+                .iter()
+                .map(|c| json!({ "id": c.id, "label": c.label }))
+                .collect();
+            json!({ "select": { "id": id, "label": label, "options": options, "selected": selected } })
+        }
+        Widget::Password { id, label } => json!({ "password": { "id": id, "label": label } }),
+        Widget::TextArea { id, label, value } => {
+            json!({ "text_area": { "id": id, "label": label, "value": value } })
+        }
+        Widget::Label {
+            text,
+            color,
+            size,
+            bold,
+            mono,
+        } => json!({ "label": {
+            "text": text, "color": color_value(*color), "size": lower(size), "bold": bold, "mono": mono
+        } }),
+        Widget::Meter {
+            label,
+            value,
+            fraction,
+            color,
+        } => json!({ "meter": {
+            "label": label, "value": value, "fraction": fraction, "color": color_value(*color)
+        } }),
+        Widget::StyledButton {
+            id,
+            label,
+            style,
+            icon,
+        } => json!({ "styled_button": {
+            "id": id, "label": label, "style": lower(style), "icon": icon
+        } }),
+        Widget::Group(group, inside) => {
+            let layout = match group.layout {
+                Layout::Grid(columns) => json!({ "grid": columns }),
+                other => json!(lower(&other)),
+            };
+            let inside: Vec<Value> = inside.iter().map(widget_value).collect();
+            json!({ "group": {
+                "layout": layout,
+                "gap": group.gap,
+                "padding": group.padding,
+                "background": group.background.map(color_value),
+                "border": group.border.map(color_value),
+                "widgets": inside,
+            } })
+        }
+    }
+}
+
+/// The name of a plain enum's value, in lower case.
+fn lower(value: &impl std::fmt::Debug) -> String {
+    format!("{value:?}").to_lowercase()
+}
+
+fn color_value(color: WidgetColor) -> Value {
+    match color {
+        WidgetColor::Rgb(value) => json!(format!("#{value:06x}")),
+        named => json!(lower(&named)),
     }
 }

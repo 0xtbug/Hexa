@@ -1,4 +1,4 @@
-//! The snow-cat example driven headless: the plugin decides at 10 Hz, the
+//! The Cat plugin driven headless: the plugin decides at 10 Hz, the
 //! host's decoration state moves the cat in between.
 
 #![allow(
@@ -38,8 +38,8 @@ struct Rig {
 impl Rig {
     fn new() -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        let wasm = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../runtime/tests/fixtures/snow-cat.wasm");
+        let wasm =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/tests/fixtures/cat.wasm");
         let engine = Engine::shared().unwrap();
         let (component, _) = load_component(engine, &wasm, &dir.path().join("cache")).unwrap();
         let ctx = HostCtx {
@@ -49,6 +49,7 @@ impl Rig {
             log_path: dir.path().join("cat.log"),
             local: None,
             network: Default::default(),
+            programs: Vec::new(),
             files_dir: None,
             plugin_dir: None,
         };
@@ -90,9 +91,8 @@ impl Rig {
 }
 
 #[test]
-fn snow_cat_wanders_chases_and_sleeps() {
+fn the_cat_wanders_chases_and_sleeps() {
     let mut rig = Rig::new();
-    assert_eq!(rig.decor.particle_count("cat"), 140);
     assert_eq!(rig.cat().frames, vec![4], "starts sitting");
     assert!(rig.decor.is_active());
 

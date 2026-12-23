@@ -230,6 +230,9 @@ fn scratch_path(what: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("hexa-{what}-{}-{nanos}.db", std::process::id()))
 }
 
+/// The setting behind "Update plugins automatically".
+const PLUGIN_UPDATE_KEY: &str = "plugins.auto_update";
+
 impl Store {
     /// The database in the user's data directory (`%APPDATA%/Hexa` on Windows).
     pub fn open_default() -> Result<Self> {
@@ -922,6 +925,16 @@ impl Store {
     /// is no vault and values are kept plain.
     pub fn can_read_sealed(&self) -> bool {
         self.key.borrow().is_some() || matches!(self.vault_meta(), Ok(None))
+    }
+
+    /// Whether plugins from the catalog update on their own (on when
+    /// unset).
+    pub fn auto_update_plugins(&self) -> bool {
+        self.setting(PLUGIN_UPDATE_KEY).ok().flatten().as_deref() != Some("0")
+    }
+
+    pub fn set_auto_update_plugins(&self, on: bool) -> Result<()> {
+        self.set_setting(PLUGIN_UPDATE_KEY, Some(if on { "1" } else { "0" }))
     }
 
     pub fn plugins(&self) -> Result<Vec<PluginRecord>> {

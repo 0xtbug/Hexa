@@ -1,5 +1,5 @@
-//! Which URLs `http.fetch` may reach: HTTPS to a host on the manifest's
-//! `network` list.
+//! Which servers `http.fetch` and `sockets` may reach: the hosts on the
+//! manifest's `network` list, and with `network-ask` ones the user approves.
 
 /// Most bytes a request or response body may carry.
 pub const HTTP_BODY_MAX: usize = 1024 * 1024;
@@ -45,6 +45,17 @@ pub fn allowed_url(url: &str, rules: &NetworkRules) -> Result<Target, String> {
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| format!("only https:// URLs are allowed, not {url:?}"))?;
+    target(url, rest, Some(443), rules)
+}
+
+/// Checks the part of `url` after its scheme. Without a `default_port` the
+/// URL has to name one.
+fn target(
+    url: &str,
+    rest: &str,
+    default_port: Option<u16>,
+    rules: &NetworkRules,
+) -> Result<Target, String> {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.contains('@') {
         let host = authority.rsplit('@').next().unwrap_or_default();
@@ -53,6 +64,9 @@ pub fn allowed_url(url: &str, rules: &NetworkRules) -> Result<Target, String> {
         ));
     }
     let (host, port) = split_authority(authority)?;
+    let port = port
+        .or(default_port)
+        .ok_or_else(|| format!("{url:?} has no port"))?;
     let host = host.to_ascii_lowercase();
     if host.is_empty() {
         return Err(format!("{url:?} has no host"));
@@ -72,8 +86,82 @@ pub fn allowed_url(url: &str, rules: &NetworkRules) -> Result<Target, String> {
     Ok(Target { host, port, listed })
 }
 
-/// `host[:port]` or `[v6][:port]`, with 443 when no port is given.
-fn split_authority(authority: &str) -> Result<(&str, u16), String> {
+/// Sockets one plugin may have open or opening.
+pub const SOCKETS_MAX: usize = 4;
+/// Most bytes one `sockets.send` may carry, and one received message.
+pub const SOCKET_DATA_MAX: usize = 1024 * 1024;
+
+/// How a socket talks to its server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocketKind {
+    WebSocket,
+    Stream,
+}
+
+/// A checked `sockets.connect`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SocketTarget {
+    pub url: String,
+    pub kind: SocketKind,
+    pub tls: bool,
+    /// Lowercase; an IPv6 address keeps its brackets.
+    pub host: String,
+    pub port: u16,
+    /// On the manifest's list and encrypted; otherwise the user approves it.
+    pub listed: bool,
+}
+
+impl SocketTarget {
+    /// What the user approves: `host:port` for TLS, the same as for
+    /// `http.fetch`, and `tcp://host:port` for a plain connection, so
+    /// allowing one never allows the other.
+    pub fn origin(&self) -> String {
+        if self.tls {
+            format!("{}:{}", self.host, self.port)
+        } else {
+            format!("tcp://{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// Where `sockets.connect` goes, or why it can't. Anyone on the way can
+/// read and change a plain connection, so being on the manifest's list
+/// isn't enough for one: it always needs `network-ask`.
+pub fn allowed_socket(url: &str, rules: &NetworkRules) -> Result<SocketTarget, String> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| format!("{url:?} is not a URL"))?;
+    let (kind, tls, default_port) = match scheme {
+        "wss" => (SocketKind::WebSocket, true, Some(443)),
+        "ws" => (SocketKind::WebSocket, false, Some(80)),
+        "tls" => (SocketKind::Stream, true, None),
+        "tcp" => (SocketKind::Stream, false, None),
+        _ => return Err("sockets are wss://, ws://, tls:// or tcp://".into()),
+    };
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("the URL has a space or line break".into());
+    }
+    if kind == SocketKind::Stream && rest.contains(['/', '?', '#']) {
+        return Err(format!("{scheme}:// takes only a host and a port"));
+    }
+    if !tls && !rules.ask {
+        return Err(format!(
+            "{scheme}:// isn't encrypted and needs network-ask in plugin.toml"
+        ));
+    }
+    let target = target(url, rest, default_port, rules)?;
+    Ok(SocketTarget {
+        url: url.to_string(),
+        kind,
+        tls,
+        listed: tls && target.listed,
+        host: target.host,
+        port: target.port,
+    })
+}
+
+/// `host[:port]` or `[v6][:port]`.
+fn split_authority(authority: &str) -> Result<(&str, Option<u16>), String> {
     let bad_port = || format!("{authority:?} has a bad port");
     let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
         let end = v6
@@ -93,9 +181,9 @@ fn split_authority(authority: &str) -> Result<(&str, u16), String> {
         }
     };
     let port = match port {
-        None => 443,
+        None => None,
         Some(p) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
-            p.parse().map_err(|_| bad_port())?
+            Some(p.parse().map_err(|_| bad_port())?)
         }
         Some(_) => return Err(bad_port()),
     };
@@ -187,6 +275,31 @@ mod tests {
         assert_eq!(target.origin(), "pve:8006");
         let target = allowed_url("https://[fd00::1]:8006/x", &ask()).unwrap();
         assert_eq!(target.origin(), "[fd00::1]:8006");
+    }
+
+    #[test]
+    fn sockets_follow_the_same_list() {
+        let wss = allowed_socket("wss://api.github.com/feed", &list()).unwrap();
+        assert!(wss.listed && wss.tls);
+        assert_eq!((wss.kind, wss.port), (SocketKind::WebSocket, 443));
+        assert_eq!(wss.origin(), "api.github.com:443");
+        assert!(allowed_socket("wss://evil.org/", &list()).is_err());
+        assert!(allowed_socket("tls://api.github.com", &list()).is_err());
+        assert!(allowed_socket("tls://api.github.com:993/x", &list()).is_err());
+        assert!(allowed_socket("https://api.github.com", &list()).is_err());
+        assert!(allowed_socket("wss://api.github.com/a b", &list()).is_err());
+    }
+
+    #[test]
+    fn plain_sockets_always_need_approval() {
+        assert!(allowed_socket("tcp://api.github.com:80", &list()).is_err());
+        let tcp = allowed_socket("tcp://api.github.com:80", &ask()).unwrap();
+        assert!(!tcp.listed, "even a listed host");
+        assert_eq!(tcp.origin(), "tcp://api.github.com:80");
+        let tls = allowed_socket("tls://api.github.com:80", &ask()).unwrap();
+        assert_ne!(tcp.origin(), tls.origin());
+        let ws = allowed_socket("ws://192.168.1.4/x", &ask()).unwrap();
+        assert_eq!(ws.origin(), "tcp://192.168.1.4:80");
     }
 
     #[test]

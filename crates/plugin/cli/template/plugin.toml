@@ -3,9 +3,13 @@ id = "com.example.my-plugin"
 name = "My Plugin"
 version = "0.1.0"
 # The plugin API this was built for.
-api = "0.7"
+api = "0.9"
 description = "What the plugin does, in one sentence."
 author = "Your name"
+# How the catalog lists it: monitoring, terminal, files, hosts, appearance,
+# fun or other, and a Lucide icon (https://lucide.dev/icons).
+category = "other"
+icon = "puzzle"
 
 # Ask only for what the plugin uses; Hexa shows these to the user before
 # installing. commands, storage, ui and sessions are granted without asking.

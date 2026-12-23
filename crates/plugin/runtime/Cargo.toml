@@ -10,7 +10,7 @@ publish.workspace = true
 default = ["engine"]
 # The wasmtime runtime. Without it only the manifest and permissions are
 # built, which is all `cargo hexa` needs.
-engine = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:sysinfo"]
+engine = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:sysinfo", "dep:regex"]
 
 [dependencies]
 anyhow.workspace = true
@@ -25,9 +25,12 @@ base64 = "0.22"
 ed25519-dalek = "3"
 zeroize.workspace = true
 sysinfo = { version = "0.40", optional = true }
+regex = { version = "1", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# Reads the WIT files for docs/plugins/api.md; the version wasmtime uses.
+wit-parser = { version = "0.263", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

@@ -1,6 +1,9 @@
 //! The Plugins page: what is installed, what each plugin may do and costs,
 //! and installing, enabling, restarting and removing plugins.
 
+mod browse;
+mod detail;
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -9,25 +12,25 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_i18n::{t, tf};
 use hexa_theme::ui;
 
-use crate::catalog::CatalogStatus;
 use crate::exec::Capability;
 use crate::host::PluginHost;
 use crate::host::PluginHostEvent;
 use crate::inspector::InspectorView;
 use crate::registry::{Installed, Pending};
 use crate::worker::Status;
-use crate::{CatalogEntry, SUPPORTED_APIS, newer};
-use crate::{Manifest, Permission, key_fingerprint};
+use crate::{Category, Manifest, Permission, key_fingerprint};
 
 /// How often CPU and memory figures refresh while the page shows.
 const REFRESH: Duration = Duration::from_secs(2);
@@ -35,17 +38,38 @@ const REFRESH: Duration = Duration::from_secs(2);
 /// Where plugin authors start, linked from the empty page.
 const AUTHORING_GUIDE: &str = "https://github.com/0xtbug/hexa/blob/main/docs/plugins.md";
 
+/// The two lists of the page.
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Installed,
+    Catalog,
+}
+
 pub struct PluginsView {
     host: Entity<PluginHost>,
     /// Catalog plugins this page is downloading, to install when they
     /// arrive; another window's page leaves them alone.
     waiting: BTreeSet<String>,
+    tab: Tab,
+    search: Entity<InputState>,
+    /// Only this category of the catalog; `None` shows all.
+    category: Option<Category>,
+    /// The catalog plugin whose page is open.
+    detail: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl PluginsView {
     pub fn new(host: Entity<PluginHost>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t("Search the catalog", "Cari di katalog"))
+        });
         let subscriptions = vec![
+            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }),
             cx.observe(&host, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &host,
@@ -71,9 +95,18 @@ impl PluginsView {
             }
         })
         .detach();
+        let tab = if host.read(cx).installed().is_empty() {
+            Tab::Catalog
+        } else {
+            Tab::Installed
+        };
         PluginsView {
             host,
             waiting: BTreeSet::new(),
+            tab,
+            search,
+            category: None,
+            detail: None,
             _subscriptions: subscriptions,
         }
     }
@@ -149,149 +182,6 @@ impl PluginsView {
             }
             Err(err) => window.push_notification(Notification::error(format!("{err:#}")), cx),
         }
-    }
-
-    /// The catalog's plugins, each with Install, Update or why not.
-    fn render_catalog(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let host = self.host.read(cx);
-        let catalog = host.catalog();
-        let status = match catalog.status() {
-            CatalogStatus::Loading => t("Checking the catalog…", "Memeriksa katalog…").to_string(),
-            CatalogStatus::Failed(why) => {
-                tf!(
-                    "Couldn't check the catalog: {}",
-                    "Gagal memeriksa katalog: {}",
-                    why
-                )
-            }
-            CatalogStatus::Idle if catalog.index().is_none() => t(
-                "The catalog hasn't been checked yet.",
-                "Katalog belum diperiksa.",
-            )
-            .to_string(),
-            CatalogStatus::Idle => t(
-                "Every plugin here is built from source by the catalog and signed.",
-                "Setiap plugin di sini dibuat dari source oleh katalog dan ditandatangani.",
-            )
-            .to_string(),
-        };
-        let loading = *catalog.status() == CatalogStatus::Loading;
-        let entries: Vec<CatalogEntry> = catalog
-            .index()
-            .map(|i| i.plugins.clone())
-            .unwrap_or_default();
-        let rows: Vec<AnyElement> = entries
-            .into_iter()
-            .enumerate()
-            .map(|(ix, entry)| {
-                let installed = host
-                    .installed()
-                    .iter()
-                    .find(|p| p.manifest.id == entry.id)
-                    .map(|p| p.manifest.version.clone());
-                let downloading = host.catalog().is_downloading(&entry.id);
-                let action: AnyElement = if !SUPPORTED_APIS.contains(&entry.api.as_str()) {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t(
-                            "Needs another version of Hexa",
-                            "Butuh versi Hexa yang lain",
-                        ))
-                        .into_any_element()
-                } else if installed
-                    .as_deref()
-                    .is_some_and(|v| !newer(&entry.version, v))
-                {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t("Installed", "Terpasang"))
-                        .into_any_element()
-                } else {
-                    let label = match (downloading, installed.is_some()) {
-                        (true, _) => t("Downloading…", "Mengunduh…").to_string(),
-                        (false, true) => tf!("Update to {}", "Perbarui ke {}", entry.version),
-                        (false, false) => t("Install", "Pasang").to_string(),
-                    };
-                    let id = entry.id.clone();
-                    Button::new(("catalog-get", ix))
-                        .small()
-                        .primary()
-                        .label(label)
-                        .disabled(downloading)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.get_from_catalog(id.clone(), window, cx);
-                        }))
-                        .into_any_element()
-                };
-                let byline = if entry.author.is_empty() {
-                    format!("{} · {}", entry.version, entry.id)
-                } else {
-                    format!("{} · {} · {}", entry.version, entry.id, entry.author)
-                };
-                v_flex()
-                    .gap_1()
-                    .p_3()
-                    .rounded(theme.radius_lg)
-                    .bg(theme.secondary)
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(entry.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(byline),
-                                    ),
-                            )
-                            .child(action),
-                    )
-                    .when(!entry.description.is_empty(), |this| {
-                        this.child(div().text_sm().child(entry.description.clone()))
-                    })
-                    .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(status),
-                    )
-                    .child(
-                        Button::new("catalog-refresh")
-                            .small()
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .label(t("Check for updates", "Cek pembaruan"))
-                            .disabled(loading)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.host.update(cx, |host, cx| host.refresh_catalog(cx));
-                            })),
-                    ),
-            )
-            .children(rows)
-            .into_any_element()
     }
 
     fn inspect(&self, id: String, name: String, window: &mut Window, cx: &mut App) {
@@ -435,6 +325,10 @@ impl PluginsView {
         let stats = host.stats(&id);
         let log_path = host.log_path(&id);
         let enabled = plugin.record.enabled;
+        let listed = host
+            .catalog()
+            .index()
+            .is_some_and(|i| i.entry(&id).is_some());
         let m = &plugin.manifest;
         let byline = byline(m);
         let author = plugin.record.author_key.as_deref().map(key_fingerprint);
@@ -472,6 +366,19 @@ impl PluginsView {
                 Capability::Forwards,
                 t("Switches port forwards on:", "Mengatur port forward di:"),
             ),
+            (
+                Permission::SessionsControl,
+                Capability::SessionsControl,
+                t(
+                    "Opens and closes sessions on:",
+                    "Membuka dan menutup sesi di:",
+                ),
+            ),
+            (
+                Permission::TerminalIntercept,
+                Capability::TerminalIntercept,
+                t("Checks lines typed on:", "Memeriksa baris yang diketik di:"),
+            ),
         ] {
             let hosts = host.host_grants(&id, capability);
             if plugin.granted().contains(&permission) && !hosts.is_empty() {
@@ -483,6 +390,7 @@ impl PluginsView {
         } else {
             Vec::new()
         };
+        let programs = host.program_grants(&id);
         let state_line = match (&status, stats) {
             (None, _) => t("Off", "Mati").to_string(),
             (Some(Status::Starting), _) => t("Starting…", "Memulai…").to_string(),
@@ -678,6 +586,51 @@ impl PluginsView {
                         })),
                 )
             })
+            .when(!programs.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(t("Runs on this PC:", "Menjalankan di PC ini:")),
+                        )
+                        .children(programs.into_iter().map(|grant| {
+                            let id = id.clone();
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(format!("{} ({})", grant.program, grant.path)),
+                                )
+                                .child(
+                                    Button::new(ElementId::Name(
+                                        format!("plugin-revoke-program-{ix}-{}", grant.id).into(),
+                                    ))
+                                    .xsmall()
+                                    .ghost()
+                                    .label(t("Revoke", "Cabut"))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            let result = this.host.update(cx, |host, _| {
+                                                host.revoke_program(&id, &grant)
+                                            });
+                                            if let Err(err) = result {
+                                                window.push_notification(
+                                                    Notification::error(format!("{err:#}")),
+                                                    cx,
+                                                );
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                        })),
+                )
+            })
             .child(
                 div()
                     .text_xs()
@@ -701,6 +654,18 @@ impl PluginsView {
                                     move |this, _, _, cx| {
                                         this.host.update(cx, |host, cx| host.restart(&id, cx));
                                     }
+                                })),
+                        )
+                    })
+                    .when(listed, |this| {
+                        this.child(
+                            Button::new(("plugin-details", ix))
+                                .small()
+                                .ghost()
+                                .label(t("Details", "Rincian"))
+                                .on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |this, _, _, cx| this.open_detail(id.clone(), cx)
                                 })),
                         )
                     })
@@ -752,19 +717,42 @@ impl PluginsView {
     }
 }
 
-impl Render for PluginsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl PluginsView {
+    /// The buttons at the top: which list, and other ways to get a plugin.
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let host = self.host.read(cx);
-        let plugins: Vec<Installed> = host.installed().to_vec();
-        let problems: Vec<(PathBuf, String)> = host.problems().to_vec();
         let plugins_dir = host.plugins_dir();
-        let theme = cx.theme().clone();
-
-        let toolbar = ui::toolbar(cx)
+        let count = host.installed().len();
+        let tab = |id: &'static str, label: String, tab: Tab, cx: &mut Context<Self>| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .selected(self.tab == tab && self.detail.is_none())
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = tab;
+                    this.detail = None;
+                    cx.notify();
+                }))
+        };
+        ui::toolbar(cx)
+            .child(tab(
+                "plugins-installed",
+                tf!("Installed ({})", "Terpasang ({})", count),
+                Tab::Installed,
+                cx,
+            ))
+            .child(tab(
+                "plugins-catalog",
+                t("Catalog", "Katalog").to_string(),
+                Tab::Catalog,
+                cx,
+            ))
+            .child(div().flex_1())
             .child(
                 Button::new("plugin-install")
                     .small()
-                    .primary()
+                    .ghost()
                     .icon(IconName::Plus)
                     .label(t("Install from file…", "Pasang dari file…"))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
@@ -790,16 +778,77 @@ impl Render for PluginsView {
                         let _ = std::fs::create_dir_all(&plugins_dir);
                         cx.open_with_system(&plugins_dir);
                     }),
-            );
+            )
+            .into_any_element()
+    }
 
-        let installed = if plugins.is_empty() {
-            v_flex()
+    /// The switches above the installed plugins.
+    fn render_switches(&self, cx: &mut Context<Self>) -> AnyElement {
+        let host = self.host.read(cx);
+        let (allowed, customized) = host.customizing();
+        let updates = t(
+            "Update plugins from the catalog automatically, when Hexa starts",
+            "Perbarui plugin dari katalog otomatis, saat Hexa dibuka",
+        );
+        let look = t(
+            "Let plugins change Hexa's look and pages",
+            "Izinkan plugin mengubah tampilan dan halaman Hexa",
+        );
+        v_flex()
+            .gap_2()
+            .text_sm()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Switch::new("plugin-auto-update")
+                            .checked(host.auto_update())
+                            .accessibility_label(updates)
+                            .on_click(cx.listener(|this, on: &bool, window, cx| {
+                                let on = *on;
+                                let saved = this
+                                    .host
+                                    .update(cx, |host, cx| host.set_auto_update(on, cx));
+                                if let Err(err) = saved {
+                                    window.push_notification(
+                                        Notification::error(format!("{err:#}")),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(updates),
+            )
+            .when(customized, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Switch::new("plugin-customizing")
+                                .checked(allowed)
+                                .accessibility_label(look)
+                                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                    let on = *on;
+                                    this.host
+                                        .update(cx, |host, cx| host.set_customizing(on, cx));
+                                })),
+                        )
+                        .child(look),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_installed(&self, cx: &mut Context<Self>) -> AnyElement {
+        let plugins: Vec<Installed> = self.host.read(cx).installed().to_vec();
+        if plugins.is_empty() {
+            return v_flex()
                 .gap_2()
                 .text_sm()
-                .text_color(theme.muted_foreground)
+                .text_color(cx.theme().muted_foreground)
                 .child(t(
-                    "No plugins yet. Install one from the catalog below, or from a .hexa-plugin file.",
-                    "Belum ada plugin. Pasang dari katalog di bawah, atau dari file .hexa-plugin.",
+                    "No plugins yet. Install one from the catalog, or from a .hexa-plugin file.",
+                    "Belum ada plugin. Pasang dari katalog, atau dari file .hexa-plugin.",
                 ))
                 .child(
                     h_flex().child(
@@ -810,35 +859,52 @@ impl Render for PluginsView {
                             .on_click(|_, _, cx| cx.open_url(AUTHORING_GUIDE)),
                     ),
                 )
-                .into_any_element()
-        } else {
-            let rows: Vec<AnyElement> = plugins
-                .iter()
-                .enumerate()
-                .map(|(ix, p)| self.render_plugin(ix, p, cx))
-                .collect();
-            v_flex().gap_3().children(rows).into_any_element()
-        };
-        let body = ui::page_body("plugins-page")
-            .child(ui::section(t("Installed", "Terpasang"), installed))
-            .child(ui::section(
-                t("Catalog", "Katalog"),
-                self.render_catalog(cx),
-            ))
-            .when(!problems.is_empty(), |this| {
-                this.child(ui::section(
-                    t("Could not load", "Gagal dimuat"),
-                    v_flex()
-                        .gap_2()
-                        .text_xs()
-                        .children(problems.into_iter().map(|(dir, reason)| {
-                            div()
-                                .text_color(theme.danger)
-                                .child(format!("{}: {reason}", dir.display()))
-                        })),
-                ))
-            });
+                .into_any_element();
+        }
+        let rows: Vec<AnyElement> = plugins
+            .iter()
+            .enumerate()
+            .map(|(ix, p)| self.render_plugin(ix, p, cx))
+            .collect();
+        v_flex().gap_3().children(rows).into_any_element()
+    }
+}
 
+impl Render for PluginsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let toolbar = self.render_toolbar(cx);
+        let open = self
+            .detail
+            .as_ref()
+            .and_then(|id| self.host.read(cx).catalog().index()?.entry(id).cloned());
+        let problems: Vec<(PathBuf, String)> = self.host.read(cx).problems().to_vec();
+        let danger = cx.theme().danger;
+        let body = match (open, self.tab) {
+            // Its own id, so it doesn't open scrolled down like the list.
+            (Some(entry), _) => {
+                ui::page_body(ElementId::Name(format!("plugin-page-{}", entry.id).into()))
+                    .child(self.render_detail(&entry, cx))
+            }
+            (None, Tab::Catalog) => {
+                ui::page_body("plugins-catalog-page").child(self.render_catalog(cx))
+            }
+            (None, Tab::Installed) => ui::page_body("plugins-page")
+                .child(self.render_switches(cx))
+                .child(self.render_installed(cx))
+                .when(!problems.is_empty(), |this| {
+                    this.child(ui::section(
+                        t("Could not load", "Gagal dimuat"),
+                        v_flex()
+                            .gap_2()
+                            .text_xs()
+                            .children(problems.into_iter().map(|(dir, reason)| {
+                                div()
+                                    .text_color(danger)
+                                    .child(format!("{}: {reason}", dir.display()))
+                            })),
+                    ))
+                }),
+        };
         v_flex().size_full().child(toolbar).child(body)
     }
 }
@@ -866,19 +932,37 @@ enum Source {
     AlreadyHere,
 }
 
-/// The byline, and what `network-ask` means when the plugin has it.
+/// The byline, the servers and programs the plugin names, and what
+/// `network-ask` means when the plugin has it.
 fn install_about(m: &Manifest) -> String {
-    let about = byline(m);
-    if !m.network_ask {
-        return about;
+    let mut lines = vec![byline(m)];
+    lines.extend(reach_lines(&m.network, &m.programs));
+    if m.network_ask {
+        lines.push(
+            t(
+                "It can also ask to reach servers you name, such as one on your network. Hexa asks for each server and shows its certificate, then only connects while the server keeps that certificate. It says so when a connection has no encryption.",
+                "Plugin ini juga bisa minta menghubungi server yang kamu sebut, misalnya di jaringanmu. Hexa bertanya untuk tiap server dan menampilkan sertifikatnya, lalu hanya terhubung selama server memakai sertifikat itu. Hexa memberi tahu bila sebuah koneksi tidak terenkripsi.",
+            )
+            .to_string(),
+        );
     }
-    format!(
-        "{about}\n{}",
-        t(
-            "It can also ask to reach servers you name, such as one on your network. Hexa asks for each server and shows its certificate, then only connects while the server keeps that certificate.",
-            "Plugin ini juga bisa minta menghubungi server yang kamu sebut, misalnya di jaringanmu. Hexa bertanya untuk tiap server dan menampilkan sertifikatnya, lalu hanya terhubung selama server memakai sertifikat itu.",
-        )
-    )
+    lines.join("\n")
+}
+
+/// The servers and programs a plugin may use, one line each, if any.
+fn reach_lines(network: &[String], programs: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !network.is_empty() {
+        lines.push(tf!("Reaches: {}", "Menghubungi: {}", network.join(", ")));
+    }
+    if !programs.is_empty() {
+        lines.push(tf!(
+            "Runs on this PC: {}",
+            "Menjalankan di PC ini: {}",
+            programs.join(", ")
+        ));
+    }
+    lines
 }
 
 /// The permission dialog: what the plugin asks for, whether the catalog

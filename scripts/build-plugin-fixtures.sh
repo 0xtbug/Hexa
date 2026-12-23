@@ -1,8 +1,8 @@
 #!/bin/sh
 # Rebuilds the test plugins in crates/plugin/runtime/tests/fixtures and copies
 # each .wasm next to its folder. Needs: rustup target add wasm32-wasip2
-# snow-cat.wasm has no folder here: it is the Hexa-plugins examples/snow-cat
-# build, copied in by hand when that example changes.
+# cat.wasm has no folder here: it is the Hexa-plugins plugins/cat
+# build, copied in by hand when that plugin changes.
 set -e
 cd "$(dirname "$0")/.."
 fixtures=crates/plugin/runtime/tests/fixtures

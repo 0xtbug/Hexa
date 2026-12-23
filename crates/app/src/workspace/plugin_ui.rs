@@ -1,36 +1,41 @@
 //! What plugins add to a window: the sessions they're told about, their
 //! panels in the side panel, and the dialogs they open.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_forwarding::{ForwardState, Forwarder};
 use hexa_plugin_host::{
-    Approval, Capability, ForwardReport, GrantKey, Level, Panel, PluginHost, PluginHostEvent,
-    SessionInfo, SessionKind, ThemeColors, Widget,
+    ForwardReport, Level, LineAnswer, Panel, PluginHost, PluginHostEvent, SessionInfo, SessionKind,
+    TerminalStart, ThemeColors, UiColors,
 };
 use hexa_store::ForwardRule;
+use hexa_terminal::{LineAction, TerminalView};
 use hexa_vault::Secret;
 use zeroize::Zeroizing;
 
+use super::plugin_pages::{self, HostEditAsk};
 use super::{ActiveTab, SessionTab, Workspace};
+use crate::plugin_terminal::PluginTerminal;
 use crate::ssh::SshState;
+
+mod dialogs;
+mod widgets;
+
+pub(super) use dialogs::Once;
+use dialogs::{
+    approve_host, approve_program, approve_server, confirm, confirm_forward, pick_open, pick_save,
+    prompt,
+};
 
 /// A plugin's panel, with the plugin's id.
 type PluginPanel = (String, Panel);
-
-/// Height of a panel chart.
-const CHART_HEIGHT: f32 = 48.;
 
 impl Workspace {
     /// Tells the plugins which sessions are open and which is in front. Only
@@ -65,6 +70,7 @@ impl Workspace {
                 }
                 SessionTab::Local(_) => (SessionKind::Local, None),
                 SessionTab::Serial(_) => (SessionKind::Serial, None),
+                SessionTab::Plugin(_) => (SessionKind::Plugin, None),
             };
             list.push(SessionInfo {
                 id,
@@ -232,54 +238,30 @@ impl Workspace {
     /// Puts the plugins' output tap on the terminals of watched sessions and
     /// takes it off the rest. Every window does this for its own tabs.
     pub(super) fn sync_output_taps(&mut self, cx: &mut Context<Self>) {
-        let watched = self.plugins.read(cx).watched_sessions();
-        for tab in &self.tabs {
-            // Every kind of session can be watched: SSH, Telnet, serial and
-            // local shells.
-            let Some(terminal) = tab.terminal(cx) else {
-                continue;
-            };
-            let id = tab.id().as_u64();
+        let host = self.plugins.read(cx);
+        let (watched, guarded) = (host.watched_sessions(), host.guarded_sessions());
+        // Every kind of session can be watched: SSH, Telnet, serial and
+        // local shells.
+        let terminals: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| Some((tab.id(), tab.terminal(cx)?)))
+            .collect();
+        self.listening
+            .retain(|id, _| terminals.iter().any(|(_, t)| t.entity_id() == *id));
+        for (pane, terminal) in terminals {
+            self.listen(pane, &terminal, cx);
+            let id = pane.as_u64();
+            let guard = guarded.contains(&id);
+            if terminal.read(cx).has_line_guard() != guard {
+                terminal.update(cx, |terminal, cx| terminal.set_line_guard(guard, cx));
+            }
             let want = watched.contains(&id);
             if terminal.read(cx).has_output_tap() == want {
                 continue;
             }
             let tap = want.then(|| self.plugins.read(cx).output_tap(id));
             terminal.update(cx, |terminal, _| terminal.set_output_tap(tap));
-        }
-    }
-
-    /// Makes one text field per `input` widget in the plugins' panels, and
-    /// drops those whose widget is gone. A field keeps what the user typed
-    /// even if the plugin sends a new value.
-    pub(super) fn sync_plugin_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut wanted = Vec::new();
-        for (plugin, panel) in self.plugins.read(cx).ui().panels() {
-            for widget in panel.widgets {
-                if let Widget::Input { id, value, .. } = widget {
-                    wanted.push(((plugin.clone(), id), value));
-                }
-            }
-        }
-        self.plugin_inputs
-            .retain(|key, _| wanted.iter().any(|(k, _)| k == key));
-        for (key, value) in wanted {
-            if self.plugin_inputs.contains_key(&key) {
-                continue;
-            }
-            let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
-            let (plugin, id) = key.clone();
-            let subscription = cx.subscribe_in(
-                &state,
-                window,
-                move |this, state, event: &InputEvent, _, cx| {
-                    if let InputEvent::Change = event {
-                        let value = state.read(cx).value().to_string();
-                        this.plugins.read(cx).input_changed(&plugin, &id, &value);
-                    }
-                },
-            );
-            self.plugin_inputs.insert(key, (state, subscription));
         }
     }
 
@@ -358,191 +340,12 @@ impl Workspace {
                     .gap_2()
                     .overflow_y_scroll()
                     .children(
-                        panel
-                            .widgets
-                            .into_iter()
-                            .enumerate()
-                            .map(|(ix, w)| self.render_plugin_widget(&plugin, ix, w, cx)),
+                        panel.widgets.into_iter().enumerate().map(|(ix, w)| {
+                            self.render_plugin_widget(&plugin, &ix.to_string(), w, cx)
+                        }),
                     ),
             )
             .into_any_element()
-    }
-
-    fn render_plugin_widget(
-        &self,
-        plugin: &str,
-        ix: usize,
-        widget: Widget,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let element_id = |kind: &str| -> ElementId {
-            ElementId::Name(format!("plugin-{plugin}-{kind}-{ix}").into())
-        };
-        let label_row = |label: String, value: String| {
-            h_flex()
-                .justify_between()
-                .gap_2()
-                .text_sm()
-                .child(div().text_color(theme.muted_foreground).child(label))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground)
-                        .child(value),
-                )
-        };
-        match widget {
-            Widget::Heading(text) => div()
-                .pt_1()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.foreground)
-                .child(text)
-                .into_any_element(),
-            Widget::Text(text) => div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .into_any_element(),
-            Widget::Stat { label, value } => label_row(label, value).into_any_element(),
-            Widget::Bar {
-                label,
-                value,
-                fraction,
-            } => v_flex()
-                .gap_1()
-                .child(label_row(label, value))
-                .child(
-                    div()
-                        .h(px(6.))
-                        .w_full()
-                        .rounded_full()
-                        .bg(theme.muted)
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(theme.primary)
-                                .w(relative(fraction.clamp(0., 1.))),
-                        ),
-                )
-                .into_any_element(),
-            Widget::Chart { label, points } => {
-                let last = points.last().map(|v| format!("{v:.1}")).unwrap_or_default();
-                let color = theme.chart_1;
-                v_flex()
-                    .gap_1()
-                    .child(label_row(label, last))
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| paint_chart(&points, bounds, color, window),
-                        )
-                        .w_full()
-                        .h(px(CHART_HEIGHT))
-                        .rounded(theme.radius)
-                        .bg(theme.muted),
-                    )
-                    .into_any_element()
-            }
-            Widget::Button { id, label } => {
-                let host = self.plugins.clone();
-                let plugin = plugin.to_string();
-                Button::new(element_id("button"))
-                    .small()
-                    .label(label)
-                    .on_click(move |_, _, cx| host.read(cx).click(&plugin, &id))
-                    .into_any_element()
-            }
-            Widget::Rows(rows) => v_flex()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .children(rows.into_iter().enumerate().map(|(row_ix, row)| {
-                    let host = self.plugins.clone();
-                    let plugin = plugin.to_string();
-                    let id = row.id;
-                    h_flex()
-                        .id(ElementId::Name(
-                            format!("plugin-{plugin}-row-{ix}-{row_ix}").into(),
-                        ))
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .when(row_ix > 0, |this| {
-                            this.border_t_1().border_color(theme.border)
-                        })
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme.list_hover))
-                        .on_click(move |_, _, cx| host.read(cx).click(&plugin, &id))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_sm().truncate().child(row.title))
-                                .children(row.detail.map(|detail| {
-                                    div()
-                                        .text_xs()
-                                        .truncate()
-                                        .text_color(theme.muted_foreground)
-                                        .child(detail)
-                                })),
-                        )
-                        .children(row.trailing.map(|trailing| {
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(trailing)
-                        }))
-                }))
-                .into_any_element(),
-            Widget::Image(image) => match self.plugins.read(cx).plugin_dir(plugin) {
-                Some(dir) => img(dir.join(&image.path))
-                    .w(px(f32::from(image.width)))
-                    .h(px(f32::from(image.height)))
-                    // A panel taller than the window would squeeze it to
-                    // nothing.
-                    .flex_none()
-                    .into_any_element(),
-                None => div().into_any_element(),
-            },
-            Widget::Input { id, label, .. } => {
-                let field = self
-                    .plugin_inputs
-                    .get(&(plugin.to_string(), id))
-                    .map(|(state, _)| Input::new(state).small());
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(label),
-                    )
-                    .children(field)
-                    .into_any_element()
-            }
-            Widget::Toggle { id, label, on } => {
-                let host = self.plugins.clone();
-                let plugin = plugin.to_string();
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .text_sm()
-                    .child(div().text_color(theme.foreground).child(label.clone()))
-                    .child(
-                        Switch::new(element_id("toggle"))
-                            .checked(on)
-                            .accessibility_label(label)
-                            .on_click(move |on: &bool, _, cx| {
-                                host.read(cx).toggled(&plugin, &id, *on);
-                            }),
-                    )
-                    .into_any_element()
-            }
-            Widget::Separator => div().h(px(1.)).w_full().bg(theme.border).into_any_element(),
-        }
     }
 
     /// A plugin wants something from the user. Only the window they are
@@ -675,9 +478,63 @@ impl Workspace {
                 }
                 return;
             }
+            PluginHostEvent::HostsChanged => {
+                self.hosts.update(cx, |h, cx| h.reload(cx));
+                return;
+            }
+            PluginHostEvent::CloseSession { session } => {
+                self.close_for_plugin(*session, window, cx);
+                return;
+            }
+            PluginHostEvent::TerminalData { session, data } => {
+                if let Some(panel) = self.plugin_terminal(*session) {
+                    panel.update(cx, |panel, cx| panel.feed(data, cx));
+                }
+                return;
+            }
+            PluginHostEvent::TerminalFinish { session, message } => {
+                if let Some(panel) = self.plugin_terminal(*session) {
+                    panel.update(cx, |panel, cx| panel.finish(message.clone(), cx));
+                }
+                return;
+            }
+            PluginHostEvent::LineAnswer {
+                session,
+                line,
+                answer,
+            } => {
+                let action = match answer {
+                    LineAnswer::Send => LineAction::Send,
+                    LineAnswer::Replace(text) => LineAction::Replace(text.clone()),
+                    LineAnswer::Drop => LineAction::Drop,
+                    LineAnswer::Hold => LineAction::Hold,
+                };
+                if let Some(terminal) = self.terminal_of(*session, cx) {
+                    terminal.update(cx, |t, cx| t.answer_line(*line, action, cx));
+                }
+                return;
+            }
+            PluginHostEvent::Suggest { session, text } => {
+                if let Some(terminal) = self.terminal_of(*session, cx) {
+                    terminal.update(cx, |t, cx| t.suggest(text.clone(), cx));
+                }
+                return;
+            }
+            PluginHostEvent::ReloadFiles => {
+                if let Some(sftp) = self.sftp.clone() {
+                    sftp.update(cx, |sftp, cx| sftp.reload(window, cx));
+                }
+                return;
+            }
+            PluginHostEvent::CustomChanged => {
+                // The reloaded theme lost the front session's colors.
+                self.chrome = None;
+                cx.notify();
+                return;
+            }
             _ => {}
         }
-        if !window.is_window_active() {
+        if !speaks_for_app(window, cx) {
             return;
         }
         let host = self.plugins.downgrade();
@@ -805,7 +662,77 @@ impl Workspace {
                 window,
                 cx,
             ),
+            PluginHostEvent::OpenTab { plugin_id, tab } => {
+                self.open_plugin_tab(plugin_id, tab, window, cx);
+            }
+            PluginHostEvent::OpenSession {
+                plugin_id,
+                request,
+                host_id,
+            } => self.open_for_plugin(plugin_id, *request, *host_id, window, cx),
+            PluginHostEvent::ConfirmHostEdit {
+                plugin_id,
+                plugin_name,
+                request,
+                host_label,
+                edit,
+                fields,
+                sends_login,
+            } => plugin_pages::confirm_host_edit(
+                host,
+                HostEditAsk {
+                    plugin_id: plugin_id.clone(),
+                    plugin_name,
+                    request: *request,
+                    host_label,
+                    edit,
+                    fields,
+                    sends_login: *sends_login,
+                },
+                window,
+                cx,
+            ),
+            PluginHostEvent::ApproveProgram {
+                plugin_id,
+                plugin_name,
+                program,
+                path,
+            } => approve_program(
+                host,
+                plugin_id.clone(),
+                plugin_name,
+                program.clone(),
+                path,
+                window,
+                cx,
+            ),
+            PluginHostEvent::OpenTerminal {
+                plugin_id,
+                plugin_name,
+                request,
+                title,
+                start,
+            } => {
+                let taken = self
+                    .plugins
+                    .update(cx, |host, _| host.take_terminal(plugin_id, *request));
+                if taken {
+                    let result =
+                        self.open_plugin_terminal(plugin_name, title, start.clone(), window, cx);
+                    self.plugins.update(cx, |host, _| {
+                        host.answer_terminal(plugin_id, *request, result)
+                    });
+                }
+            }
             PluginHostEvent::SwitchForward { .. }
+            | PluginHostEvent::TerminalData { .. }
+            | PluginHostEvent::TerminalFinish { .. }
+            | PluginHostEvent::LineAnswer { .. }
+            | PluginHostEvent::Suggest { .. }
+            | PluginHostEvent::ReloadFiles
+            | PluginHostEvent::CustomChanged
+            | PluginHostEvent::HostsChanged
+            | PluginHostEvent::CloseSession { .. }
             | PluginHostEvent::ReportForwards
             | PluginHostEvent::SnippetsChanged
             | PluginHostEvent::SendPassword { .. }
@@ -814,6 +741,37 @@ impl Workspace {
             | PluginHostEvent::HostsSynced { .. }
             | PluginHostEvent::SetBackdrop { .. } => {}
         }
+    }
+
+    fn terminal_of(&self, session: u64, cx: &App) -> Option<Entity<TerminalView>> {
+        let tab = self.tabs.iter().find(|t| t.id().as_u64() == session)?;
+        tab.terminal(cx)
+    }
+
+    fn plugin_terminal(&self, session: u64) -> Option<Entity<PluginTerminal>> {
+        self.tabs.iter().find_map(|tab| match tab {
+            SessionTab::Plugin(panel) if panel.entity_id().as_u64() == session => {
+                Some(panel.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// Opens a plugin's terminal in a tab, in front, and gives its session.
+    fn open_plugin_terminal(
+        &mut self,
+        plugin_name: &str,
+        title: &str,
+        start: TerminalStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, String> {
+        let (title, owner) = (title.to_string(), plugin_name.to_string());
+        let panel = PluginTerminal::open(title, owner, start, &self.plugins, cx)?;
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+        let id = panel.entity_id().as_u64();
+        self.add_tab(SessionTab::Plugin(panel), None, window, cx);
+        Ok(id)
     }
 
     /// Asks whether a plugin may have a saved host's password, and hands it
@@ -954,298 +912,54 @@ impl Workspace {
     }
 }
 
-/// Draws the points as a line, the largest value at the top.
-fn paint_chart(points: &[f32], bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    if points.len() < 2 {
-        return;
-    }
-    let max = points.iter().copied().fold(0f32, f32::max);
-    let max = if max > 0. { max } else { 1. };
-    let step = bounds.size.width / (points.len() - 1) as f32;
-    let inset = px(3.);
-    let height = bounds.size.height - inset * 2.;
-    let mut path = PathBuilder::stroke(px(1.5));
-    for (ix, value) in points.iter().enumerate() {
-        let x = bounds.origin.x + step * ix as f32;
-        let y = bounds.origin.y + inset + height * (1. - (value / max).clamp(0., 1.));
-        if ix == 0 {
-            path.move_to(point(x, y));
-        } else {
-            path.line_to(point(x, y));
-        }
-    }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
+/// Whether this window shows what plugins ask of the user: the active one,
+/// or while another app is in front, the first. Otherwise a question asked
+/// in the background would be lost and its plugin wait forever.
+fn speaks_for_app(window: &Window, cx: &App) -> bool {
+    window.is_window_active()
+        || (cx.active_window().is_none()
+            && cx
+                .windows()
+                .first()
+                .is_some_and(|first| *first == window.window_handle()))
 }
 
-/// Answers once: by a button, or as "no" when the dialog closes otherwise.
-#[derive(Clone, Default)]
-struct Once(Rc<Cell<bool>>);
-
-impl Once {
-    /// True the first time only.
-    fn take(&self) -> bool {
-        !self.0.replace(true)
-    }
-}
-
-#[allow(clippy::too_many_arguments, reason = "one dialog's inputs")]
-fn confirm(
-    host: WeakEntity<PluginHost>,
-    plugin_id: String,
-    plugin_name: &str,
-    id: u32,
-    title: &str,
-    text: &str,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let title: SharedString = format!("{plugin_name}: {title}").into();
-    let text: SharedString = text.to_string().into();
-    let once = Once::default();
-    let answer = move |yes: bool, cx: &mut App| {
-        if once.take() {
-            let _ = host.update(cx, |host, _| host.answer_confirm(&plugin_id, id, yes));
+/// Puts the look and icons plugins ask for on every window, or Hexa's own
+/// back.
+pub(super) fn apply_custom(host: &Entity<PluginHost>, cx: &mut App) {
+    let host = host.read(cx);
+    let icons = host.icons();
+    let look = host.look().cloned();
+    let colors = |c: UiColors| {
+        let hsla = |c: Option<u32>| c.map(|c| Hsla::from(rgb(c)));
+        hexa_theme::LookColors {
+            background: hsla(c.background),
+            text: hsla(c.text),
+            muted_text: hsla(c.muted_text),
+            sidebar: hsla(c.sidebar),
+            title_bar: hsla(c.title_bar),
+            surface: hsla(c.surface),
+            menu: hsla(c.menu),
+            border: hsla(c.border),
+            accent: hsla(c.accent),
+            accent_text: hsla(c.accent_text),
         }
     };
-    let answer = Rc::new(answer);
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
-        alert
-            .bg(hexa_theme::solid_background(cx))
-            .title(title.clone())
-            .description(text.clone())
-            .confirm()
-            .ok_text(hexa_i18n::t("Yes", "Ya"))
-            .cancel_text(hexa_i18n::t("No", "Tidak"))
-            .on_ok(move |_, _, cx| {
-                ok(true, cx);
-                true
-            })
-            .on_cancel(move |_, _, cx| {
-                cancel(false, cx);
-                true
-            })
-            .on_close(move |_, _, cx| close(false, cx))
+    let ui = look.as_ref().map(|look| hexa_theme::UiLook {
+        dark: look.dark.map(colors),
+        light: look.light.map(colors),
+        font: look.font.clone().map(Into::into),
+        font_size: look.font_size,
+        radius: look.radius,
     });
-}
-
-#[allow(clippy::too_many_arguments, reason = "one dialog's inputs")]
-fn prompt(
-    host: WeakEntity<PluginHost>,
-    plugin_id: String,
-    title: String,
-    id: u32,
-    label: String,
-    field: Entity<InputState>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let once = Once::default();
-    let answer = Rc::new(move |value: Option<String>, cx: &mut App| {
-        if once.take() {
-            let _ = host.update(cx, |host, _| host.answer_prompt(&plugin_id, id, value));
-        }
+    let terminal = look.map(|look| hexa_terminal::PluginStyle {
+        scheme: look.terminal_scheme,
+        font_size: look.terminal_font_size,
+        font_family: look.terminal_font.map(Into::into),
     });
-    let title: SharedString = title.into();
-    let label: SharedString = label.into();
-    let focus = field.read(cx).focus_handle(cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
-        let read = field.clone();
-        // Enter in the field confirms, like the OK button.
-        let (entered, typed) = (answer.clone(), field.clone());
-        dialog
-            .bg(hexa_theme::solid_background(cx))
-            .title(title.clone())
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(div().text_sm().child(label.clone()))
-                    .child(Input::new(&field)),
-            )
-            .on_ok(move |_, _, cx| {
-                let value = typed.read(cx).value().to_string();
-                entered(Some(value), cx);
-                true
-            })
-            .on_close(move |_, _, cx| close(None, cx))
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("plugin-prompt-cancel")
-                            .label(hexa_i18n::t("Cancel", "Batal"))
-                            .on_click(move |_, window, cx| {
-                                cancel(None, cx);
-                                window.close_dialog(cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("plugin-prompt-ok")
-                            .primary()
-                            .label("OK")
-                            .on_click(move |_, window, cx| {
-                                let value = read.read(cx).value().to_string();
-                                ok(Some(value), cx);
-                                window.close_dialog(cx);
-                            }),
-                    ),
-            )
-    });
-    window.defer(cx, move |window, cx| focus.focus(window, cx));
-}
-
-#[allow(clippy::too_many_arguments)] // one per field of the event it answers
-fn approve_host(
-    host: WeakEntity<PluginHost>,
-    plugin_id: String,
-    plugin_name: &str,
-    host_label: &str,
-    key: GrantKey,
-    (capability, kind): (Capability, SessionKind),
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (plugin, server) = (plugin_name, host_label);
-    // Local shells and serial ports have no saved host, so they only get
-    // "once"; what is on the other end deserves its own line.
-    let place: Option<&'static str> = match kind {
-        SessionKind::Local => Some(hexa_i18n::t(
-            "This is a shell on this PC: whatever is typed there runs here, with your rights, outside the plugin's sandbox.",
-            "Ini shell di PC ini: apa pun yang diketik di sana berjalan di sini, dengan hak akses Anda, di luar sandbox plugin.",
-        )),
-        SessionKind::Serial => Some(hexa_i18n::t(
-            "This is a device on a serial port: the plugin talks to it as you would.",
-            "Ini perangkat di port serial: plugin berbicara dengannya seperti Anda.",
-        )),
-        SessionKind::Ssh | SessionKind::Telnet => None,
-    };
-    let (title, warning): (SharedString, &'static str) = match capability {
-        Capability::RemoteExec => (
-            hexa_i18n::tf!(
-                "{plugin} wants to run commands on {server}",
-                "{plugin} ingin menjalankan perintah di {server}"
-            )
-            .into(),
-            hexa_i18n::t(
-                "The plugin can run any command there, with your login's rights. Every command is written to the plugin's log.",
-                "Plugin bisa menjalankan perintah apa pun di sana, dengan hak akses login Anda. Setiap perintah dicatat di log plugin.",
-            ),
-        ),
-        Capability::TerminalRead => (
-            hexa_i18n::tf!(
-                "Let {plugin} read the terminal on {server}?",
-                "Izinkan {plugin} membaca terminal di {server}?"
-            )
-            .into(),
-            hexa_i18n::t(
-                "It sees everything this session shows, including anything secret printed there.",
-                "Plugin melihat semua yang tampil di sesi ini, termasuk rahasia apa pun yang tercetak di sana.",
-            ),
-        ),
-        Capability::TerminalWrite => (
-            hexa_i18n::tf!(
-                "Let {plugin} type into the terminal on {server}?",
-                "Izinkan {plugin} mengetik ke terminal di {server}?"
-            )
-            .into(),
-            hexa_i18n::t(
-                "It can type anything there as if it were you, including commands that change or delete things.",
-                "Plugin bisa mengetik apa pun di sana seolah-olah Anda, termasuk perintah yang mengubah atau menghapus sesuatu.",
-            ),
-        ),
-        Capability::SftpRead => (
-            hexa_i18n::tf!(
-                "Let {plugin} read files on {server}?",
-                "Izinkan {plugin} membaca file di {server}?"
-            )
-            .into(),
-            hexa_i18n::t(
-                "It can list and read every file your login can, private keys and configuration included.",
-                "Plugin bisa melihat dan membaca semua file yang bisa dibuka login Anda, termasuk kunci privat dan konfigurasi.",
-            ),
-        ),
-        Capability::SftpWrite => (
-            hexa_i18n::tf!(
-                "Let {plugin} change files on {server}?",
-                "Izinkan {plugin} mengubah file di {server}?"
-            )
-            .into(),
-            hexa_i18n::t(
-                "It can replace, rename and delete every file your login can. Every change is written to the plugin's log.",
-                "Plugin bisa mengganti, menamai ulang, dan menghapus semua file yang bisa diubah login Anda. Setiap perubahan dicatat di log plugin.",
-            ),
-        ),
-        Capability::Forwards => (
-            hexa_i18n::tf!(
-                "Let {plugin} start and stop port forwards on {server}?",
-                "Izinkan {plugin} menyalakan dan mematikan port forward di {server}?"
-            )
-            .into(),
-            hexa_i18n::t(
-                "A running forward opens a way into the network behind the server. It can only use rules you saved.",
-                "Forward yang menyala membuka jalan ke jaringan di balik server. Plugin hanya bisa memakai aturan yang Anda simpan.",
-            ),
-        ),
-    };
-    let once = Once::default();
-    let answer = Rc::new(move |approval: Approval, cx: &mut App| {
-        if once.take() {
-            let _ = host.update(cx, |host, cx| {
-                host.answer_host(&plugin_id, capability, key, approval);
-                // A watch it allowed needs the terminal tapped.
-                cx.notify();
-            });
-        }
-    });
-    // A quick connection has no saved host to remember.
-    let can_save = matches!(key, GrantKey::Host(_));
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let danger = cx.theme().danger;
-        let (always, once, deny, close) = (
-            answer.clone(),
-            answer.clone(),
-            answer.clone(),
-            answer.clone(),
-        );
-        dialog
-            .bg(hexa_theme::solid_background(cx))
-            .title(title.clone())
-            .child(div().text_sm().text_color(danger).child(warning))
-            .children(place.map(|line| div().text_sm().text_color(danger).child(line)))
-            .on_close(move |_, _, cx| close(Approval::Deny, cx))
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("plugin-exec-deny")
-                            .label(hexa_i18n::t("Deny", "Tolak"))
-                            .on_click(move |_, window, cx| {
-                                deny(Approval::Deny, cx);
-                                window.close_dialog(cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("plugin-exec-once")
-                            .label(hexa_i18n::t("Allow this time", "Izinkan kali ini"))
-                            .on_click(move |_, window, cx| {
-                                once(Approval::Once, cx);
-                                window.close_dialog(cx);
-                            }),
-                    )
-                    .when(can_save, |footer| {
-                        footer.child(
-                            Button::new("plugin-exec-always")
-                                .primary()
-                                .label(hexa_i18n::t("Allow always", "Selalu izinkan"))
-                                .on_click(move |_, window, cx| {
-                                    always(Approval::Always, cx);
-                                    window.close_dialog(cx);
-                                }),
-                        )
-                    }),
-            )
-    });
+    hexa_theme::UiLook::set(ui, cx);
+    hexa_terminal::PluginStyle::set(terminal.unwrap_or_default(), cx);
+    crate::icons::replace(icons, cx);
 }
 
 /// Tells the plugin how starting a forward went, once it is known.
@@ -1285,196 +999,4 @@ fn answer_when_listening(
         });
     })
     .detach();
-}
-
-/// Shows a rule a plugin suggests, and saves it only on Allow.
-#[allow(clippy::too_many_arguments, reason = "one dialog's inputs")]
-fn confirm_forward(
-    host: WeakEntity<PluginHost>,
-    plugin_id: String,
-    plugin_name: &str,
-    request: u32,
-    host_label: &str,
-    rule: &ForwardRule,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let title: SharedString = hexa_i18n::tf!(
-        "Let {} add a port forwarding rule?",
-        "Izinkan {} menambah aturan port forwarding?",
-        plugin_name
-    )
-    .into();
-    let name = if rule.label.is_empty() {
-        String::new()
-    } else {
-        format!("\u{201c}{}\u{201d}: ", rule.label)
-    };
-    let text: SharedString = hexa_i18n::tf!(
-        "{}{} through {}. It is saved but not started. A forward opens a way into the network behind the server.",
-        "{}{} lewat {}. Aturan disimpan tetapi tidak dinyalakan. Forward membuka jalan ke jaringan di balik server.",
-        name,
-        hexa_forwarding::describe(rule),
-        host_label
-    )
-    .into();
-    let once = Once::default();
-    let answer = Rc::new(move |allow: bool, cx: &mut App| {
-        if once.take() {
-            let _ = host.update(cx, |host, cx| {
-                host.answer_new_forward(&plugin_id, request, allow, cx)
-            });
-        }
-    });
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
-        alert
-            .bg(hexa_theme::solid_background(cx))
-            .title(title.clone())
-            .description(text.clone())
-            .confirm()
-            .ok_text(hexa_i18n::t("Allow", "Izinkan"))
-            .cancel_text(hexa_i18n::t("Deny", "Tolak"))
-            .on_ok(move |_, _, cx| {
-                ok(true, cx);
-                true
-            })
-            .on_cancel(move |_, _, cx| {
-                cancel(false, cx);
-                true
-            })
-            .on_close(move |_, _, cx| close(false, cx))
-    });
-}
-
-/// Asks whether a plugin with `network-ask` may reach a server, showing
-/// the server's certificate fingerprint for the user to compare.
-fn approve_server(
-    host: WeakEntity<PluginHost>,
-    plugin_id: String,
-    plugin_name: &str,
-    origin: String,
-    fingerprint: &str,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let title: SharedString = hexa_i18n::tf!(
-        "Allow {} to connect to {}?",
-        "Izinkan {} terhubung ke {}?",
-        plugin_name,
-        origin
-    )
-    .into();
-    let text: SharedString = hexa_i18n::tf!(
-        "Hexa hasn't seen this server before. Its certificate fingerprint (SHA-256) is:\n{}\nCompare it with the one the server shows (on Proxmox: the node's System → Certificates). If you allow it, Hexa only connects while the server keeps this certificate. Remove it on the Plugins page to stop.",
-        "Hexa belum pernah melihat server ini. Sidik jari sertifikatnya (SHA-256):\n{}\nBandingkan dengan yang ditampilkan server (di Proxmox: System → Certificates pada node). Bila diizinkan, Hexa hanya terhubung selama server memakai sertifikat ini. Hapus di halaman Plugins untuk menghentikannya.",
-        fingerprint
-    )
-    .into();
-    let once = Once::default();
-    let answer = Rc::new(move |allow: bool, cx: &mut App| {
-        if once.take() {
-            let _ = host.update(cx, |host, _| host.answer_server(&plugin_id, &origin, allow));
-        }
-    });
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (ok, cancel, close) = (answer.clone(), answer.clone(), answer.clone());
-        alert
-            .bg(hexa_theme::solid_background(cx))
-            .title(title.clone())
-            .description(text.clone())
-            .confirm()
-            .ok_text(hexa_i18n::t("Allow", "Izinkan"))
-            .cancel_text(hexa_i18n::t("Deny", "Tolak"))
-            .on_ok(move |_, _, cx| {
-                ok(true, cx);
-                true
-            })
-            .on_cancel(move |_, _, cx| {
-                cancel(false, cx);
-                true
-            })
-            .on_close(move |_, _, cx| close(false, cx))
-    });
-}
-
-/// Shows the open dialog for a plugin and sends it the file's name and
-/// bytes; it never learns the folder.
-fn pick_open(
-    host: WeakEntity<PluginHost>,
-    plugin_id: String,
-    title: String,
-    request: u32,
-    cx: &mut App,
-) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(title.into()),
-    });
-    cx.spawn(async move |cx| {
-        let picked = match paths.await {
-            Ok(Ok(Some(paths))) => paths.into_iter().next(),
-            _ => None,
-        };
-        let result = match picked {
-            None => Err("cancelled".to_string()),
-            Some(path) => match std::fs::metadata(&path) {
-                Ok(meta) if meta.len() > hexa_plugin_host::FILE_MAX as u64 => {
-                    Err("the file is over 8 MB".to_string())
-                }
-                _ => std::fs::read(&path)
-                    .map(|data| {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        (name, data)
-                    })
-                    .map_err(|e| e.to_string()),
-            },
-        };
-        let _ = host.update(cx, |host, _| {
-            host.answer_pick_open(&plugin_id, request, result)
-        });
-    })
-    .detach();
-}
-
-/// Shows the save dialog for a plugin's file and writes it where the user
-/// chose; the plugin gets only the file's name.
-fn pick_save(
-    host: WeakEntity<PluginHost>,
-    plugin_id: String,
-    name: &str,
-    data: Vec<u8>,
-    request: u32,
-    cx: &mut App,
-) {
-    let home = dirs_home();
-    let path = cx.prompt_for_new_path(&home, Some(name));
-    cx.spawn(async move |cx| {
-        let result = match path.await {
-            Ok(Ok(Some(path))) => std::fs::write(&path, &data)
-                .map(|()| {
-                    path.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                })
-                .map_err(|e| e.to_string()),
-            _ => Err("cancelled".to_string()),
-        };
-        let _ = host.update(cx, |host, _| {
-            host.answer_pick_save(&plugin_id, request, result)
-        });
-    })
-    .detach();
-}
-
-/// Where save dialogs start.
-fn dirs_home() -> std::path::PathBuf {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default()
 }

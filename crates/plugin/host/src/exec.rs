@@ -20,16 +20,20 @@ pub enum Capability {
     SftpRead,
     SftpWrite,
     Forwards,
+    SessionsControl,
+    TerminalIntercept,
 }
 
 impl Capability {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::RemoteExec,
         Self::TerminalRead,
         Self::TerminalWrite,
         Self::SftpRead,
         Self::SftpWrite,
         Self::Forwards,
+        Self::SessionsControl,
+        Self::TerminalIntercept,
     ];
 
     /// The permission's name, also the store's capability column.
@@ -41,6 +45,8 @@ impl Capability {
             Self::SftpRead => "sftp.read",
             Self::SftpWrite => "sftp.write",
             Self::Forwards => "forwards",
+            Self::SessionsControl => "sessions.control",
+            Self::TerminalIntercept => "terminal.intercept",
         }
     }
 }
@@ -91,6 +97,19 @@ pub enum HostOp {
         rule: i64,
         on: bool,
     },
+    /// Open a terminal on the host.
+    OpenSession {
+        host: i64,
+    },
+    /// Close the session the request is about.
+    CloseSession,
+    /// Look at the lines typed in the session.
+    Intercept,
+    /// Run a command in a terminal tab of its own.
+    Terminal {
+        title: String,
+        command: String,
+    },
 }
 
 impl HostOp {
@@ -99,6 +118,9 @@ impl HostOp {
             Self::Sftp(op) if op.writes() => Capability::SftpWrite,
             Self::Sftp(_) => Capability::SftpRead,
             Self::Forward { .. } => Capability::Forwards,
+            Self::OpenSession { .. } | Self::CloseSession => Capability::SessionsControl,
+            Self::Intercept => Capability::TerminalIntercept,
+            Self::Terminal { .. } => Capability::RemoteExec,
         }
     }
 }

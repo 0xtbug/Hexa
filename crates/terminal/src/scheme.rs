@@ -238,9 +238,42 @@ pub struct TerminalStyle {
 
 impl Global for TerminalStyle {}
 
+/// What a plugin's look changes for every terminal, over the user's
+/// [`TerminalStyle`]. Kept apart from it so it is never saved.
+#[derive(Default, Clone, PartialEq)]
+pub struct PluginStyle {
+    pub scheme: Option<String>,
+    pub font_size: Option<f32>,
+    pub font_family: Option<SharedString>,
+}
+
+impl Global for PluginStyle {}
+
+impl PluginStyle {
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+
+    /// Sets it for every terminal; the default goes back to the user's.
+    pub fn set(style: Self, cx: &mut App) {
+        cx.set_global(style);
+        cx.refresh_windows();
+    }
+}
+
 impl TerminalStyle {
     pub fn get(cx: &App) -> Self {
         cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+
+    /// The style terminals draw with: the user's, under a plugin's look.
+    pub fn shown(cx: &App) -> Self {
+        let plugin = PluginStyle::get(cx);
+        let mut style = Self::get(cx);
+        style.scheme = plugin.scheme.as_deref().and_then(scheme).or(style.scheme);
+        style.font_size = plugin.font_size.or(style.font_size);
+        style.font_family = plugin.font_family.or(style.font_family);
+        style
     }
 
     /// Replaces the style and redraws every window.
@@ -265,6 +298,33 @@ mod tests {
         let dracula = schemes.iter().find(|s| s.name == "Dracula").unwrap();
         assert_eq!(dracula.background, 0x282a36);
         assert_eq!(dracula.ansi[1], 0xff5555);
+    }
+
+    #[gpui_kit::test]
+    fn a_plugin_style_is_over_the_users_and_not_in_it(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            TerminalStyle::set(
+                TerminalStyle {
+                    font_size: Some(12.),
+                    ..Default::default()
+                },
+                cx,
+            );
+            PluginStyle::set(
+                PluginStyle {
+                    scheme: Some("Dracula".into()),
+                    font_size: Some(20.),
+                    font_family: None,
+                },
+                cx,
+            );
+            let shown = TerminalStyle::shown(cx);
+            assert_eq!(shown.font_size, Some(20.));
+            assert_eq!(shown.scheme.map(|s| s.name), Some("Dracula"));
+            assert_eq!(TerminalStyle::get(cx).font_size, Some(12.));
+            PluginStyle::set(PluginStyle::default(), cx);
+            assert_eq!(TerminalStyle::shown(cx).font_size, Some(12.));
+        });
     }
 
     fn plain(name: &str) -> Scheme {

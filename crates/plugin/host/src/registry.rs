@@ -41,6 +41,9 @@ pub struct Pending {
     pub manifest: Manifest,
     /// Permissions it asks for that the user hasn't approved before.
     pub needs_approval: BTreeSet<Permission>,
+    /// It wants more than the installed version was allowed: permissions,
+    /// servers or programs. Such an update never installs on its own.
+    pub wants_more: bool,
     /// SHA-256 of its `plugin.wasm`, to check against the catalog.
     pub wasm_hash: String,
     /// The key (base64) that signed the package, when one did.
@@ -206,7 +209,12 @@ impl Registry {
                     key_fingerprint(known)
                 ));
             }
+            let wants_more = !needs_approval.is_empty()
+                || self
+                    .get(&manifest.id)
+                    .is_none_or(|p| reaches_more(&p.manifest, &manifest));
             Ok(Pending {
+                wants_more,
                 manifest,
                 needs_approval,
                 wasm_hash,
@@ -230,6 +238,25 @@ impl Registry {
         approved: BTreeSet<Permission>,
         store: &Store,
     ) -> Result<()> {
+        self.put_in_place(pending, approved, true, store)
+    }
+
+    /// Replaces the installed version with one that wants nothing new; a
+    /// plugin that was off stays off.
+    pub fn commit_update(&mut self, pending: Pending, store: &Store) -> Result<()> {
+        let enabled = self
+            .get(&pending.manifest.id)
+            .is_some_and(|p| p.record.enabled);
+        self.put_in_place(pending, BTreeSet::new(), enabled, store)
+    }
+
+    fn put_in_place(
+        &mut self,
+        pending: Pending,
+        approved: BTreeSet<Permission>,
+        enabled: bool,
+        store: &Store,
+    ) -> Result<()> {
         let id = pending.manifest.id.clone();
         let target = self.plugins_dir().join(&id);
         let earlier = self.get(&id).map(Installed::granted).unwrap_or_default();
@@ -240,19 +267,30 @@ impl Registry {
             .filter(|p| approved.contains(p) || earlier.contains(p))
             .map(|p| p.as_str().to_string())
             .collect();
-        if target.exists() {
-            std::fs::remove_dir_all(&target)
-                .with_context(|| format!("removing {}", target.display()))?;
+        // The old version steps aside until the new one is in place, so a
+        // failed update leaves it working.
+        let old = self.plugins_dir().join(".staging").join(unique_name());
+        let had_old = target.exists();
+        if had_old {
+            std::fs::rename(&target, &old)
+                .with_context(|| format!("replacing {}", target.display()))?;
         }
-        std::fs::rename(&pending.staging, &target)
-            .with_context(|| format!("moving the plugin to {}", target.display()))?;
-        let wasm = std::fs::read(target.join("plugin.wasm"))?;
+        if let Err(err) = std::fs::rename(&pending.staging, &target) {
+            if had_old {
+                let _ = std::fs::rename(&old, &target);
+            }
+            pending.discard();
+            return Err(err).with_context(|| format!("moving the plugin to {}", target.display()));
+        }
+        if had_old {
+            let _ = std::fs::remove_dir_all(&old);
+        }
         let record = PluginRecord {
             id: id.clone(),
             version: pending.manifest.version.clone(),
-            enabled: true,
+            enabled,
             granted,
-            wasm_hash: hexa_plugin_runtime::sha256_hex(&wasm),
+            wasm_hash: pending.wasm_hash.clone(),
             author_key: pending.author_key.clone(),
         };
         store.save_plugin(&record)?;
@@ -339,6 +377,13 @@ impl Registry {
         plugin.record = record;
         Ok(())
     }
+}
+
+/// Whether `new` may reach servers or run programs `old` couldn't.
+fn reaches_more(old: &Manifest, new: &Manifest) -> bool {
+    (new.network_ask && !old.network_ask)
+        || new.network.iter().any(|h| !old.network.contains(h))
+        || new.programs.iter().any(|p| !old.programs.contains(p))
 }
 
 /// A plugin folder and its stored record. A folder copied in by hand has

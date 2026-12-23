@@ -27,4 +27,4 @@ cargo install --git https://github.com/0xtbug/Hexa --branch dev cargo-hexa
 - `tests/plugin.rs`: tests against the built plugin with `hexa-plugin-test`.
 - `.github/workflows/ci.yml`: checks, builds and tests every push; a `v*` tag publishes the `.hexa-plugin` file as a release.
 
-The authoring guide is in Hexa's [docs/plugins.md](https://github.com/0xtbug/Hexa/blob/dev/docs/plugins.md).
+Hexa's [plugin guide](https://github.com/0xtbug/Hexa/blob/dev/docs/plugins.md) has a first plugin step by step, every call with sample code, testing and publishing. The [examples](https://github.com/0xtbug/Hexa-plugins/tree/main/examples) each show one topic.

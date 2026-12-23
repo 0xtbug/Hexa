@@ -532,6 +532,32 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
         item.action = Some(Rc::new(action));
         items.push(item);
     }
+    let (allowed, any) = workspace.plugins().read(cx).customizing();
+    if any {
+        let label = if allowed {
+            hexa_i18n::t(
+                "Use Hexa's own look and pages",
+                "Pakai tampilan dan halaman asli Hexa",
+            )
+        } else {
+            hexa_i18n::t(
+                "Use the plugins' look and pages",
+                "Pakai tampilan dan halaman dari plugin",
+            )
+        };
+        items.push(
+            Item::new(
+                hexa_i18n::t("Plugins", "Plugin"),
+                label,
+                Leading::Icon(IconName::Palette),
+                run(move |ws, _, cx| {
+                    ws.plugins()
+                        .update(cx, |host, cx| host.set_customizing(!allowed, cx))
+                }),
+            )
+            .keywords(["theme", "tema", "reset", "icon", "ikon"]),
+        );
+    }
     items.push(
         Item::new(
             hexa_i18n::t("Settings", "Pengaturan"),

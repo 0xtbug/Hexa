@@ -114,6 +114,48 @@ pub fn server_rig(cx: &mut TestAppContext) -> Rig {
     )
 }
 
+/// The rig with every 0.8 permission: tabs and menus, sessions, saved
+/// hosts, sockets to servers the user approves, and messages.
+pub fn reach_rig(cx: &mut TestAppContext) -> Rig {
+    install(
+        cx,
+        "network-ask = true\n",
+        "",
+        "ui = true\nnetwork = true\n\"sessions.control\" = true\n\"hosts.edit\" = true\nmessages = true\n",
+        BTreeSet::from([
+            Permission::Sessions,
+            Permission::Ui,
+            Permission::Network,
+            Permission::SessionsControl,
+            Permission::HostsEdit,
+            Permission::Messages,
+        ]),
+    )
+}
+
+/// The rig with every 0.9 permission: terminals, typed lines, programs
+/// (`tool`), the clipboard, the look and pages.
+pub fn own_rig(cx: &mut TestAppContext, tool: &str) -> Rig {
+    install(
+        cx,
+        &format!("programs = [\"{tool}\"]\n"),
+        "",
+        "ui = true\nterminals = true\n\"terminal.intercept\" = true\nprograms = true\n\"clipboard.read\" = true\n\"clipboard.write\" = true\npages = true\n\"remote.exec\" = true\nappearance = true\n",
+        BTreeSet::from([
+            Permission::Sessions,
+            Permission::Ui,
+            Permission::Terminals,
+            Permission::TerminalIntercept,
+            Permission::Programs,
+            Permission::ClipboardRead,
+            Permission::ClipboardWrite,
+            Permission::Pages,
+            Permission::RemoteExec,
+            Permission::Appearance,
+        ]),
+    )
+}
+
 /// The rig with `ui` asked for and approved, for panels.
 pub fn ui_rig(cx: &mut TestAppContext) -> Rig {
     install(
@@ -157,7 +199,7 @@ fn install(
     std::fs::write(
         source.join("plugin.toml"),
         format!(
-            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.7\"\n{top}\n\
+            "id = \"{ID}\"\nname = \"Events\"\nversion = \"1.0.0\"\napi = \"0.9\"\n{top}\n\
              [permissions]\nsessions = true\n\"terminal.read\" = true\n\
              \"terminal.password\" = true\n\"hosts.write\" = true\n{appearance}{permissions}"
         ),
@@ -194,6 +236,48 @@ fn install(
 }
 
 impl Rig {
+    /// Installs the fixture a second time under another id.
+    pub fn install_other(&self, cx: &mut TestAppContext, id: &str, messages: bool) {
+        let source = self._tmp.path().join(id);
+        std::fs::create_dir_all(&source).unwrap();
+        let (line, approved) = if messages {
+            ("messages = true\n", BTreeSet::from([Permission::Messages]))
+        } else {
+            ("", BTreeSet::new())
+        };
+        std::fs::write(
+            source.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.9\"\n\n[permissions]\n{line}"
+            ),
+        )
+        .unwrap();
+        let wasm =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/tests/fixtures/events.wasm");
+        std::fs::copy(wasm, source.join("plugin.wasm")).unwrap();
+        self.host.update(cx, |host, cx| {
+            let pending = host.prepare_install(&source).unwrap();
+            host.commit_install(pending, approved, cx).unwrap();
+        });
+        for _ in 0..500 {
+            let status = self.host.read_with(cx, |host, _| host.status(id));
+            if status == Some(hexa_plugin_host::Status::Running) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{id} didn't start");
+    }
+
+    /// Runs the host for a second, for things that should not happen.
+    pub fn settle(&self, cx: &mut TestAppContext) {
+        for _ in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn click(&self, cx: &mut TestAppContext, widget: &str) {
         self.host.update(cx, |host, _| host.click(ID, widget));
     }
@@ -206,11 +290,13 @@ impl Rig {
         want: impl Fn(&PluginHostEvent) -> bool,
     ) -> PluginHostEvent {
         for _ in 0..500 {
-            cx.executor().advance_clock(Duration::from_millis(50));
-            cx.run_until_parked();
+            // Looks before the clock moves: a request is only open until
+            // the next poll.
             if let Some(found) = self.events.borrow().iter().find(|e| want(e)) {
                 return found.clone();
             }
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("not seen; got {:?}", self.events.borrow());

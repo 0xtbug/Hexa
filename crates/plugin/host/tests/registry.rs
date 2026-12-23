@@ -29,7 +29,7 @@ fn source(root: &Path, version: &str, permissions: &[&str]) -> PathBuf {
     std::fs::write(
         dir.join("plugin.toml"),
         format!(
-            "id = \"dev.test.hello\"\nname = \"Hello\"\nversion = \"{version}\"\napi = \"0.7\"\n\n[permissions]\n{perms}"
+            "id = \"dev.test.hello\"\nname = \"Hello\"\nversion = \"{version}\"\napi = \"0.9\"\n\n[permissions]\n{perms}"
         ),
     )
     .unwrap();
@@ -225,12 +225,12 @@ fn install_refuses_wrong_api() {
     let src = source(tmp.path(), "1.0.0", &[]);
     let manifest = std::fs::read_to_string(src.join("plugin.toml"))
         .unwrap()
-        .replace("api = \"0.7\"", "api = \"9.0\"");
+        .replace("api = \"0.9\"", "api = \"9.0\"");
     std::fs::write(src.join("plugin.toml"), manifest).unwrap();
     let registry = Registry::new(tmp.path().join("data"));
     let err = format!("{:#}", registry.prepare_install(&src).unwrap_err());
     assert!(
-        err.contains("built for plugin API 9.0, this Hexa supports 0.7"),
+        err.contains("built for plugin API 9.0, this Hexa supports 0.9"),
         "{err}"
     );
 }
@@ -303,7 +303,7 @@ fn dev_folder(root: &Path, version: &str) -> PathBuf {
     std::fs::write(
         dir.join("plugin.toml"),
         format!(
-            "id = \"dev.test.hello\"\nname = \"Hello dev\"\nversion = \"{version}\"\napi = \"0.7\"\n\n[permissions]\ncommands = true\n"
+            "id = \"dev.test.hello\"\nname = \"Hello dev\"\nversion = \"{version}\"\napi = \"0.9\"\n\n[permissions]\ncommands = true\n"
         ),
     )
     .unwrap();

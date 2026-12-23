@@ -20,7 +20,8 @@ use gpui_kit::*;
 use hexa_forwarding::{Forwarder, ForwardingEvent, ForwardingView};
 use hexa_hosts::{HostsEvent, HostsView, ImportSource};
 use hexa_plugin_host::{
-    DecorLayer, Level, PluginCommand, PluginHost, PluginHostEvent, PluginsView, SessionInfo,
+    DecorLayer, Level, MenuPlace, PluginCommand, PluginHost, PluginHostEvent, PluginsView,
+    SessionInfo,
 };
 use hexa_session::{Auth, ConnectParams, Connection, Login, SessionEvent, WeakConnection};
 use hexa_settings::{BackupRequest, KeyCommand, RunPluginCommand, SettingsEvent, SettingsView};
@@ -37,6 +38,7 @@ use crate::known_hosts::{KnownHostsView, verify_host_key};
 use crate::layout::{Dir, Group, Layout};
 use crate::login::{LoginForm, LoginFormEvent};
 use crate::panels::{SectionPanel, TerminalPanel};
+use crate::plugin_terminal::PluginTerminal;
 use crate::section::Section;
 use crate::ssh::{HostOptions, SavedLogin, SshConnected, SshPanel, SshPanelEvent, SshState};
 use crate::templates::{self, Plan};
@@ -296,6 +298,7 @@ pub fn key_commands() -> Vec<KeyCommand> {
     ]
 }
 
+mod plugin_pages;
 mod plugin_ui;
 
 /// What a connection to a host is for.
@@ -409,6 +412,8 @@ enum SessionTab {
     Local(Entity<TerminalPanel>),
     /// The serial form, then its console.
     Serial(Entity<crate::serial::SerialPage>),
+    /// A terminal a plugin opened.
+    Plugin(Entity<PluginTerminal>),
 }
 
 impl SessionTab {
@@ -417,6 +422,7 @@ impl SessionTab {
             Self::Ssh(panel) => panel.entity_id(),
             Self::Local(panel) => panel.entity_id(),
             Self::Serial(page) => page.entity_id(),
+            Self::Plugin(panel) => panel.entity_id(),
         }
     }
 
@@ -425,6 +431,7 @@ impl SessionTab {
             Self::Ssh(panel) => panel.clone().into(),
             Self::Local(panel) => panel.clone().into(),
             Self::Serial(page) => page.clone().into(),
+            Self::Plugin(panel) => panel.clone().into(),
         }
     }
 
@@ -433,6 +440,7 @@ impl SessionTab {
             Self::Ssh(panel) => panel.read(cx).label(),
             Self::Local(panel) => panel.read(cx).label(cx),
             Self::Serial(page) => page.read(cx).label(),
+            Self::Plugin(panel) => panel.read(cx).label(),
         }
     }
 
@@ -441,6 +449,7 @@ impl SessionTab {
             Self::Ssh(panel) => panel.read(cx).subtitle(),
             Self::Local(_) => hexa_i18n::t("local", "lokal").into(),
             Self::Serial(page) => page.read(cx).subtitle(cx),
+            Self::Plugin(panel) => panel.read(cx).subtitle(),
         }
     }
 
@@ -450,7 +459,7 @@ impl SessionTab {
                 .filter(|id| *id > 0)
                 .map(Again::Host),
             Self::Local(_) => Some(Again::Local),
-            Self::Serial(_) => None,
+            Self::Serial(_) | Self::Plugin(_) => None,
         }
     }
 
@@ -459,6 +468,7 @@ impl SessionTab {
             Self::Ssh(panel) => Focusable::focus_handle(panel.read(cx), cx),
             Self::Local(panel) => Focusable::focus_handle(panel.read(cx), cx),
             Self::Serial(page) => Focusable::focus_handle(page.read(cx), cx),
+            Self::Plugin(panel) => Focusable::focus_handle(panel.read(cx), cx),
         }
     }
 
@@ -467,6 +477,7 @@ impl SessionTab {
             Self::Ssh(panel) => Some(panel.read(cx).terminal()),
             Self::Local(panel) => panel.read(cx).terminal(),
             Self::Serial(page) => page.read(cx).panel().map(|p| p.read(cx).terminal()),
+            Self::Plugin(panel) => Some(panel.read(cx).terminal()),
         }
     }
 
@@ -478,6 +489,7 @@ impl SessionTab {
                 _ => SshState::Closed,
             },
             Self::Serial(page) => page.read(cx).state(cx),
+            Self::Plugin(panel) => panel.read(cx).state(cx),
         }
     }
 
@@ -503,6 +515,7 @@ impl SessionTab {
             },
             Self::Local(_) => IconName::SquareTerminal,
             Self::Serial(_) => IconName::Usb,
+            Self::Plugin(_) => IconName::Puzzle,
         }
     }
 }
@@ -516,6 +529,8 @@ enum ActiveTab {
     NewTab,
     /// Version, platform, data folder, and links.
     About,
+    /// A plugin's own tab, by [`plugin_pages::PluginTab::key`].
+    Plugin(u32),
     Session(EntityId),
 }
 
@@ -578,8 +593,14 @@ pub struct Workspace {
     vault_view: Option<Entity<VaultView>>,
     sections: HashMap<Section, Entity<SectionPanel>>,
     active: Section,
+    /// The plugin's page in front instead of `active`: plugin and tab id.
+    plugin_page: Option<(String, String)>,
+    /// `active` shows Hexa's page even if a plugin replaces it.
+    own_page: bool,
     /// Every open session, whichever tab it sits in.
     tabs: Vec<SessionTab>,
+    /// Following the sessions' terminals, by terminal.
+    listening: HashMap<EntityId, Subscription>,
     /// The title-bar tabs and how their sessions are laid out.
     groups: Vec<Group>,
     next_group: u64,
@@ -637,8 +658,12 @@ pub struct Workspace {
     /// first.
     /// The plugin panel picked in the side tab: plugin id and panel id.
     plugin_panel: Option<(String, String)>,
-    /// Text fields of plugin `input` widgets, by plugin and widget id.
-    plugin_inputs: HashMap<(String, String), (Entity<InputState>, Subscription)>,
+    /// The state of plugins' fields and dropdowns, by plugin and widget id.
+    plugin_inputs: HashMap<(String, String), (plugin_pages::Field, Subscription)>,
+    /// The plugins' tabs open in this window, in title bar order.
+    plugin_tabs: Vec<plugin_pages::PluginTab>,
+    /// The last key given to a plugin tab.
+    plugin_tab_key: u32,
     /// What this window last told the plugins about its sessions; cleared
     /// when the window becomes active so it tells them again.
     plugin_sessions_sent: Option<(Option<u64>, Vec<SessionInfo>)>,
@@ -667,8 +692,16 @@ fn plugin_host(store: &Rc<Store>, cx: &mut App) -> Entity<PluginHost> {
     let host = cx.new(|cx| {
         let mut host = PluginHost::new(store.clone(), data_dir, cx);
         host.set_animations(hexa_settings::animations(&store), cx);
+        host.start_updates(cx);
         host
     });
+    // Once for the app; each window then repaints itself.
+    cx.subscribe(&host, |host, event: &PluginHostEvent, cx| {
+        if let PluginHostEvent::CustomChanged = event {
+            plugin_ui::apply_custom(&host, cx);
+        }
+    })
+    .detach();
     cx.set_global(PluginsGlobal(host.clone()));
     host
 }
@@ -735,6 +768,16 @@ impl Workspace {
                 HostsEvent::Selected(id) => {
                     this.plugins.update(cx, |p, _| p.set_selected_host(*id));
                 }
+                HostsEvent::Extra { host, owner, item } => {
+                    let pick = hexa_plugin_host::MenuPick {
+                        id: item.clone(),
+                        place: MenuPlace::Host,
+                        host: Some(*host as u64),
+                        session: None,
+                        files: Vec::new(),
+                    };
+                    this.plugins.read(cx).menu_picked(owner, pick);
+                }
                 HostsEvent::QuickConnect(login) => {
                     let host = Host {
                         label: match &login.username {
@@ -775,6 +818,8 @@ impl Workspace {
             ),
             cx.observe(&plugins, |this, _, cx| {
                 this.sync_plugin_commands(cx);
+                this.sync_host_menu(cx);
+                this.sync_sftp_menu(cx);
                 cx.notify();
             }),
             cx.subscribe(
@@ -845,7 +890,10 @@ impl Workspace {
             vault_view: None,
             sections: HashMap::from([(Section::Hosts, hosts_panel)]),
             active: Section::Hosts,
+            plugin_page: None,
+            own_page: false,
             tabs: Vec::new(),
+            listening: HashMap::new(),
             groups: Vec::new(),
             next_group: 0,
             drop_hint: None,
@@ -878,6 +926,8 @@ impl Workspace {
             decor_layer,
             status_bar,
             plugin_panel: None,
+            plugin_tabs: Vec::new(),
+            plugin_tab_key: 0,
             plugin_inputs: HashMap::new(),
             plugin_sessions_sent: None,
             plugin_failures_sent: HashMap::new(),
@@ -995,8 +1045,12 @@ impl Workspace {
         }
     }
 
+    /// Opens Hexa's own page, also where a plugin shows another in its
+    /// place: what asks for a page by name means Hexa's.
     pub fn open_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.active = section;
+        self.own_page = true;
+        self.plugin_page = None;
         self.active_tab = ActiveTab::Vaults;
         let panel = match self.sections.get(&section) {
             Some(panel) => panel.clone(),
@@ -1050,12 +1104,7 @@ impl Workspace {
     ) {
         let id = tab.id();
         if let Some(terminal) = tab.terminal(cx) {
-            cx.subscribe(&terminal, move |this, _, event: &TerminalEvent, cx| {
-                if let TerminalEvent::Input(bytes) = event {
-                    this.broadcast(id, bytes, cx);
-                }
-            })
-            .detach();
+            self.listen(id, &terminal, cx);
         }
         self.tabs.push(tab);
         let beside = place.and_then(|(target, dir)| {
@@ -1067,6 +1116,39 @@ impl Workspace {
             self.groups.push(Group::new(self.next_group, id));
         }
         self.select_tab(ActiveTab::Session(id), window, cx);
+    }
+
+    /// Follows what the user does in a session's terminal. A serial tab has
+    /// none until it connects, so this is called again as tabs change.
+    fn listen(&mut self, id: EntityId, terminal: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        let key = terminal.entity_id();
+        if self.listening.contains_key(&key) {
+            return;
+        }
+        let events = cx.subscribe(terminal, move |this, _, event: &TerminalEvent, cx| {
+            let line = |line: &hexa_terminal::LineText| hexa_plugin_host::Line {
+                session: id.as_u64(),
+                text: line.text.clone(),
+                input: line.input.clone(),
+            };
+            match event {
+                TerminalEvent::Input(bytes) => this.broadcast(id, bytes, cx),
+                TerminalEvent::LineChanged(text) => {
+                    this.plugins.read(cx).line_changed(&line(text));
+                }
+                TerminalEvent::LineEntered {
+                    id: number,
+                    line: text,
+                } => {
+                    let (number, line) = (*number, line(text));
+                    this.plugins
+                        .update(cx, |host, _| host.line_entered(number, &line));
+                }
+                TerminalEvent::Copied(text) => this.plugins.read(cx).copied(text),
+                TerminalEvent::TitleChanged(_) | TerminalEvent::Exited => {}
+            }
+        });
+        self.listening.insert(key, events);
     }
 
     fn group_of(&self, pane: EntityId) -> Option<&Group> {
@@ -1325,7 +1407,7 @@ impl Workspace {
             .pane(id)
             .and_then(|t| t.terminal(cx))
             .and_then(|t| t.read(cx).scheme());
-        own.or(TerminalStyle::get(cx).scheme)
+        own.or(TerminalStyle::shown(cx).scheme)
     }
 
     /// Paints the window in the palette of the session in front, or puts
@@ -1808,14 +1890,20 @@ impl Workspace {
 
     fn close_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.about = false;
-        if self.active_tab == ActiveTab::About {
+        self.leave_tab(ActiveTab::About, window, cx);
+        cx.notify();
+    }
+
+    /// A page is closing: when it is in front, goes to the last session or
+    /// else the vaults.
+    fn leave_tab(&mut self, tab: ActiveTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab == tab {
             let next = self
                 .groups
                 .last()
                 .map_or(ActiveTab::Vaults, |g| ActiveTab::Session(g.focused));
             self.select_tab(next, window, cx);
         }
-        cx.notify();
     }
 
     /// Cmd+W / File ▸ Close Tab: the frontmost dialog first (so a palette
@@ -1833,6 +1921,7 @@ impl Workspace {
             }
             ActiveTab::NewTab => self.close_new_tab(window, cx),
             ActiveTab::About => self.close_about(window, cx),
+            ActiveTab::Plugin(key) => self.close_plugin_tab(key, window, cx),
             ActiveTab::Vaults | ActiveTab::Sftp => window.remove_window(),
         }
     }
@@ -1870,7 +1959,7 @@ impl Workspace {
                 let focus = panel.focus_handle(cx);
                 window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
-            ActiveTab::NewTab | ActiveTab::About => {
+            ActiveTab::NewTab | ActiveTab::About | ActiveTab::Plugin(_) => {
                 // No focusable content of their own: focus the workspace
                 // root so its shortcuts (Ctrl+1…, Close Tab) stay live.
                 let focus = self.focus_handle.clone();
@@ -2248,7 +2337,7 @@ impl Workspace {
     ) {
         match purpose {
             Purpose::Shell | Purpose::ShellBeside(..) => {}
-            Purpose::Sftp => self.open_sftp(host.label.clone(), connection, window, cx),
+            Purpose::Sftp => self.open_sftp(host.id, host.label.clone(), connection, window, cx),
             Purpose::Forward(rule_id) => {
                 if let Some(rule) = self.store.forward_rule(rule_id).ok().flatten() {
                     self.forwarder
@@ -2286,8 +2375,13 @@ impl Workspace {
             },
         )
         .detach();
+        cx.subscribe(&panel, |this, _, picked: &hexa_sftp::ExtraPicked, cx| {
+            this.sftp_item_picked(picked, cx)
+        })
+        .detach();
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         self.sftp = Some(panel.clone());
+        self.sync_sftp_menu(cx);
         self.fill_sftp_hosts(&panel, cx);
         panel
     }
@@ -2361,7 +2455,7 @@ impl Workspace {
             move |this, _, event: &SshPanelEvent, window, cx| match event {
                 SshPanelEvent::Ready(connection) => {
                     this.on_connection(host.id, connection, window, cx);
-                    this.open_sftp(label.clone(), connection.clone(), window, cx);
+                    this.open_sftp(host.id, label.clone(), connection.clone(), window, cx);
                     let os = this
                         .store
                         .host(host.id)
@@ -2383,13 +2477,17 @@ impl Workspace {
 
     fn open_sftp(
         &mut self,
+        host_id: i64,
         label: String,
         connection: Connection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let panel = self.ensure_sftp(window, cx);
-        panel.update(cx, |panel, cx| panel.connect(label, connection, window, cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_host_id(host_id);
+            panel.connect(label, connection, window, cx)
+        });
         self.select_tab(ActiveTab::Sftp, window, cx);
     }
 
@@ -2418,7 +2516,7 @@ impl Workspace {
             (s.label().to_string(), s.host_id(), s.connection())
         };
         match connection {
-            Some(connection) => self.open_sftp(label, connection, window, cx),
+            Some(connection) => self.open_sftp(host_id, label, connection, window, cx),
             None => self.connect_host(host_id, Purpose::Sftp, window, cx),
         }
     }
@@ -2786,7 +2884,7 @@ impl Workspace {
     }
 
     /// The title-bar tabs in order: Vaults, SFTP, the session tabs, then
-    /// New Tab when it is open.
+    /// New Tab and About when they are open, and the plugins' tabs.
     fn title_tabs(&self) -> Vec<ActiveTab> {
         let mut tabs = vec![ActiveTab::Vaults, ActiveTab::Sftp];
         tabs.extend(self.groups.iter().map(|g| ActiveTab::Session(g.focused)));
@@ -2796,6 +2894,7 @@ impl Workspace {
         if self.about {
             tabs.push(ActiveTab::About);
         }
+        tabs.extend(self.plugin_tabs.iter().map(|t| ActiveTab::Plugin(t.key)));
         tabs
     }
 
@@ -2892,6 +2991,7 @@ impl Workspace {
                     SessionTab::Ssh(_) => "SSH".into(),
                     SessionTab::Local(_) => hexa_i18n::t("Local", "Lokal").into(),
                     SessionTab::Serial(_) => "Serial".into(),
+                    SessionTab::Plugin(_) => "Plugin".into(),
                 },
             };
             targets.push((target, terminal, tab.id()));
@@ -3185,8 +3285,10 @@ impl Workspace {
                             },
                             Self::drag_preview(cx.entity().downgrade()),
                         )
-                        .context_menu(move |menu, _, _| {
-                            tab_menu(menu, &this, focused, several, broadcast, can_again)
+                        .context_menu(move |menu, _, cx| {
+                            let menu =
+                                tab_menu(menu, &this, focused, several, broadcast, can_again);
+                            with_plugin_items(menu, &this, MenuPlace::Tab, focused, cx)
                         })
                         // Like Termius: the host's logo, or a close button on
                         // the tab in front (and on hover).
@@ -3296,6 +3398,37 @@ impl Workspace {
             })
             .collect();
 
+        let plugin_chips: Vec<AnyElement> =
+            self.plugin_tabs
+                .iter()
+                .map(|t| t.key)
+                .filter_map(|key| {
+                    let (_, page) = self.plugin_tab(key, cx)?;
+                    let tab = ActiveTab::Plugin(key);
+                    Some(
+                        chip(("tab-plugin", key).into(), active_tab == tab)
+                            .pl_1p5()
+                            .max_w(rems(14.))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_tab(tab, window, cx)
+                            }))
+                            .child(
+                                Button::new(("close-plugin-tab", key))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .tooltip(hexa_i18n::t("Close tab", "Tutup tab"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_plugin_tab(key, window, cx)
+                                    })),
+                            )
+                            .child(div().min_w_0().truncate().child(page.title))
+                            .into_any_element(),
+                    )
+                })
+                .collect();
+
         TitleBar::new().h(rems(3.)).child(
             h_flex()
                 .w_full()
@@ -3370,6 +3503,7 @@ impl Workspace {
                             .child(hexa_i18n::t("About", "Tentang")),
                     )
                 })
+                .children(plugin_chips)
                 .child(self.detach_zone("detach-zone-tabs", cx))
                 .child(
                     div().id("new-tab").occlude().flex_shrink_0().child(
@@ -3388,6 +3522,7 @@ impl Workspace {
                     ),
                 )
                 .child(div().flex_1())
+                .children(self.plugin_toolbar(cx))
                 .when(in_session, |this| {
                     let open = self.side_panel;
                     this.child(
@@ -3433,13 +3568,13 @@ impl Workspace {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .children(Section::NAVIGATION.iter().map(|section| {
-                let section = *section;
-                let active = self.active == section;
+            .children(self.sidebar_pages(cx).into_iter().map(|page| {
+                let active = page.active;
+                let target = page.target;
                 h_flex()
-                    .id(section.label())
+                    .id(ElementId::Name(page.id))
                     .role(Role::Tab)
-                    .aria_label(section.label())
+                    .aria_label(page.title.clone())
                     .aria_selected(active)
                     .h(rems(2.5))
                     .px_3()
@@ -3457,11 +3592,13 @@ impl Workspace {
                     .when(!active, |this| {
                         this.hover(|this| this.bg(theme.secondary_hover))
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_section(section, window, cx)
-                    }))
-                    .child(Icon::new(section.icon()).small())
-                    .when(!collapsed, |this| this.child(section.label()))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_page(&target, window, cx)),
+                    )
+                    .child(page.icon.small())
+                    .when(!collapsed, |this| {
+                        this.child(div().min_w_0().truncate().child(page.title))
+                    })
             }))
     }
 
@@ -4323,7 +4460,10 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let can_again = tab.again(cx).is_some();
         self.droppable(pane, id, cx)
-            .context_menu(move |menu, _, _| pane_menu(menu, &this, id, broadcast, can_again))
+            .context_menu(move |menu, _, cx| {
+                let menu = pane_menu(menu, &this, id, broadcast, can_again);
+                with_plugin_items(menu, &this, MenuPlace::Terminal, id, cx)
+            })
             .into_any_element()
     }
 
@@ -4818,21 +4958,32 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .children(self.sections.get(&self.active).cloned()),
+                        .child(self.render_page(cx)),
                 )
                 .into_any_element(),
             ActiveTab::Sftp => self.render_sftp(cx),
             ActiveTab::NewTab => self.render_new_tab(cx),
             ActiveTab::About => crate::about::render(cx),
+            ActiveTab::Plugin(key) => self.render_plugin_tab(key, cx),
             ActiveTab::Session(id) => {
                 let Some(group) = self.group_of(id) else {
                     return div().into_any_element();
                 };
                 let body = if group.len() == 1 {
                     match self.pane(id) {
-                        Some(tab) => self
-                            .droppable(div().size_full().child(tab.view()), id, cx)
-                            .into_any_element(),
+                        Some(tab) => {
+                            let view = self.droppable(div().size_full().child(tab.view()), id, cx);
+                            // A lone session has no menu of its own.
+                            if self.has_plugin_menu(MenuPlace::Terminal, cx) {
+                                let this = cx.entity().downgrade();
+                                view.context_menu(move |menu, _, cx| {
+                                    with_plugin_items(menu, &this, MenuPlace::Terminal, id, cx)
+                                })
+                                .into_any_element()
+                            } else {
+                                view.into_any_element()
+                            }
+                        }
                         None => div().into_any_element(),
                     }
                 } else if group.maximized {
@@ -4879,6 +5030,7 @@ impl Render for Workspace {
         self.sync_plugin_theme(cx);
         self.sync_output_taps(cx);
         self.sync_plugin_inputs(window, cx);
+        self.sync_plugin_tabs(window, cx);
         v_flex()
             .id("hexa-workspace")
             .track_focus(&self.focus_handle)
@@ -5015,6 +5167,20 @@ fn later_item(
         let f = f.clone();
         Workspace::later(&this, window, cx, move |ws, window, cx| f(ws, window, cx))
     })
+}
+
+/// Adds the plugins' items for a session's menu.
+fn with_plugin_items(
+    menu: PopupMenu,
+    this: &WeakEntity<Workspace>,
+    place: MenuPlace,
+    pane: EntityId,
+    cx: &App,
+) -> PopupMenu {
+    match this.upgrade() {
+        Some(ws) => ws.read(cx).plugin_menu(menu, place, pane, cx),
+        None => menu,
+    }
 }
 
 /// The menu on a title-bar tab (right click).

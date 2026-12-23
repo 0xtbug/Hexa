@@ -15,6 +15,27 @@ pub const PANEL_UPDATES_PER_SEC: u32 = 10;
 pub const PANELS_MAX: usize = 4;
 /// Rows kept in one `rows` widget.
 pub const ROWS_MAX: usize = 100;
+/// Rows kept in one `table` widget.
+pub const TABLE_ROWS_MAX: usize = 500;
+/// Columns kept in one `table` widget.
+pub const TABLE_COLUMNS_MAX: usize = 12;
+/// Choices kept in one `select` widget.
+pub const CHOICES_MAX: usize = 200;
+/// Characters kept in one `markdown` widget.
+pub const MARKDOWN_MAX: usize = 20_000;
+/// Tabs one plugin may have at once.
+pub const TABS_MAX: usize = 8;
+/// How deep `group-start` may nest.
+pub const GROUP_DEPTH_MAX: usize = 6;
+/// The most pixels between and around the widgets of a group.
+const GAP_MAX: u8 = 48;
+const GRID_COLUMNS_MAX: u8 = 6;
+/// Menu items one plugin may have in each menu.
+pub const MENU_ITEMS_MAX: usize = 5;
+/// Toolbar buttons one plugin may have.
+pub const TOOLBAR_ITEMS_MAX: usize = 2;
+/// Characters of a menu item's label.
+pub const MENU_LABEL_MAX: usize = 40;
 /// The largest image file a panel shows.
 pub const IMAGE_MAX: usize = 1024 * 1024;
 /// The most pixels an image is drawn at, each way.
@@ -86,6 +107,271 @@ pub enum Widget {
     Separator,
     Rows(Vec<Row>),
     Image(Image),
+    Markdown(String),
+    Table {
+        columns: Vec<String>,
+        rows: Vec<TableRow>,
+    },
+    Select {
+        id: String,
+        label: String,
+        options: Vec<Choice>,
+        /// The id of the choice shown.
+        selected: Option<String>,
+    },
+    /// A field that hides what is typed.
+    Password {
+        id: String,
+        label: String,
+    },
+    TextArea {
+        id: String,
+        label: String,
+        value: String,
+    },
+    Label {
+        text: String,
+        color: WidgetColor,
+        size: TextSize,
+        bold: bool,
+        mono: bool,
+    },
+    /// A bar in a color; `fraction` from 0 to 1.
+    Meter {
+        label: String,
+        value: String,
+        fraction: f32,
+        color: WidgetColor,
+    },
+    StyledButton {
+        id: String,
+        label: String,
+        style: ButtonStyle,
+        /// A Lucide name.
+        icon: Option<String>,
+    },
+    Group(Group, Vec<Widget>),
+}
+
+/// A color that follows the theme, or a fixed `0xrrggbb`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetColor {
+    Text,
+    Muted,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+    Info,
+    Rgb(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextSize {
+    Small,
+    Normal,
+    Large,
+    Title,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonStyle {
+    Normal,
+    Primary,
+    Danger,
+    Quiet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Column,
+    Row,
+    /// Side by side, wrapping.
+    Flow,
+    /// This many columns.
+    Grid(u8),
+}
+
+/// How a group lays out its widgets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub layout: Layout,
+    /// Pixels between the widgets.
+    pub gap: u8,
+    /// Pixels around them.
+    pub padding: u8,
+    pub background: Option<WidgetColor>,
+    pub border: Option<WidgetColor>,
+}
+
+/// One entry of the flat list a plugin sends: WIT types can't hold
+/// themselves, so groups come as a start and an end.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WidgetPart {
+    Widget(Widget),
+    Start(Group),
+    End,
+}
+
+/// Puts the widgets between a group's start and end into it, and says
+/// whether any were left out for being over [`PANEL_WIDGETS_MAX`].
+pub fn nest(parts: Vec<WidgetPart>) -> Result<(Vec<Widget>, bool), String> {
+    let mut open: Vec<(Group, Vec<Widget>)> = Vec::new();
+    let mut top = Vec::new();
+    let mut cut = false;
+    for (ix, part) in parts.into_iter().enumerate() {
+        // Ends still count past the limit, so every group is closed.
+        let over = ix >= PANEL_WIDGETS_MAX;
+        cut |= over;
+        let done = match part {
+            WidgetPart::Start(group) => {
+                if open.len() >= GROUP_DEPTH_MAX {
+                    return Err(format!("groups nest at most {GROUP_DEPTH_MAX} deep"));
+                }
+                check_group(&group)?;
+                open.push((group, Vec::new()));
+                continue;
+            }
+            WidgetPart::End => {
+                let (group, inside) = open.pop().ok_or("a group-end without a group-start")?;
+                Widget::Group(group, inside)
+            }
+            WidgetPart::Widget(_) if over => continue,
+            WidgetPart::Widget(widget) => widget,
+        };
+        match open.last_mut() {
+            Some((_, inside)) => inside.push(done),
+            None => top.push(done),
+        }
+    }
+    if open.is_empty() {
+        Ok((top, cut))
+    } else {
+        Err("a group-start without a group-end".into())
+    }
+}
+
+fn check_group(group: &Group) -> Result<(), String> {
+    if group.gap > GAP_MAX || group.padding > GAP_MAX {
+        return Err(format!("gap and padding are at most {GAP_MAX}"));
+    }
+    if let Layout::Grid(columns) = group.layout
+        && !(1..=GRID_COLUMNS_MAX).contains(&columns)
+    {
+        return Err(format!("grids have 1 to {GRID_COLUMNS_MAX} columns"));
+    }
+    Ok(())
+}
+
+/// Calls `f` with every widget, those inside groups included.
+pub fn walk<'a>(widgets: &'a [Widget], f: &mut impl FnMut(&'a Widget)) {
+    for widget in widgets {
+        f(widget);
+        if let Widget::Group(_, inside) = widget {
+            walk(inside, f);
+        }
+    }
+}
+
+/// One row of a `table` widget, with a cell for every column.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableRow {
+    /// Sent as `click(id)`; empty for a row that isn't clickable.
+    pub id: String,
+    pub cells: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+}
+
+/// Where a plugin's menu item shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuPlace {
+    Host,
+    Terminal,
+    Tab,
+    Toolbar,
+    /// Files in the SFTP tab.
+    Sftp,
+}
+
+/// A file or folder a menu item was picked on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePick {
+    pub path: String,
+    pub is_folder: bool,
+    /// On this PC, not on the server.
+    pub on_this_pc: bool,
+}
+
+impl MenuPlace {
+    /// The name plugin authors know it by.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Terminal => "terminal",
+            Self::Tab => "tab",
+            Self::Toolbar => "toolbar",
+            Self::Sftp => "sftp",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItem {
+    pub id: String,
+    pub label: String,
+    pub place: MenuPlace,
+}
+
+/// Checks a `set-menu` list: how many items a place takes, their ids and
+/// their labels.
+pub fn check_menu(items: &[MenuItem]) -> Result<(), String> {
+    for place in [
+        MenuPlace::Host,
+        MenuPlace::Terminal,
+        MenuPlace::Tab,
+        MenuPlace::Toolbar,
+        MenuPlace::Sftp,
+    ] {
+        let max = if place == MenuPlace::Toolbar {
+            TOOLBAR_ITEMS_MAX
+        } else {
+            MENU_ITEMS_MAX
+        };
+        let here: Vec<&MenuItem> = items.iter().filter(|i| i.place == place).collect();
+        if here.len() > max {
+            return Err(format!("at most {max} items in the {} menu", place.name()));
+        }
+        if here
+            .iter()
+            .enumerate()
+            .any(|(ix, item)| here[..ix].iter().any(|other| other.id == item.id))
+        {
+            return Err(format!(
+                "two items in the {} menu share an id",
+                place.name()
+            ));
+        }
+    }
+    for item in items {
+        if !(1..=64).contains(&item.id.chars().count()) {
+            return Err("menu item ids are 1 to 64 characters".into());
+        }
+        let label = item.label.trim();
+        if label.is_empty()
+            || label.chars().count() > MENU_LABEL_MAX
+            || label.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "menu labels are one line of 1 to {MENU_LABEL_MAX} characters"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,8 +396,16 @@ pub fn clip_status(text: &str) -> (String, bool) {
 pub fn clip_panel(mut panel: Panel) -> (Panel, bool) {
     let mut cut = panel.widgets.len() > PANEL_WIDGETS_MAX;
     panel.widgets.truncate(PANEL_WIDGETS_MAX);
-    for widget in &mut panel.widgets {
+    cut |= clip_widgets(&mut panel.widgets);
+    (panel, cut)
+}
+
+/// Cuts each widget to its own limits; whether anything was cut.
+fn clip_widgets(widgets: &mut [Widget]) -> bool {
+    let mut cut = false;
+    for widget in widgets {
         match widget {
+            Widget::Group(_, inside) => cut |= clip_widgets(inside),
             Widget::Chart { points, .. } if points.len() > CHART_POINTS_MAX => {
                 points.drain(..points.len() - CHART_POINTS_MAX);
                 cut = true;
@@ -120,10 +414,28 @@ pub fn clip_panel(mut panel: Panel) -> (Panel, bool) {
                 rows.truncate(ROWS_MAX);
                 cut = true;
             }
+            Widget::Markdown(text) if text.chars().count() > MARKDOWN_MAX => {
+                *text = text.chars().take(MARKDOWN_MAX).collect();
+                cut = true;
+            }
+            Widget::Select { options, .. } if options.len() > CHOICES_MAX => {
+                options.truncate(CHOICES_MAX);
+                cut = true;
+            }
+            Widget::Table { columns, rows } => {
+                cut |= columns.len() > TABLE_COLUMNS_MAX || rows.len() > TABLE_ROWS_MAX;
+                columns.truncate(TABLE_COLUMNS_MAX);
+                rows.truncate(TABLE_ROWS_MAX);
+                for row in rows {
+                    // Drawing counts on a cell for every column.
+                    cut |= row.cells.len() > columns.len();
+                    row.cells.resize(columns.len(), String::new());
+                }
+            }
             _ => {}
         }
     }
-    (panel, cut)
+    cut
 }
 
 /// Whether `id` can name a panel: 1 to 32 lowercase letters, digits and
@@ -135,6 +447,16 @@ pub fn valid_panel_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Whether `path` names a file under the plugin's `assets/` folder.
+pub(crate) fn inside_assets(path: &str) -> bool {
+    path.strip_prefix("assets/").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..")
+    }) && !path.contains(['\\', ':'])
+}
+
 /// Checks an image widget against the plugin's folder `root`: a file under
 /// `assets/` of a known type, at most [`IMAGE_MAX`] bytes, drawn at 1 to
 /// [`IMAGE_SIDE_MAX`] pixels each way.
@@ -143,13 +465,7 @@ pub fn check_image(root: &std::path::Path, image: &Image) -> Result<(), String> 
     if !side.contains(&image.width) || !side.contains(&image.height) {
         return Err("images are drawn at 1 to 512 pixels each way".into());
     }
-    let inside_assets = image.path.strip_prefix("assets/").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .split('/')
-                .all(|part| !part.is_empty() && part != "." && part != "..")
-    }) && !image.path.contains(['\\', ':']);
-    if !inside_assets {
+    if !inside_assets(&image.path) {
         return Err(format!(
             "{}: images come from the plugin's assets/ folder",
             image.path
@@ -209,6 +525,101 @@ mod tests {
         assert_eq!(points.len(), CHART_POINTS_MAX);
         assert_eq!(points.first(), Some(&80.0));
         assert_eq!(points.last(), Some(&199.0));
+    }
+
+    #[test]
+    fn tables_get_a_cell_for_every_column() {
+        let row = |cells: &[&str]| TableRow {
+            id: String::new(),
+            cells: cells.iter().map(|c| c.to_string()).collect(),
+        };
+        let (panel, cut) = clip_panel(Panel {
+            id: "main".into(),
+            title: "t".into(),
+            widgets: vec![Widget::Table {
+                columns: vec!["a".into(), "b".into()],
+                rows: vec![row(&["1"]), row(&["1", "2", "3"])],
+            }],
+        });
+        assert!(cut);
+        assert_eq!(
+            panel.widgets,
+            [Widget::Table {
+                columns: vec!["a".into(), "b".into()],
+                rows: vec![row(&["1", ""]), row(&["1", "2"])],
+            }]
+        );
+    }
+
+    #[test]
+    fn menus_have_limits() {
+        let item = |id: &str, label: &str, place| MenuItem {
+            id: id.into(),
+            label: label.into(),
+            place,
+        };
+        let ok = item("a", "Ping", MenuPlace::Host);
+        assert!(check_menu(&[ok.clone(), item("a", "Ping", MenuPlace::Tab)]).is_ok());
+        assert!(check_menu(&[ok.clone(), ok.clone()]).is_err());
+        assert!(check_menu(&[item("", "x", MenuPlace::Host)]).is_err());
+        assert!(check_menu(&[item("a", "two\nlines", MenuPlace::Host)]).is_err());
+        assert!(check_menu(&[item("a", " ", MenuPlace::Host)]).is_err());
+        let toolbar: Vec<MenuItem> = (0..3)
+            .map(|n| item(&n.to_string(), "x", MenuPlace::Toolbar))
+            .collect();
+        assert!(check_menu(&toolbar[..2]).is_ok());
+        assert!(check_menu(&toolbar).is_err());
+    }
+
+    #[test]
+    fn groups_nest() {
+        let group = |layout| Group {
+            layout,
+            gap: 8,
+            padding: 0,
+            background: None,
+            border: None,
+        };
+        let text = |t: &str| WidgetPart::Widget(Widget::Text(t.into()));
+        let start = |layout| WidgetPart::Start(group(layout));
+        let (widgets, cut) = nest(vec![
+            text("a"),
+            start(Layout::Row),
+            text("b"),
+            start(Layout::Column),
+            text("c"),
+            WidgetPart::End,
+            WidgetPart::End,
+        ])
+        .unwrap();
+        assert!(!cut);
+        assert_eq!(widgets.len(), 2);
+        let mut seen = Vec::new();
+        walk(&widgets, &mut |w| {
+            if let Widget::Text(t) = w {
+                seen.push(t.as_str());
+            }
+        });
+        assert_eq!(seen, ["a", "b", "c"]);
+
+        assert!(nest(vec![WidgetPart::End]).is_err());
+        assert!(nest(vec![start(Layout::Row)]).is_err());
+        assert!(nest(vec![start(Layout::Grid(7)), WidgetPart::End]).is_err());
+        assert!(
+            nest(vec![start(Layout::Row); 7])
+                .unwrap_err()
+                .contains("deep")
+        );
+        // Over the limit the widgets go, and the group still closes.
+        let mut parts = vec![start(Layout::Column)];
+        parts.extend(vec![text("x"); PANEL_WIDGETS_MAX + 5]);
+        parts.push(WidgetPart::End);
+        let (widgets, cut) = nest(parts).unwrap();
+        assert!(cut);
+        let Widget::Group(_, inside) = &widgets[0] else {
+            panic!("no group");
+        };
+        assert_eq!(inside.len(), PANEL_WIDGETS_MAX - 1);
     }
 
     #[test]

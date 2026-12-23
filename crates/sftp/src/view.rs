@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -500,16 +501,16 @@ impl TableDelegate for FileTable {
         } else {
             vec![entry]
         };
-        let ready = self
-            .panel
-            .upgrade()
-            .is_some_and(|p| p.read(cx).queue.is_some());
+        let panel = self.panel.upgrade();
+        let ready = panel.as_ref().is_some_and(|p| p.read(cx).queue.is_some());
+        let extra = panel.map(|p| p.read(cx).extra_items.clone());
         actions_menu(
             menu,
             self.panel.clone(),
             MenuState {
                 side: self.side,
                 targets,
+                extra: extra.unwrap_or_default(),
                 show_hidden: self.show_hidden,
                 ready,
             },
@@ -517,11 +518,38 @@ impl TableDelegate for FileTable {
     }
 }
 
+/// An item someone else, such as a plugin, adds to the menu of files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtraItem {
+    pub label: SharedString,
+    /// Whose it is, and what they call it.
+    pub owner: String,
+    pub id: String,
+}
+
+/// A file or folder an [`ExtraItem`] was picked on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickedFile {
+    pub path: String,
+    pub is_dir: bool,
+    pub side: Side,
+}
+
+/// An [`ExtraItem`] was picked.
+pub struct ExtraPicked {
+    pub owner: String,
+    pub item: String,
+    /// The connected host, for files on the server.
+    pub host: Option<i64>,
+    pub files: Vec<PickedFile>,
+}
+
 /// What the Actions menu needs to know about a side.
 struct MenuState {
     side: Side,
     /// The rows the file actions work on.
     targets: Vec<Entry>,
+    extra: Rc<Vec<ExtraItem>>,
     show_hidden: bool,
     /// A host is connected, so rows can be copied across.
     ready: bool,
@@ -547,6 +575,7 @@ fn actions_menu(menu: PopupMenu, panel: WeakEntity<SftpPanel>, state: MenuState)
     let MenuState {
         side,
         targets,
+        extra,
         show_hidden,
         ready,
     } = state;
@@ -567,6 +596,15 @@ fn actions_menu(menu: PopupMenu, panel: WeakEntity<SftpPanel>, state: MenuState)
                     });
                 });
             })
+    };
+    let extra_item = |extra: &ExtraItem| {
+        let (panel, targets) = (panel.clone(), targets.clone());
+        let (owner, id) = (extra.owner.clone(), extra.id.clone());
+        PopupMenuItem::new(extra.label.clone()).on_click(move |_, _, cx| {
+            _ = panel.update(cx, |panel, cx| {
+                panel.pick_extra(side, &owner, &id, &targets, cx)
+            });
+        })
     };
     let menu = menu
         .item(
@@ -620,6 +658,10 @@ fn actions_menu(menu: PopupMenu, panel: WeakEntity<SftpPanel>, state: MenuState)
             .danger()
             .disabled(targets.is_empty()),
         )
+        .when(!extra.is_empty() && !targets.is_empty(), |menu| {
+            let items = extra.iter().map(extra_item);
+            items.fold(menu.separator(), |menu, item| menu.item(item))
+        })
         .separator()
         .item(item(
             hexa_i18n::t("Refresh", "Muat ulang"),
@@ -756,6 +798,9 @@ pub struct SftpPanel {
     open_after: Vec<(u64, PathBuf, bool)>,
     /// The host on the remote side; `None` until one is picked.
     host: Option<SharedString>,
+    /// Its id, 0 for one that isn't saved.
+    host_id: i64,
+    extra_items: Rc<Vec<ExtraItem>>,
     remote: Option<Remote>,
     queue: Option<TransferQueue>,
     local: Pane,
@@ -890,6 +935,8 @@ impl SftpPanel {
                 open_after: Vec::new(),
                 label: "SFTP".into(),
                 host: None,
+                host_id: 0,
+                extra_items: Rc::default(),
                 remote: None,
                 queue: None,
                 local,
@@ -957,6 +1004,48 @@ impl SftpPanel {
             });
         })
         .detach();
+    }
+
+    /// The saved host the remote side is on.
+    pub fn set_host_id(&mut self, id: i64) {
+        self.host_id = id;
+    }
+
+    /// Items to add to the files' menus.
+    pub fn set_extra_items(&mut self, items: Vec<ExtraItem>, cx: &mut Context<Self>) {
+        if *self.extra_items != items {
+            self.extra_items = Rc::new(items);
+            cx.notify();
+        }
+    }
+
+    fn pick_extra(
+        &self,
+        side: Side,
+        owner: &str,
+        item: &str,
+        targets: &[Entry],
+        cx: &mut Context<Self>,
+    ) {
+        let files = targets.iter().map(|entry| PickedFile {
+            path: self.child_path(side, &entry.name),
+            is_dir: entry.is_dir,
+            side,
+        });
+        cx.emit(ExtraPicked {
+            owner: owner.to_string(),
+            item: item.to_string(),
+            host: Some(self.host_id).filter(|id| *id > 0 && self.remote.is_some()),
+            files: files.collect(),
+        });
+    }
+
+    /// Reads both folders again, after something else changed files.
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh(Side::Local, window, cx);
+        if self.remote.is_some() {
+            self.refresh(Side::Remote, window, cx);
+        }
     }
 
     /// The connected host's OS, for the remote side's logo.
@@ -1284,6 +1373,7 @@ impl SftpPanel {
         MenuState {
             side,
             targets,
+            extra: self.extra_items.clone(),
             show_hidden: table.show_hidden,
             ready: self.queue.is_some(),
         }
@@ -2404,6 +2494,7 @@ impl SftpPanel {
 impl EventEmitter<PanelEvent> for SftpPanel {}
 impl EventEmitter<PickHost> for SftpPanel {}
 impl EventEmitter<ConnectHost> for SftpPanel {}
+impl EventEmitter<ExtraPicked> for SftpPanel {}
 
 impl Focusable for SftpPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22"
+futures.workspace = true
 gpui-kit.workspace = true
 hexa-i18n.workspace = true
 hexa-plugin-runtime.workspace = true
@@ -16,9 +17,13 @@ hexa-session.workspace = true
 hexa-sftp.workspace = true
 hexa-terminal.workspace = true
 hexa-theme.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 serde.workspace = true
 sha2 = "0.10"
 tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 toml.workspace = true
 hexa-store.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }

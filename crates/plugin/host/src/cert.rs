@@ -16,7 +16,6 @@ pub struct Probe {
 /// curl's `%{certs}` output (or plain PEM).
 pub fn probe_from_certs(text: &str) -> Result<Probe, String> {
     use base64::Engine as _;
-    use sha2::{Digest as _, Sha256};
 
     let begin = "-----BEGIN CERTIFICATE-----";
     let end = "-----END CERTIFICATE-----";
@@ -29,9 +28,17 @@ pub fn probe_from_certs(text: &str) -> Result<Probe, String> {
     let der = base64::engine::general_purpose::STANDARD
         .decode(body)
         .map_err(|_| "the server's certificate is not valid base64".to_string())?;
-    let spki = subject_public_key_info(&der).ok_or("the server's certificate can't be read")?;
+    probe_from_der(&der)
+}
+
+/// The pin and fingerprint of a certificate as the server sends it.
+pub fn probe_from_der(der: &[u8]) -> Result<Probe, String> {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+
+    let spki = subject_public_key_info(der).ok_or("the server's certificate can't be read")?;
     let pin = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(spki));
-    let fingerprint = Sha256::digest(&der)
+    let fingerprint = Sha256::digest(der)
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()

@@ -28,6 +28,7 @@ fn plugin(granted: &[Permission]) -> (Instance, tempfile::TempDir) {
         log_path: dir.path().join("plugin-test.log"),
         local: None,
         network: NetworkRules::default(),
+        programs: Vec::new(),
         files_dir: None,
         plugin_dir: None,
     };

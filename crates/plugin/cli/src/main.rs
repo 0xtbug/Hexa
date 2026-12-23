@@ -24,12 +24,13 @@ Usage:
   cargo hexa build                    build target/hexa/plugin.wasm
   cargo hexa pack [--key <file>]      build, then write <id>-<version>.hexa-plugin,
                                       signed with your author key (or $HEXA_AUTHOR_KEY)
+                                      and its catalog page, <id>-<version>.hexa-page
   cargo hexa keygen <file>            write a new signing key, print its public key
   cargo hexa dev                      rebuild on every save, for Hexa's development mode
 
 For the catalog's release workflow:
-  cargo hexa index <index.json> <package> <url>
-                                      add a package to the index and sign it with $HEXA_CATALOG_KEY";
+  cargo hexa index <index.json> <package> <url> [<page> <page url>]
+                                      add a package, and its page, to the index and sign it with $HEXA_CATALOG_KEY";
 
 fn main() -> ExitCode {
     // Run as `cargo hexa ...`, cargo passes "hexa" first.
@@ -111,6 +112,9 @@ fn run(args: &[String]) -> Result<ExitCode> {
                 secret.as_deref().map(String::as_str),
             )?;
             println!("packed {}", out.display());
+            if let Some(page) = pack::pack_page(here)? {
+                println!("packed {}", page.display());
+            }
             if let Some(secret) = &secret {
                 let key = hexa_plugin_runtime::public_key(secret)?;
                 println!(
@@ -132,13 +136,21 @@ fn run(args: &[String]) -> Result<ExitCode> {
         Some("index") => {
             let (Some(index), Some(package), Some(url)) = (args.get(1), args.get(2), args.get(3))
             else {
-                anyhow::bail!("usage: cargo hexa index <index.json> <package> <url>");
+                anyhow::bail!(
+                    "usage: cargo hexa index <index.json> <package> <url> [<page> <page url>]"
+                );
+            };
+            let page = match (args.get(4), args.get(5)) {
+                (Some(page), Some(url)) => Some((Path::new(page.as_str()), url.as_str())),
+                (None, _) => None,
+                (Some(_), None) => anyhow::bail!("the page needs its URL too"),
             };
             let secret =
                 zeroize::Zeroizing::new(std::env::var(catalog::KEY_VAR).map_err(|_| {
                     anyhow::anyhow!("set {} to the catalog's secret key", catalog::KEY_VAR)
                 })?);
-            let sig = catalog::add_to_index(Path::new(index), Path::new(package), url, &secret)?;
+            let sig =
+                catalog::add_to_index(Path::new(index), Path::new(package), url, page, &secret)?;
             println!("signed {index} ({})", sig.display());
             Ok(ExitCode::SUCCESS)
         }

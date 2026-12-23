@@ -15,6 +15,7 @@ use hexa_plugin_runtime::{
 use hexa_store::{ForwardRule, Snippet};
 use tokio::sync::Semaphore;
 
+use super::terminals::TerminalStart;
 use super::{PluginHost, PluginHostEvent};
 use crate::exec::{GateDecision, GrantKey, HostOp};
 use crate::worker::Request;
@@ -153,7 +154,7 @@ impl PluginHost {
     }
 
     /// Does `op` now, or asks the user about its host first.
-    fn request_op(
+    pub(super) fn request_op(
         &mut self,
         plugin_id: &str,
         plugin_name: &str,
@@ -184,9 +185,12 @@ impl PluginHost {
         denied: Vec<(u32, HostOp)>,
     ) {
         for (request, session, op) in allowed {
-            if let HostOp::Forward { .. } = op {
-                // No session stands behind a rule, so "this time" is this
-                // one start or stop.
+            let one_time = !matches!(
+                op,
+                HostOp::Sftp(_) | HostOp::Intercept | HostOp::Terminal { .. }
+            );
+            if one_time {
+                // "This time" is this one start, stop, open or close.
                 self.gate.forget_once(plugin_id, op.capability(), session);
             }
             self.servers
@@ -202,6 +206,12 @@ impl PluginHost {
                 }
                 HostOp::Forward { .. } => {
                     self.send_event(plugin_id, forward_done_event(request, Err(DENIED.into())));
+                }
+                HostOp::OpenSession { .. }
+                | HostOp::CloseSession
+                | HostOp::Intercept
+                | HostOp::Terminal { .. } => {
+                    self.op_denied(plugin_id, request, &op);
                 }
             }
         }
@@ -222,6 +232,11 @@ impl PluginHost {
         cx: &mut Context<Self>,
     ) {
         match op {
+            HostOp::Intercept => self.start_intercept(plugin_id, request, session),
+            HostOp::Terminal { title, command } => {
+                let start = TerminalStart::Remote { session, command };
+                self.open_terminal(plugin_id, request, title, start, cx);
+            }
             HostOp::Sftp(op) => {
                 let label = self
                     .sessions
@@ -248,6 +263,8 @@ impl PluginHost {
                     let _ = done.send((plugin_id, request, kind, result));
                 });
             }
+            HostOp::OpenSession { host } => self.start_session(plugin_id, request, host, cx),
+            HostOp::CloseSession => self.start_close(plugin_id, request, session, cx),
             HostOp::Forward { rule, on } => {
                 let Some(rule) = self.store.forward_rule(rule).ok().flatten() else {
                     let gone = Err("the rule was deleted".into());
@@ -571,7 +588,7 @@ impl PluginHost {
     }
 
     /// Sends an event to the running plugins with `permission`.
-    fn broadcast(&self, permission: Permission, event: &Event) {
+    pub(super) fn broadcast(&self, permission: Permission, event: &Event) {
         for (id, worker) in &self.workers {
             let allowed = self
                 .registry

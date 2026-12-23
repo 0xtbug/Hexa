@@ -1,14 +1,16 @@
-//! The Rust SDK for Hexa plugins (plugin API 0.7). Implement [`Plugin`] for
+//! The Rust SDK for Hexa plugins (plugin API 0.9). Implement [`Plugin`] for
 //! a type and pass it to [`export_plugin!`]; the host APIs are in [`host`],
 //! [`commands`], [`storage`], [`decorations`], [`timers`], [`sessions`],
-//! [`local`], [`remote`], [`sftp`], [`forwards`], [`snippets`] and [`ui`].
+//! [`local`], [`remote`], [`sftp`], [`forwards`], [`snippets`],
+//! [`sockets`], [`messages`], [`terminals`], [`programs`], [`clipboard`],
+//! [`appearance`], [`pages`] and [`ui`].
 //! Build with `cargo hexa build`, or
 //! `cargo build --release --target wasm32-wasip2`.
 
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../runtime/wit/v0.7",
+        path: "../runtime/wit/v0.9",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "__hexa_export_bindings",
@@ -22,8 +24,9 @@ pub mod ui;
 pub use bindings::WorldState;
 pub use bindings::hexa::plugin::events::Event;
 pub use bindings::hexa::plugin::{
-    appearance, commands, decorations, files, forwards, host, hosts, http, local, remote, secrets,
-    sessions, sftp, snippets, storage, terminal, theme, timers, types,
+    appearance, clipboard, commands, decorations, files, forwards, host, hosts, http, local,
+    messages, pages, programs, remote, secrets, sessions, sftp, snippets, sockets, storage,
+    terminal, terminals, theme, timers, types,
 };
 pub use types::Level;
 
@@ -61,10 +64,12 @@ pub trait Plugin {
         let _ = session;
     }
 
+    /// A session was opened, connected or not yet.
     fn on_session_opened(session: sessions::Session) {
         let _ = session;
     }
 
+    /// A session was closed; its id is never used again.
     fn on_session_closed(id: u64) {
         let _ = id;
     }
@@ -75,20 +80,22 @@ pub trait Plugin {
         let _ = (request, result);
     }
 
-    /// A panel button was clicked.
+    /// A button, or a row of a list or table, was clicked.
     fn on_click(id: String) {
         let _ = id;
     }
 
-    /// A panel input's text changed.
+    /// A field's text changed, or a dropdown's choice was picked.
     fn on_input(id: String, value: String) {
         let _ = (id, value);
     }
 
+    /// A toggle was switched.
     fn on_toggle(id: String, on: bool) {
         let _ = (id, on);
     }
 
+    /// A status item was clicked. The panel it names opens by itself.
     fn on_status_clicked(slot: u8) {
         let _ = slot;
     }
@@ -221,6 +228,118 @@ pub trait Plugin {
     fn on_snippet_removed(request: u32, result: Result<(), String>) {
         let _ = (request, result);
     }
+
+    /// An item from [`ui::set_menu`] was picked.
+    fn on_menu_picked(pick: ui::MenuPick) {
+        let _ = pick;
+    }
+
+    /// The user closed the plugin's tab with this id. [`ui::open_tab`]
+    /// shows it again.
+    fn on_tab_closed(id: String) {
+        let _ = id;
+    }
+
+    /// The answer to [`sessions::open`]: the new session's id.
+    fn on_session_open_done(request: u32, result: Result<u64, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`sessions::close`].
+    fn on_session_close_done(request: u32, result: Result<(), String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`hosts::create`], [`hosts::update`] and
+    /// [`hosts::remove`]: the host's id, or an error when the user said no.
+    fn on_host_edited(request: u32, result: Result<u64, String>) {
+        let _ = (request, result);
+    }
+
+    /// The answer to [`sockets::connect`].
+    fn on_socket_opened(socket: u32, result: Result<(), String>) {
+        let _ = (socket, result);
+    }
+
+    /// Something arrived on an open socket.
+    fn on_socket_data(socket: u32, data: sockets::Data) {
+        let _ = (socket, data);
+    }
+
+    /// The socket closed; `reason` when it wasn't a normal close.
+    fn on_socket_closed(socket: u32, reason: Option<String>) {
+        let _ = (socket, reason);
+    }
+
+    /// Another plugin sent a message.
+    fn on_message(message: messages::Message) {
+        let _ = message;
+    }
+
+    /// The answer to [`terminal::intercept`]: an error when the user said
+    /// no.
+    fn on_intercept_done(request: u32, result: Result<(), String>) {
+        let _ = (request, result);
+    }
+
+    /// The line in an intercepted session changed as the user typed.
+    fn on_line_changed(line: terminal::Line) {
+        let _ = line;
+    }
+
+    /// The user pressed Enter in an intercepted session. The answer is
+    /// sent at once; return [`terminal::LineAnswer::Hold`] to answer later
+    /// with [`terminal::answer_line`] and `id`.
+    fn on_line_entered(id: u32, line: terminal::Line) -> terminal::LineAnswer {
+        let _ = (id, line);
+        terminal::LineAnswer::Send
+    }
+
+    /// The answer to [`programs::run`].
+    fn on_program_done(id: u32, result: Result<remote::Output, String>) {
+        let _ = (id, result);
+    }
+
+    /// A program from [`programs::start`] wrote something.
+    fn on_program_output(id: u32, stream: programs::OutputStream, data: Vec<u8>) {
+        let _ = (id, stream, data);
+    }
+
+    /// A program from [`programs::start`] ended, with its exit code if it
+    /// has one, or couldn't start.
+    fn on_program_exited(id: u32, result: Result<Option<i32>, String>) {
+        let _ = (id, result);
+    }
+
+    /// The answer to [`terminals::open`]: the session's id.
+    fn on_terminal_opened(request: u32, result: Result<u64, String>) {
+        let _ = (request, result);
+    }
+
+    /// What the user typed into a terminal this plugin draws.
+    fn on_terminal_input(session: u64, data: Vec<u8>) {
+        let _ = (session, data);
+    }
+
+    /// That terminal's size, once it shows and then on every change.
+    fn on_terminal_resized(session: u64, columns: u16, rows: u16) {
+        let _ = (session, columns, rows);
+    }
+
+    /// A terminal this plugin opened was closed.
+    fn on_terminal_closed(session: u64) {
+        let _ = session;
+    }
+
+    /// The answer to [`clipboard::read`].
+    fn on_clipboard_read(request: u32, result: Result<String, String>) {
+        let _ = (request, result);
+    }
+
+    /// The user copied text from a terminal (`clipboard.read`).
+    fn on_copied(text: String) {
+        let _ = text;
+    }
 }
 
 /// Calls the [`Plugin`] method for `event`. Used by [`export_plugin!`].
@@ -262,6 +381,36 @@ pub fn dispatch<P: Plugin>(event: Event) {
         Event::SnippetsListed((request, result)) => P::on_snippets_listed(request, result),
         Event::SnippetSaved((request, result)) => P::on_snippet_saved(request, result),
         Event::SnippetRemoved((request, result)) => P::on_snippet_removed(request, result),
+        Event::MenuPicked(pick) => P::on_menu_picked(pick),
+        Event::TabClosed(id) => P::on_tab_closed(id),
+        Event::SessionOpenDone((request, result)) => P::on_session_open_done(request, result),
+        Event::SessionCloseDone((request, result)) => P::on_session_close_done(request, result),
+        Event::HostEdited((request, result)) => P::on_host_edited(request, result),
+        Event::SocketOpened((socket, result)) => P::on_socket_opened(socket, result),
+        Event::SocketData((socket, data)) => P::on_socket_data(socket, data),
+        Event::SocketClosed((socket, reason)) => P::on_socket_closed(socket, reason),
+        Event::MessageReceived(message) => P::on_message(message),
+        Event::InterceptDone((request, result)) => P::on_intercept_done(request, result),
+        Event::LineChanged(line) => P::on_line_changed(line),
+        Event::LineEntered((id, line)) => {
+            let answer = P::on_line_entered(id, line);
+            // Fails for a replacement that isn't one line; the line itself
+            // is better than a wait.
+            if terminal::answer_line(id, &answer).is_err() {
+                let _ = terminal::answer_line(id, &terminal::LineAnswer::Send);
+            }
+        }
+        Event::ProgramDone((id, result)) => P::on_program_done(id, result),
+        Event::ProgramOutput((id, stream, data)) => P::on_program_output(id, stream, data),
+        Event::ProgramExited((id, result)) => P::on_program_exited(id, result),
+        Event::TerminalOpened((request, result)) => P::on_terminal_opened(request, result),
+        Event::TerminalInput((session, data)) => P::on_terminal_input(session, data),
+        Event::TerminalResized((session, columns, rows)) => {
+            P::on_terminal_resized(session, columns, rows);
+        }
+        Event::TerminalClosed(session) => P::on_terminal_closed(session),
+        Event::ClipboardRead((request, result)) => P::on_clipboard_read(request, result),
+        Event::Copied(text) => P::on_copied(text),
     }
 }
 

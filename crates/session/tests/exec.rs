@@ -86,3 +86,41 @@ fn exec_serves_canned_proc() {
     assert!(text.contains("MemAvailable:"));
     assert!(text.contains("Filesystem"));
 }
+
+#[test]
+fn a_command_gets_a_terminal_on_the_same_connection() {
+    use futures::StreamExt as _;
+    use hexa_session::SessionEvent;
+
+    let connection = connection();
+    let (handle, mut events) =
+        hexa_session::connect_command(connection.clone(), "shell".into(), 91, 27);
+    let text = runtime().block_on(async {
+        let mut text = String::new();
+        let mut asked = false;
+        let run = async {
+            while let Some(event) = events.next().await {
+                match event {
+                    SessionEvent::Data(data) => {
+                        text.push_str(&String::from_utf8_lossy(&data));
+                        if !asked {
+                            asked = true;
+                            handle.write(b"size\rexit\r".to_vec());
+                        }
+                    }
+                    SessionEvent::Closed { error } => {
+                        assert_eq!(error, None);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .unwrap();
+        text
+    });
+    assert!(text.contains("91x27"), "{text}");
+    assert!(!connection.is_closed());
+}

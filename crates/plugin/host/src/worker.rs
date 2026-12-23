@@ -15,6 +15,8 @@ use hexa_plugin_runtime::{
     WorldState, load_component,
 };
 
+use crate::sockets::Room;
+
 /// A message for a plugin's thread.
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -27,6 +29,8 @@ pub enum Request {
     KvUnlocked(BTreeMap<String, Vec<u8>>),
     /// Something for the plugin's `on-event`.
     Event(Event),
+    /// The same, freeing the room it takes once the plugin handled it.
+    Sized(Event, Room),
     /// The open sessions now, for `sessions.active()` and `sessions.all()`.
     Sessions {
         active: Option<u64>,
@@ -227,6 +231,7 @@ impl Run {
                     Ok(())
                 }
                 Request::Event(event) => instance.call_event(event),
+                Request::Sized(event, _room) => instance.call_event(event),
                 Request::Sessions { active, list } => {
                     instance.set_sessions(active, list);
                     Ok(())

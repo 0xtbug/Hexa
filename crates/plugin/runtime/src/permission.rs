@@ -26,6 +26,16 @@ pub enum Permission {
     Forwards,
     SnippetsRead,
     SnippetsWrite,
+    SessionsControl,
+    HostsEdit,
+    TerminalHighlight,
+    Messages,
+    Terminals,
+    TerminalIntercept,
+    Programs,
+    ClipboardRead,
+    ClipboardWrite,
+    Pages,
 }
 
 /// How much a permission lets a plugin do, for the install dialog.
@@ -38,7 +48,7 @@ pub enum Risk {
 }
 
 impl Permission {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 31] = [
         Self::Commands,
         Self::Storage,
         Self::Decorations,
@@ -60,6 +70,16 @@ impl Permission {
         Self::Forwards,
         Self::SnippetsRead,
         Self::SnippetsWrite,
+        Self::SessionsControl,
+        Self::HostsEdit,
+        Self::TerminalHighlight,
+        Self::Messages,
+        Self::Terminals,
+        Self::TerminalIntercept,
+        Self::Programs,
+        Self::ClipboardRead,
+        Self::ClipboardWrite,
+        Self::Pages,
     ];
 
     /// The name used in `plugin.toml` and in the store.
@@ -86,6 +106,16 @@ impl Permission {
             Self::Forwards => "forwards",
             Self::SnippetsRead => "snippets.read",
             Self::SnippetsWrite => "snippets.write",
+            Self::SessionsControl => "sessions.control",
+            Self::HostsEdit => "hosts.edit",
+            Self::TerminalHighlight => "terminal.highlight",
+            Self::Messages => "messages",
+            Self::Terminals => "terminals",
+            Self::TerminalIntercept => "terminal.intercept",
+            Self::Programs => "programs",
+            Self::ClipboardRead => "clipboard.read",
+            Self::ClipboardWrite => "clipboard.write",
+            Self::Pages => "pages",
         }
     }
 
@@ -109,8 +139,8 @@ impl Permission {
                 "Menggambar animasi seperti salju atau sprite di atas jendela",
             ),
             Self::Ui => hexa_i18n::t(
-                "Show items in the status bar, a panel, and dialogs",
-                "Menampilkan item di status bar, panel, dan dialog",
+                "Show items in the status bar and menus, panels, tabs, and dialogs",
+                "Menampilkan item di status bar dan menu, panel, tab, dan dialog",
             ),
             Self::Sessions => hexa_i18n::t(
                 "See which sessions are open and which tab is active",
@@ -179,6 +209,45 @@ impl Permission {
                 "Add snippets, and change or delete the ones it added",
                 "Menambah snippet, dan mengubah atau menghapus yang ditambahkannya",
             ),
+            Self::SessionsControl => hexa_i18n::t(
+                "Open sessions on hosts you approve, and close sessions",
+                "Membuka sesi di host yang kamu izinkan, dan menutup sesi",
+            ),
+            Self::HostsEdit => hexa_i18n::t(
+                "Suggest changes to your saved hosts; you approve each one",
+                "Mengusulkan perubahan host tersimpan; kamu menyetujui setiap perubahan",
+            ),
+            Self::TerminalHighlight => hexa_i18n::t(
+                "Mark words in your terminals with colors, without reading them",
+                "Menandai kata di terminal dengan warna, tanpa membacanya",
+            ),
+            Self::Messages => hexa_i18n::t(
+                "Send messages to your other plugins, and receive theirs",
+                "Mengirim pesan ke plugin lain milikmu, dan menerima pesan mereka",
+            ),
+            Self::Terminals => hexa_i18n::t(
+                "Open terminal tabs of its own, such as a shell in a container",
+                "Membuka tab terminal miliknya sendiri, seperti shell di container",
+            ),
+            Self::TerminalIntercept => hexa_i18n::t(
+                "See the lines you type before they are sent and change or stop them, on servers you approve",
+                "Melihat baris yang kamu ketik sebelum dikirim dan mengubah atau menahannya, di server yang kamu izinkan",
+            ),
+            Self::Programs => hexa_i18n::t(
+                "Run the programs it lists on this PC; you approve each one",
+                "Menjalankan program yang dicantumkannya di PC ini; kamu menyetujui satu per satu",
+            ),
+            Self::ClipboardRead => hexa_i18n::t(
+                "Read the clipboard, and see what you copy from terminals",
+                "Membaca clipboard, dan melihat yang kamu salin dari terminal",
+            ),
+            Self::ClipboardWrite => {
+                hexa_i18n::t("Put text on the clipboard", "Menaruh teks di clipboard")
+            }
+            Self::Pages => hexa_i18n::t(
+                "Add, rename, replace and hide pages in the list at the left",
+                "Menambah, menamai ulang, mengganti, dan menyembunyikan halaman di daftar kiri",
+            ),
         }
     }
 
@@ -222,6 +291,34 @@ impl Permission {
                 "a forward opens a way into a network behind your servers",
                 "forward membuka jalan ke jaringan di balik server kamu",
             ),
+            Self::SessionsControl => hexa_i18n::t(
+                "it can log in to servers you approve, and close what runs there",
+                "plugin bisa login ke server yang kamu izinkan, dan menutup yang berjalan di sana",
+            ),
+            Self::HostsEdit => hexa_i18n::t(
+                "a changed address sends your login to another server",
+                "alamat yang diubah mengirim login kamu ke server lain",
+            ),
+            Self::Terminals => hexa_i18n::t(
+                "what you type into its own terminals goes to the plugin",
+                "yang kamu ketik di terminal miliknya masuk ke plugin",
+            ),
+            Self::TerminalIntercept => hexa_i18n::t(
+                "it sees your commands and can change what runs",
+                "plugin melihat perintah kamu dan bisa mengubah yang dijalankan",
+            ),
+            Self::Programs => hexa_i18n::t(
+                "a program runs outside the sandbox, with your rights on this PC",
+                "program berjalan di luar sandbox, dengan hak akses kamu di PC ini",
+            ),
+            Self::ClipboardRead => hexa_i18n::t(
+                "a password you copied is on the clipboard too",
+                "password yang kamu salin juga ada di clipboard",
+            ),
+            Self::ClipboardWrite => hexa_i18n::t(
+                "it can swap a command you copied for another before you paste it",
+                "plugin bisa menukar perintah yang kamu salin sebelum kamu menempelkannya",
+            ),
             _ => return None,
         })
     }
@@ -236,7 +333,14 @@ impl Permission {
             | Self::SecretsRequest
             | Self::SftpRead
             | Self::SftpWrite
-            | Self::Forwards => Risk::High,
+            | Self::Forwards
+            | Self::SessionsControl
+            | Self::HostsEdit
+            | Self::Terminals
+            | Self::TerminalIntercept
+            | Self::Programs
+            | Self::ClipboardRead
+            | Self::ClipboardWrite => Risk::High,
             _ => Risk::Normal,
         }
     }

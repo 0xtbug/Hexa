@@ -8,6 +8,7 @@ use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::PAGE_MAX;
 use crate::manifest::valid_id;
 
 /// Where Hexa reads the catalog's index; the signature is at the same URL
@@ -61,6 +62,34 @@ pub struct CatalogEntry {
     pub wasm_sha256: String,
     /// The file's size in bytes.
     pub size: u64,
+    /// A [`crate::Category`] by name; empty or unknown counts as other.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    /// A Lucide icon name, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub homepage: String,
+    /// The permissions it asks for, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
+    /// The hosts it may reach, as `network` in its manifest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network: Vec<String>,
+    /// The programs it may run, as `programs` in its manifest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<String>,
+    /// Its README, changelog and screenshots, when it has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<CatalogPage>,
+}
+
+/// Where a plugin's `.hexa-page` file is, and what it must match.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogPage {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
 }
 
 impl Index {
@@ -113,6 +142,15 @@ impl Index {
                 "{}: the package is over 32 MB",
                 e.id
             );
+            if let Some(page) = &e.page {
+                anyhow::ensure!(
+                    page.url.starts_with("https://")
+                        && is_hash(&page.sha256)
+                        && page.size as usize <= PAGE_MAX,
+                    "{}: its page isn't https, has a bad hash, or is over 8 MB",
+                    e.id
+                );
+            }
         }
         Ok(())
     }
@@ -218,7 +256,7 @@ mod tests {
             id: id.into(),
             name: "Thing".into(),
             version: version.into(),
-            api: "0.7".into(),
+            api: "0.9".into(),
             url: format!("https://example.com/{id}.hexa-plugin"),
             sha256: "a".repeat(64),
             wasm_sha256: "b".repeat(64),

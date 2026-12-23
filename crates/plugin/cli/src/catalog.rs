@@ -8,8 +8,8 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use hexa_plugin_runtime::{
-    CatalogEntry, Index, Manifest, PACKAGE_MAX, newer, public_key, sha256_hex, sign_index,
-    verify_index,
+    CatalogEntry, CatalogPage, Category, Index, Manifest, PACKAGE_MAX, PAGE_MAX, newer, public_key,
+    sha256_hex, sign_index, verify_index,
 };
 use rand::RngExt as _;
 use zeroize::Zeroizing;
@@ -60,6 +60,33 @@ pub fn entry_for(package: &Path, url: &str) -> Result<CatalogEntry> {
         sha256: sha256_hex(&bytes),
         wasm_sha256: sha256_hex(&wasm),
         size: bytes.len() as u64,
+        category: manifest
+            .category
+            .map(Category::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        icon: manifest.icon.unwrap_or_default(),
+        homepage: manifest.homepage.unwrap_or_default(),
+        permissions: manifest
+            .permissions
+            .iter()
+            .map(|p| p.as_str().to_string())
+            .collect(),
+        network: manifest.network,
+        programs: manifest.programs,
+        page: None,
+    })
+}
+
+/// The listing of a `.hexa-page` file to be downloaded from `url`.
+pub fn page_for(page: &Path, url: &str) -> Result<CatalogPage> {
+    anyhow::ensure!(url.starts_with("https://"), "the page's URL must be https");
+    let bytes = std::fs::read(page).with_context(|| format!("reading {}", page.display()))?;
+    anyhow::ensure!(bytes.len() <= PAGE_MAX, "the page is over 8 MB");
+    Ok(CatalogPage {
+        url: url.to_string(),
+        sha256: sha256_hex(&bytes),
+        size: bytes.len() as u64,
     })
 }
 
@@ -72,10 +99,16 @@ fn read_entry(zip: &mut zip::ZipArchive<std::io::Cursor<&Vec<u8>>>, name: &str) 
     Ok(out)
 }
 
-/// Adds `package` to the index at `index` (made if missing) and signs it
+/// Adds `package`, with its `page` file and URL when it has one, to the index at `index` (made if missing) and signs it
 /// with `secret`. An existing index must carry a valid signature by the
 /// same key. Returns the path of the signature.
-pub fn add_to_index(index: &Path, package: &Path, url: &str, secret: &str) -> Result<PathBuf> {
+pub fn add_to_index(
+    index: &Path,
+    package: &Path,
+    url: &str,
+    page: Option<(&Path, &str)>,
+    secret: &str,
+) -> Result<PathBuf> {
     let sig_path = PathBuf::from(format!("{}.sig", index.display()));
     let key = public_key(secret)?;
     let mut current = if index.exists() {
@@ -89,7 +122,8 @@ pub fn add_to_index(index: &Path, package: &Path, url: &str, secret: &str) -> Re
             plugins: Vec::new(),
         }
     };
-    let entry = entry_for(package, url)?;
+    let mut entry = entry_for(package, url)?;
+    entry.page = page.map(|(file, url)| page_for(file, url)).transpose()?;
     if let Some(listed) = current.entry(&entry.id) {
         // A re-run of an old release must not take users back a version.
         anyhow::ensure!(
@@ -121,7 +155,7 @@ mod tests {
         zip.start_file("plugin.toml", options).unwrap();
         write!(
             zip,
-            "id = \"dev.test.p\"\nname = \"P\"\nversion = \"{version}\"\napi = \"0.7\"\n"
+            "id = \"dev.test.p\"\nname = \"P\"\nversion = \"{version}\"\napi = \"0.9\"\n"
         )
         .unwrap();
         zip.start_file("plugin.wasm", options).unwrap();
@@ -152,8 +186,8 @@ mod tests {
         .unwrap();
         let index = dir.path().join("index.json");
         let url = "https://example.com/p.hexa-plugin";
-        add_to_index(&index, &package(dir.path(), "1.0.0"), url, &secret).unwrap();
-        let sig = add_to_index(&index, &package(dir.path(), "1.1.0"), url, &secret).unwrap();
+        add_to_index(&index, &package(dir.path(), "1.0.0"), url, None, &secret).unwrap();
+        let sig = add_to_index(&index, &package(dir.path(), "1.1.0"), url, None, &secret).unwrap();
         let read = verify_index(
             &std::fs::read(&index).unwrap(),
             &std::fs::read_to_string(sig).unwrap(),
@@ -170,6 +204,53 @@ mod tests {
     }
 
     #[test]
+    fn the_index_describes_the_plugin_and_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        keygen(&key).unwrap();
+        let secret = std::fs::read_to_string(&key).unwrap();
+        let file = dir.path().join("p.hexa-plugin");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("plugin.toml", options).unwrap();
+        zip.write_all(
+            b"id = \"dev.test.p\"\nname = \"P\"\nversion = \"1.0.0\"\napi = \"0.9\"\n\
+              category = \"files\"\nicon = \"file\"\nprograms = [\"git\"]\n\
+              [permissions]\nui = true\nprograms = true\n",
+        )
+        .unwrap();
+        zip.start_file("plugin.wasm", options).unwrap();
+        zip.write_all(b"\0asm").unwrap();
+        zip.finish().unwrap();
+        let page = dir.path().join("p.hexa-page");
+        std::fs::write(&page, b"page").unwrap();
+        let index = dir.path().join("index.json");
+        let sig = add_to_index(
+            &index,
+            &file,
+            "https://example.com/p",
+            Some((&page, "https://example.com/page")),
+            &secret,
+        )
+        .unwrap();
+        let read = verify_index(
+            &std::fs::read(&index).unwrap(),
+            &std::fs::read_to_string(sig).unwrap(),
+            &public_key(&secret).unwrap(),
+        )
+        .unwrap();
+        let entry = &read.plugins[0];
+        assert_eq!(
+            (entry.category.as_str(), entry.icon.as_str()),
+            ("files", "file")
+        );
+        assert_eq!(entry.programs, ["git"]);
+        assert_eq!(entry.permissions, ["ui", "programs"]);
+        let listed = entry.page.as_ref().unwrap();
+        assert_eq!((listed.size, &listed.sha256), (4, &sha256_hex(b"page")));
+    }
+
+    #[test]
     fn a_tampered_index_is_not_extended() {
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("key");
@@ -177,12 +258,12 @@ mod tests {
         let secret = std::fs::read_to_string(&key).unwrap();
         let index = dir.path().join("index.json");
         let url = "https://example.com/p.hexa-plugin";
-        add_to_index(&index, &package(dir.path(), "1.0.0"), url, &secret).unwrap();
+        add_to_index(&index, &package(dir.path(), "1.0.0"), url, None, &secret).unwrap();
         let text = std::fs::read_to_string(&index)
             .unwrap()
             .replace("1.0.0", "9.0.0");
         std::fs::write(&index, text).unwrap();
-        assert!(add_to_index(&index, &package(dir.path(), "1.1.0"), url, &secret).is_err());
+        assert!(add_to_index(&index, &package(dir.path(), "1.1.0"), url, None, &secret).is_err());
         assert!(entry_for(&package(dir.path(), "1.2.0"), "http://example.com/p").is_err());
     }
 
@@ -194,12 +275,13 @@ mod tests {
         let secret = std::fs::read_to_string(&key).unwrap();
         let index = dir.path().join("index.json");
         let url = "https://example.com/p.hexa-plugin";
-        add_to_index(&index, &package(dir.path(), "1.2.0"), url, &secret).unwrap();
-        let err = add_to_index(&index, &package(dir.path(), "1.1.0"), url, &secret).unwrap_err();
+        add_to_index(&index, &package(dir.path(), "1.2.0"), url, None, &secret).unwrap();
+        let err =
+            add_to_index(&index, &package(dir.path(), "1.1.0"), url, None, &secret).unwrap_err();
         assert!(
             err.to_string().contains("1.2.0, newer than 1.1.0"),
             "{err:#}"
         );
-        add_to_index(&index, &package(dir.path(), "1.2.0"), url, &secret).unwrap();
+        add_to_index(&index, &package(dir.path(), "1.2.0"), url, None, &secret).unwrap();
     }
 }

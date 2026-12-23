@@ -65,6 +65,8 @@ jobs:
           echo "$PWD/target/release" >> "$GITHUB_PATH"
       - name: Rebuild the test plugins
         run: sh scripts/build-plugin-fixtures.sh
+      - name: Build the sample code in the plugin docs
+        run: cargo check --release --target wasm32-wasip2 --manifest-path docs/plugins/samples/Cargo.toml --target-dir target/plugin-fixtures
       - name: A new plugin from the template builds and passes its tests
         run: |
           root="$PWD"

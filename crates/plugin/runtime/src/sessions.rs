@@ -7,6 +7,8 @@ pub enum SessionKind {
     Telnet,
     Serial,
     Local,
+    /// A terminal a plugin opened.
+    Plugin,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

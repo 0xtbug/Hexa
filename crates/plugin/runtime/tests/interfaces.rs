@@ -41,6 +41,7 @@ fn instance_with(name: &str, granted: &[Permission], ask: bool) -> (Instance, te
             hosts: vec!["api.example.com".into(), "*.lab.example".into()],
             ask,
         },
+        programs: Vec::new(),
         files_dir: Some(dir.path().join("files")),
         plugin_dir: Some(dir.path().join("plugin")),
     };
@@ -80,12 +81,12 @@ fn event_reaches_plugin() {
 }
 
 #[test]
-fn manifest_accepts_only_api_0_7() {
+fn manifest_accepts_only_api_0_9() {
     assert_eq!(
-        Manifest::parse(&manifest("0.7")).unwrap().api,
-        ApiVersion::V0_7
+        Manifest::parse(&manifest("0.9")).unwrap().api,
+        ApiVersion::V0_9
     );
-    for old_or_new in ["0.6", "0.8"] {
+    for old_or_new in ["0.8", "0.10"] {
         let err = Manifest::parse(&manifest(old_or_new)).unwrap_err();
         assert!(format!("{err:#}").contains(old_or_new), "{err:#}");
     }
@@ -854,7 +855,7 @@ fn up_to_four_panels_by_id() {
     for bad in ["Bad", "", "a_b", &"x".repeat(33)] {
         let (notes, _) = click(&mut plugin, &format!("panel-id:{bad}"));
         assert!(
-            noted(&notes, "panel-id Err", "panel ids"),
+            noted(&notes, "panel-id Err", "ids are"),
             "{bad:?} {notes:?}"
         );
     }

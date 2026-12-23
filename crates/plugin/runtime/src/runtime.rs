@@ -16,26 +16,43 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use crate::log::append_line;
 use crate::{NetworkRules, Permission};
 
+mod effect;
+mod event;
+mod host;
+
+pub use effect::{
+    CommandSpec, DecorChange, Effect, Fetch, FetchResponse, HostEntry, MenuPick, OutputStream,
+    SavedHostInfo, SocketData, SyncSummary,
+};
+use event::event_name;
+pub use event::{
+    clipboard_read_event, credential_event, exec_done_event, file_picked_event, file_saved_event,
+    forward_created_event, forward_done_event, forwards_listed_event, host_edited_event,
+    hosts_listed_event, http_done_event, input_sent_event, intercept_done_event,
+    line_changed_event, line_entered_event, menu_picked_event, message_event, password_sent_event,
+    program_done_event, program_exited_event, program_output_event, session_activated_event,
+    session_close_done_event, session_failed_event, session_open_done_event, session_opened_event,
+    sftp_event, snippet_removed_event, snippet_saved_event, snippets_listed_event,
+    socket_closed_event, socket_data_event, socket_opened_event, synced_event,
+    terminal_input_event, terminal_opened_event, terminal_output_event, theme_changed_event,
+    watch_done_event,
+};
+
 /// The plugin world, generated from the WIT of the API version Hexa runs.
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit/v0.7",
+        path: "wit/v0.9",
         world: "plugin",
         additional_derives: [PartialEq],
     });
 }
-
-mod host;
 
 pub use bindings::WorldState;
 pub use bindings::hexa::plugin::events::Event;
 pub use bindings::hexa::plugin::theme::Colors as ThemeColors;
 pub use bindings::hexa::plugin::types::{Level, Particles, Sprite};
 
-use crate::{
-    ForwardInfo, LocalSource, NewForward, Panel, RemoteOutput, SessionInfo, SftpKind, SftpOp,
-    SftpReply, SnippetDraft, SnippetInfo, StatusItem, Timers, Trace, TraceEntry, TraceKind,
-};
+use crate::{LocalSource, SessionInfo, Timers, Trace, TraceEntry, TraceKind};
 
 /// Time a call may run before it is stopped.
 pub const INIT_BUDGET: Duration = Duration::from_secs(1);
@@ -91,6 +108,8 @@ pub struct HostCtx {
     pub local: Option<Arc<dyn LocalSource>>,
     /// The manifest's `network` list and `network-ask`.
     pub network: NetworkRules,
+    /// The manifest's `programs` list.
+    pub programs: Vec<String>,
     /// The plugin's private folder for `files`; `None` makes those calls
     /// fail.
     pub files_dir: Option<PathBuf>,
@@ -99,288 +118,19 @@ pub struct HostCtx {
     pub plugin_dir: Option<PathBuf>,
 }
 
-/// An `http.fetch` request, checked: an allowed https URL, a known method,
-/// a body within [`crate::HTTP_BODY_MAX`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct Fetch {
-    pub method: String,
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-    /// `host:port` when the server isn't on the manifest's list and the
-    /// user has to approve it (`network-ask`).
-    pub origin: Option<String>,
-    /// The public key the server must have, as curl's `sha256//` pin; set
-    /// by Hexa for a server the user approved.
-    pub pin: Option<String>,
-}
-
-/// What an `http.fetch` got back.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FetchResponse {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-/// A saved host as `hosts.list` gives it: no credentials.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SavedHostInfo {
-    pub id: u64,
-    pub label: String,
-    pub address: String,
-    pub port: u16,
-    pub username: Option<String>,
-    pub group: Option<String>,
-    pub tags: Vec<String>,
-}
-
 /// Most entries one `hosts.sync` may carry.
 pub const MAX_SYNC_ENTRIES: usize = 2000;
 
-/// A host a plugin lists in `hosts.sync`, after its fields were cut to the
-/// host form's limits.
-#[derive(Clone, Debug, PartialEq)]
-pub struct HostEntry {
-    /// Stable within the group; matches entries between syncs.
-    pub key: String,
-    pub label: String,
-    pub address: String,
-    pub port: u16,
-    pub username: Option<String>,
-    pub tags: Vec<String>,
-}
+/// Entered lines a plugin may still answer.
+const LINES_KEPT: usize = 64;
+/// Most text one `clipboard.write` takes.
+pub const CLIPBOARD_MAX: usize = 1024 * 1024;
 
-/// What a `hosts.sync` changed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SyncSummary {
-    pub added: u32,
-    pub updated: u32,
-    pub removed: u32,
-}
-
-/// A palette command a plugin registered.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CommandSpec {
-    pub id: String,
-    pub title: String,
-    pub keywords: Vec<String>,
-    /// The suggested shortcut, checked by [`crate::plugin_shortcut`].
-    pub shortcut: Option<String>,
-}
-
-/// A decorations call, applied by the UI's decoration layer.
-#[derive(Clone, Debug, PartialEq)]
-pub enum DecorChange {
-    StartParticles(Particles),
-    Spawn {
-        id: u32,
-        sprite: Sprite,
-        x: f32,
-        y: f32,
-    },
-    Play {
-        id: u32,
-        frames: Vec<u32>,
-        fps: u32,
-    },
-    MoveTo {
-        id: u32,
-        x: f32,
-        y: f32,
-        speed: f32,
-    },
-    Remove(u32),
-    Clear,
-}
-
-/// Something a plugin asked the host to do, collected during a call.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Effect {
-    Notify(Level, String),
-    Command(CommandSpec),
-    /// Store (or with `None`, remove) a value; the UI persists it.
-    KvSet(String, Option<Vec<u8>>),
-    Decor(DecorChange),
-    /// Set (or with `None`, remove) the status item in a slot (0 to 2).
-    Status(u8, Option<StatusItem>),
-    /// Set (or with `None`, remove) the plugin's panel with this id.
-    Panel(String, Option<Panel>),
-    /// Ask yes or no; answered with `Event::Confirmed(id, …)`.
-    Confirm {
-        id: u32,
-        title: String,
-        text: String,
-    },
-    /// Ask for a line of text; answered with `Event::Prompted(id, …)`.
-    Prompt {
-        id: u32,
-        title: String,
-        label: String,
-        default: String,
-    },
-    /// Run a command on an SSH session; answered with `Event::ExecDone`
-    /// (see [`exec_done_event`]).
-    Exec {
-        request: u32,
-        session: u64,
-        command: String,
-        timeout_ms: u32,
-    },
-    /// Start sending a session's output; answered with `watch-done` (see
-    /// [`watch_done_event`]) once the user approved the host.
-    Watch {
-        request: u32,
-        session: u64,
-    },
-    Unwatch {
-        session: u64,
-    },
-    /// Type the session's login password if a prompt is showing; answered
-    /// with `password-sent`. Names the session only: the plugin never holds
-    /// the password.
-    SendPassword {
-        request: u32,
-        session: u64,
-    },
-    /// Make the plugin's group `group` hold exactly `entries`; answered
-    /// with `synced`.
-    SyncHosts {
-        request: u32,
-        group: String,
-        via: Option<u64>,
-        entries: Vec<HostEntry>,
-    },
-    /// Set every window's backdrop, saved as the user's setting. `opacity`
-    /// is already checked and raised to [`crate::MIN_OPACITY`].
-    SetBackdrop {
-        backdrop: crate::Backdrop,
-        opacity: f32,
-    },
-    /// Type `text` into a session once the host is approved; answered with
-    /// `input-sent`.
-    SendInput {
-        request: u32,
-        session: u64,
-        text: String,
-    },
-    /// List saved hosts; answered with `hosts-listed`.
-    ListHosts {
-        request: u32,
-    },
-    /// Send an HTTP request; answered with `http-done`.
-    Fetch {
-        request: u32,
-        fetch: Fetch,
-    },
-    /// Show the open dialog; answered with `file-picked`.
-    PickOpen {
-        request: u32,
-        title: String,
-    },
-    /// Show the save dialog for `data`; answered with `file-saved`.
-    PickSave {
-        request: u32,
-        name: String,
-        data: Vec<u8>,
-    },
-    /// Ask the user for a saved host's password; answered with
-    /// `credential`.
-    RequestPassword {
-        request: u32,
-        host: u64,
-        reason: String,
-    },
-    /// Work on files of the session's server once the host is approved;
-    /// answered with [`sftp_event`].
-    Sftp {
-        request: u32,
-        session: u64,
-        op: SftpOp,
-    },
-    /// List the forwarding rules; answered with `forwards-listed`.
-    ListForwards {
-        request: u32,
-    },
-    /// Start or stop a saved rule once its host is approved; answered with
-    /// `forward-done`.
-    SwitchForward {
-        request: u32,
-        rule: u64,
-        on: bool,
-    },
-    /// Save a rule if the user confirms it; answered with
-    /// `forward-created`.
-    CreateForward {
-        request: u32,
-        rule: NewForward,
-    },
-    /// List snippets; answered with `snippets-listed`.
-    ListSnippets {
-        request: u32,
-    },
-    /// Answered with `snippet-saved`.
-    SaveSnippet {
-        request: u32,
-        draft: SnippetDraft,
-    },
-    /// Answered with `snippet-removed`.
-    RemoveSnippet {
-        request: u32,
-        id: u64,
-    },
-}
-
-/// `session-activated`: the active session changed (`None`: none is).
-pub fn session_activated_event(session: Option<&SessionInfo>) -> Event {
-    Event::SessionActivated(session.map(host::session))
-}
-
-pub fn session_opened_event(session: &SessionInfo) -> Event {
-    Event::SessionOpened(host::session(session))
-}
+/// Most bytes one `messages` call may carry.
+pub const MESSAGE_MAX: usize = 64 * 1024;
 
 fn plugin_error(result: &Result<(), String>) -> Option<String> {
     result.as_ref().err().cloned()
-}
-
-fn event_name(event: &Event) -> &'static str {
-    match event {
-        Event::Timer(_) => "timer",
-        Event::SessionActivated(_) => "session-activated",
-        Event::SessionOpened(_) => "session-opened",
-        Event::SessionClosed(_) => "session-closed",
-        Event::ExecDone(_) => "exec-done",
-        Event::Click(_) => "click",
-        Event::InputChanged(_) => "input-changed",
-        Event::Toggled(_) => "toggled",
-        Event::StatusClicked(_) => "status-clicked",
-        Event::Confirmed(_) => "confirmed",
-        Event::Prompted(_) => "prompted",
-        Event::WatchDone(_) => "watch-done",
-        Event::TerminalOutput(_) => "terminal-output",
-        Event::PasswordSent(_) => "password-sent",
-        Event::Synced(_) => "synced",
-        Event::InputSent(_) => "input-sent",
-        Event::HostsListed(_) => "hosts-listed",
-        Event::HttpDone(_) => "http-done",
-        Event::FilePicked(_) => "file-picked",
-        Event::FileSaved(_) => "file-saved",
-        Event::Credential(_) => "credential",
-        Event::SessionFailed(_) => "session-failed",
-        Event::HostSelected(_) => "host-selected",
-        Event::ThemeChanged(_) => "theme-changed",
-        Event::SftpListed(_) => "sftp-listed",
-        Event::SftpStatDone(_) => "sftp-stat-done",
-        Event::SftpReadDone(_) => "sftp-read-done",
-        Event::SftpDone(_) => "sftp-done",
-        Event::ForwardsListed(_) => "forwards-listed",
-        Event::ForwardDone(_) => "forward-done",
-        Event::ForwardCreated(_) => "forward-created",
-        Event::SnippetsListed(_) => "snippets-listed",
-        Event::SnippetSaved(_) => "snippet-saved",
-        Event::SnippetRemoved(_) => "snippet-removed",
-    }
 }
 
 fn push_trace(
@@ -402,179 +152,6 @@ fn push_trace(
             result,
             micros,
         });
-}
-
-/// The event that tells a plugin how its `remote.exec` request ended.
-pub fn exec_done_event(request: u32, result: Result<RemoteOutput, String>) -> Event {
-    use bindings::hexa::plugin::remote::Output;
-    Event::ExecDone((
-        request,
-        result.map(|o| Output {
-            exit_code: o.exit_code,
-            stdout: o.stdout,
-            stderr: o.stderr,
-        }),
-    ))
-}
-
-/// The answer to `terminal.watch`.
-pub fn watch_done_event(request: u32, result: Result<(), String>) -> Event {
-    Event::WatchDone((request, result))
-}
-
-/// A batch of a watched session's output.
-pub fn terminal_output_event(session: u64, text: String) -> Event {
-    Event::TerminalOutput((session, text))
-}
-
-/// The answer to `terminal.send-password`.
-pub fn password_sent_event(request: u32, result: Result<(), String>) -> Event {
-    Event::PasswordSent((request, result))
-}
-
-/// The answer to `terminal.send-input`.
-pub fn input_sent_event(request: u32, result: Result<(), String>) -> Event {
-    Event::InputSent((request, result))
-}
-
-/// The answer to `hosts.list`.
-pub fn hosts_listed_event(request: u32, result: Result<Vec<SavedHostInfo>, String>) -> Event {
-    use bindings::hexa::plugin::hosts::SavedHost;
-    let result = result.map(|hosts| {
-        hosts
-            .into_iter()
-            .map(|h| SavedHost {
-                id: h.id,
-                label: h.label,
-                address: h.address,
-                port: h.port,
-                username: h.username,
-                group: h.group,
-                tags: h.tags,
-            })
-            .collect()
-    });
-    Event::HostsListed((request, result))
-}
-
-/// The answer to `http.fetch`.
-pub fn http_done_event(request: u32, result: Result<FetchResponse, String>) -> Event {
-    use bindings::hexa::plugin::http::Response;
-    let result = result.map(|r| Response {
-        status: r.status,
-        headers: r.headers,
-        body: r.body,
-    });
-    Event::HttpDone((request, result))
-}
-
-/// The answer to `files.pick-open`: the file's name and bytes.
-pub fn file_picked_event(request: u32, result: Result<(String, Vec<u8>), String>) -> Event {
-    use bindings::hexa::plugin::files::Picked;
-    Event::FilePicked((request, result.map(|(name, data)| Picked { name, data })))
-}
-
-/// The answer to `files.pick-save`: the chosen file's name.
-pub fn file_saved_event(request: u32, result: Result<String, String>) -> Event {
-    Event::FileSaved((request, result))
-}
-
-/// The answer to `secrets.request-password`. The password is copied into
-/// the plugin; the caller's copy should be zeroized.
-pub fn credential_event(request: u32, result: Result<(String, &str), String>) -> Event {
-    use bindings::hexa::plugin::secrets::Credential;
-    let result = result.map(|(username, password)| Credential {
-        username,
-        password: password.to_string(),
-    });
-    Event::Credential((request, result))
-}
-
-/// The answer to `hosts.sync`.
-pub fn synced_event(request: u32, result: Result<SyncSummary, String>) -> Event {
-    use bindings::hexa::plugin::hosts::Summary;
-    Event::Synced((
-        request,
-        result.map(|s| Summary {
-            added: s.added,
-            updated: s.updated,
-            removed: s.removed,
-        }),
-    ))
-}
-
-/// A session couldn't connect or lost its connection.
-pub fn session_failed_event(session: u64, reason: String) -> Event {
-    Event::SessionFailed((session, reason))
-}
-
-pub fn theme_changed_event(colors: ThemeColors) -> Event {
-    Event::ThemeChanged(colors)
-}
-
-/// The answer to an `sftp` call of this `kind`.
-pub fn sftp_event(request: u32, kind: SftpKind, result: Result<SftpReply, String>) -> Event {
-    // An answer of the wrong shape would be a bug in the host; the plugin
-    // still gets one.
-    let odd = || "Hexa gave an unexpected answer".to_string();
-    match kind {
-        SftpKind::List => Event::SftpListed((
-            request,
-            result.and_then(|reply| match reply {
-                SftpReply::Entries(entries) => {
-                    Ok(entries.into_iter().map(host::sftp_entry).collect())
-                }
-                _ => Err(odd()),
-            }),
-        )),
-        SftpKind::Stat => Event::SftpStatDone((
-            request,
-            result.and_then(|reply| match reply {
-                SftpReply::Entry(entry) => Ok(host::sftp_entry(entry)),
-                _ => Err(odd()),
-            }),
-        )),
-        SftpKind::Read => Event::SftpReadDone((
-            request,
-            result.and_then(|reply| match reply {
-                SftpReply::Data(data) => Ok(data),
-                _ => Err(odd()),
-            }),
-        )),
-        SftpKind::Change => Event::SftpDone((request, result.map(|_| ()))),
-    }
-}
-
-/// The answer to `forwards.list`.
-pub fn forwards_listed_event(request: u32, result: Result<Vec<ForwardInfo>, String>) -> Event {
-    let result = result.map(|rules| rules.into_iter().map(host::forward_rule).collect());
-    Event::ForwardsListed((request, result))
-}
-
-/// The answer to `forwards.start` and `forwards.stop`.
-pub fn forward_done_event(request: u32, result: Result<(), String>) -> Event {
-    Event::ForwardDone((request, result))
-}
-
-/// The answer to `forwards.create`: the new rule's id.
-pub fn forward_created_event(request: u32, result: Result<u64, String>) -> Event {
-    Event::ForwardCreated((request, result))
-}
-
-/// The answer to `snippets.list`.
-pub fn snippets_listed_event(request: u32, result: Result<Vec<SnippetInfo>, String>) -> Event {
-    let result = result.map(|list| list.into_iter().map(host::snippet).collect());
-    Event::SnippetsListed((request, result))
-}
-
-/// The answer to `snippets.save`: the snippet's id.
-pub fn snippet_saved_event(request: u32, result: Result<u64, String>) -> Event {
-    Event::SnippetSaved((request, result))
-}
-
-/// The answer to `snippets.remove`.
-pub fn snippet_removed_event(request: u32, result: Result<(), String>) -> Event {
-    Event::SnippetRemoved((request, result))
 }
 
 /// Why a call into a plugin failed.
@@ -653,6 +230,20 @@ pub(crate) struct State {
     trace: Arc<Mutex<Trace>>,
     /// The ids of the panels the plugin shows now.
     pub(crate) panels: BTreeSet<String>,
+    /// The ids of the tabs the plugin has set.
+    pub(crate) tabs: BTreeSet<String>,
+    /// Sockets open or opening. A closed one leaves when the plugin is told
+    /// (or closes it itself), so sending to it fails from then on.
+    pub(crate) sockets: BTreeSet<u32>,
+    /// Programs started and not known to have ended; `run` counts too.
+    pub(crate) programs: BTreeSet<u32>,
+    /// Terminals the plugin opened, until they close, and whether the
+    /// plugin itself is the other end.
+    pub(crate) terminals: BTreeMap<u64, bool>,
+    /// The same for requests that aren't answered yet.
+    pub(crate) opening: BTreeMap<u32, bool>,
+    /// Lines the plugin was asked about and hasn't settled.
+    pub(crate) lines: BTreeSet<u32>,
 }
 
 impl State {
@@ -748,6 +339,12 @@ impl Instance {
             limits: Limits { memory: 0 },
             ctx,
             panels: BTreeSet::new(),
+            tabs: BTreeSet::new(),
+            sockets: BTreeSet::new(),
+            programs: BTreeSet::new(),
+            terminals: BTreeMap::new(),
+            opening: BTreeMap::new(),
+            lines: BTreeSet::new(),
             effects: Vec::new(),
             deadline: Instant::now() + INIT_BUDGET,
             next_sprite: 0,
@@ -850,6 +447,33 @@ impl Instance {
 
     pub fn call_event(&mut self, event: Event) -> Result<(), CallError> {
         let name = format!("on-event:{}", event_name(&event));
+        let state = self.store.data_mut();
+        match &event {
+            Event::SocketOpened((socket, Err(_))) | Event::SocketClosed((socket, _)) => {
+                state.sockets.remove(socket);
+            }
+            Event::ProgramDone((id, _)) | Event::ProgramExited((id, _)) => {
+                state.programs.remove(id);
+            }
+            Event::TerminalOpened((request, result)) => {
+                if let Some(own) = state.opening.remove(request)
+                    && let Ok(session) = result
+                {
+                    state.terminals.insert(*session, own);
+                }
+            }
+            Event::TerminalClosed(session) => {
+                state.terminals.remove(session);
+            }
+            Event::LineEntered((id, _)) => {
+                // Lines the plugin never answered went through long ago.
+                while state.lines.len() >= LINES_KEPT {
+                    state.lines.pop_first();
+                }
+                state.lines.insert(*id);
+            }
+            _ => {}
+        }
         self.call(
             &name,
             COMMAND_BUDGET,

@@ -61,6 +61,21 @@ pub enum HostsEvent {
     OpenSerial,
     /// The picked card changed; `None` when none is.
     Selected(Option<i64>),
+    /// One of [`HostsView::set_extra_items`] was picked on a host.
+    Extra {
+        host: i64,
+        owner: String,
+        item: String,
+    },
+}
+
+/// An item someone else, such as a plugin, adds to a host's menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtraItem {
+    pub label: SharedString,
+    /// Whose it is, and what they call it.
+    pub owner: String,
+    pub id: String,
 }
 
 /// The order hosts are listed in.
@@ -117,6 +132,7 @@ pub struct HostsView {
     hosts: Vec<Host>,
     groups: Vec<Group>,
     focus_handle: FocusHandle,
+    extra_items: Rc<Vec<ExtraItem>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -162,6 +178,7 @@ impl HostsView {
             hosts: Vec::new(),
             groups: Vec::new(),
             focus_handle: cx.focus_handle(),
+            extra_items: Rc::default(),
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -263,6 +280,14 @@ impl HostsView {
                 is_new: false,
             }) => Some(form.read(cx).host().clone()),
             _ => None,
+        }
+    }
+
+    /// Items to add to every host's menu.
+    pub fn set_extra_items(&mut self, items: Vec<ExtraItem>, cx: &mut Context<Self>) {
+        if *self.extra_items != items {
+            self.extra_items = Rc::new(items);
+            cx.notify();
         }
     }
 
@@ -510,6 +535,7 @@ impl HostsView {
         let tile = host_color(&host.color, &theme).unwrap_or(theme.info);
         let for_edit = host.clone();
         let for_menu = host.clone();
+        let extra = self.extra_items.clone();
         let this = cx.entity().downgrade();
         let group: SharedString = format!("host-card-{id}").into();
         let selected = self.selected == Some(id);
@@ -563,6 +589,18 @@ impl HostsView {
                 hexa_i18n::t("Delete", "Hapus"),
                 move |this, window, cx| this.confirm_delete_host(&delete, window, cx),
             ))
+            .when(!extra.is_empty(), |menu| {
+                extra.iter().fold(menu.separator(), |menu, item| {
+                    let (owner, picked) = (item.owner.clone(), item.id.clone());
+                    menu.item(menu_item(&this, item.label.clone(), move |_, _, cx| {
+                        cx.emit(HostsEvent::Extra {
+                            host: id,
+                            owner: owner.clone(),
+                            item: picked.clone(),
+                        })
+                    }))
+                })
+            })
         })
         .into_any_element()
     }
