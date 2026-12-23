@@ -138,14 +138,19 @@ fn is_loopback(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
     #[test]
     fn system_source_reports_this_machine() {
         let source = SystemSource::shared();
-        std::thread::sleep(Duration::from_millis(1100));
+        // The first sample lists disks and networks, which can take a while
+        // on a busy machine.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while source.stats().is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let stats = source.stats().unwrap();
         assert!(stats.cores > 0);
         assert!(stats.mem_total > 0);
