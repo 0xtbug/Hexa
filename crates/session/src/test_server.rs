@@ -1,6 +1,6 @@
 //! A tiny SSH server for tests and manual checks: password `hexa` or any
 //! public key, and a pretend shell that echoes, answers `whoami` and `size`,
-//! and closes on `exit`. It also serves SFTP from a folder, carries local
+//! asks for the password on `sudo`, and closes on `exit`. It also serves SFTP from a folder, carries local
 //! (-L/-D) and remote (-R) port forwards, and answers a few exec commands
 //! (see [`exec_answer`]).
 
@@ -56,6 +56,8 @@ pub fn serve(
 struct TestServer {
     user: String,
     line: String,
+    /// `sudo` asked for the password: the next line is it, and isn't echoed.
+    at_sudo: bool,
     size: (u32, u32),
     sftp_root: Arc<PathBuf>,
     /// Session channels not yet claimed by a shell or the SFTP subsystem.
@@ -217,7 +219,7 @@ impl server::Handler for TestServer {
         }
         session.channel_success(channel)?;
         let banner = format!(
-            "Hexa test server. Perintah: whoami, size, exit.\r\n{}",
+            "Hexa test server. Perintah: whoami, size, sudo, exit.\r\n{}",
             self.prompt()
         );
         session.data(channel, banner.into_bytes())?;
@@ -287,6 +289,16 @@ impl server::Handler for TestServer {
                 '\r' | '\n' => {
                     out.push_str("\r\n");
                     let line = std::mem::take(&mut self.line);
+                    if std::mem::take(&mut self.at_sudo) {
+                        let right = line == PASSWORD;
+                        out.push_str(if right {
+                            "root\r\n"
+                        } else {
+                            "sudo: 1 incorrect password attempt\r\n"
+                        });
+                        out.push_str(&self.prompt());
+                        continue;
+                    }
                     match line.trim() {
                         "" => {}
                         "exit" => {
@@ -298,23 +310,31 @@ impl server::Handler for TestServer {
                         }
                         "whoami" => out.push_str(&format!("{}\r\n", self.user)),
                         "size" => out.push_str(&format!("{}x{}\r\n", self.size.0, self.size.1)),
+                        "sudo" => {
+                            self.at_sudo = true;
+                            out.push_str(&format!("[sudo] password for {}: ", self.user));
+                            continue;
+                        }
                         other => out.push_str(&format!("perintah tidak dikenal: {other}\r\n")),
                     }
                     out.push_str(&self.prompt());
                 }
                 '\x7f' | '\x08' => {
-                    if self.line.pop().is_some() {
+                    if self.line.pop().is_some() && !self.at_sudo {
                         out.push_str("\x08 \x08");
                     }
                 }
                 '\x03' => {
                     self.line.clear();
+                    self.at_sudo = false;
                     out.push_str("^C\r\n");
                     out.push_str(&self.prompt());
                 }
                 c if !c.is_control() => {
                     self.line.push(c);
-                    out.push(c);
+                    if !self.at_sudo {
+                        out.push(c);
+                    }
                 }
                 _ => {}
             }
