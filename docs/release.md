@@ -7,10 +7,10 @@
 
 ## Release flow
 
-1. Bump `version` in `Cargo.toml` (the `[workspace.package]` section) on `dev`.
+1. Bump `version` in `Cargo.toml` (the `[workspace.package]` section) on `dev`, and in `CHANGELOG.md` rename `## Unreleased` to `## <version> (<date>)`.
 2. Open a pull request `dev` → `main` on GitHub, titled `chore(release): v<version>`.
 3. The pull request runs CI (formatting, clippy, and tests on Windows, macOS, and Linux). Wait for it to pass, then merge by hand.
-4. The merge into `main` runs the **Release** workflow. It builds every package below and creates a GitHub release tagged `v<version>`.
+4. The merge into `main` runs the **Release** workflow. It builds every package below and creates a GitHub release tagged `v<version>`, whose notes are that version's part of `CHANGELOG.md` followed by GitHub's list of pull requests. It stops before building if the changelog doesn't have the version.
 
 The workflow can also be started by hand from the Actions tab (**Release** → **Run workflow**).
 

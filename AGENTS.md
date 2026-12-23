@@ -90,5 +90,6 @@ Cargo workspace, one crate per area under `crates/`; crate names are `hexa-<dir>
 
 - Work on `dev`; PRs go into `dev`. `main` only holds releases and changes via a hand-merged PR `dev` → `main`. CI (rustfmt check, clippy and tests on Windows/macOS/Linux) runs on every PR into `dev` or `main`. The merge into `main` triggers the Release workflow.
 - Large mechanical changes (such as a reformat) go in their own commit, listed in `.git-blame-ignore-revs`.
-- PR titles into `dev` follow the same Conventional Commits format. GitHub's generated release notes are built from them.
-- Releasing: bump `version` in `[workspace.package]` of the root `Cargo.toml`; the release tag is `v<version>` and is skipped if it already exists. Packaging files live in `packaging/`.
+- PR titles into `dev` follow the same Conventional Commits format. GitHub's generated list of pull requests in the release notes is built from them.
+- A change people using Hexa will notice gets a line under `## Unreleased` in `CHANGELOG.md` (add the heading if it's missing), in plain words.
+- Releasing: bump `version` in `[workspace.package]` of the root `Cargo.toml` and rename `## Unreleased` in `CHANGELOG.md` to `## <version> (<date>)`; the release tag is `v<version>` and is skipped if it already exists. Packaging files live in `packaging/`.

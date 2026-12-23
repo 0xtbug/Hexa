@@ -43,6 +43,10 @@ jobs:
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
+      # Before the long builds, not after them.
+      - name: Check the changelog has this version
+        if: steps.exists.outputs.found != 'true'
+        run: sh scripts/changelog.sh CHANGELOG.md "${{ steps.version.outputs.version }}"
 
   build:
     needs: version
@@ -185,6 +189,7 @@ jobs:
     if: always() && needs.version.outputs.exists != 'true' && needs.build.result != 'cancelled'
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: assets
@@ -199,8 +204,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          sh scripts/changelog.sh CHANGELOG.md "${{ needs.version.outputs.version }}" > notes.md
+          # GitHub's list of pull requests goes below the notes.
           gh release create "${{ needs.version.outputs.tag }}" assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "${{ github.sha }}" \
             --title "Hexa ${{ needs.version.outputs.tag }}" \
+            --notes-file notes.md \
             --generate-notes
