@@ -7,4 +7,7 @@ mod view;
 
 pub use fs::{Entry, Remote};
 pub use transfer::{Direction, TransferInfo, TransferQueue, TransferState};
-pub use view::{ConnectHost, PickHost, PickerHost, SftpPanel, format_size};
+pub use view::{
+    ConnectHost, ExtraItem, ExtraPicked, PickHost, PickedFile, PickerHost, SftpPanel, Side,
+    format_size,
+};

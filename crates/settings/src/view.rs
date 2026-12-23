@@ -9,6 +9,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, scroll::ScrollableElement as _,
@@ -19,7 +20,7 @@ use gpui_kit::*;
 use hexa_i18n::Language;
 use hexa_store::Store;
 use hexa_terminal::TerminalStyle;
-use hexa_theme::Appearance;
+use hexa_theme::{Appearance, Backdrop, WindowLook};
 
 use crate::keymap::{
     KeyCommand, apply_keymap, binding_text, is_overridden, set_shortcut, shortcut_of,
@@ -39,6 +40,8 @@ pub struct SettingsView {
     store: Rc<Store>,
     commands: Rc<Vec<KeyCommand>>,
     search: Entity<InputState>,
+    /// Window opacity in percent.
+    opacity: Entity<SliderState>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -65,15 +68,35 @@ impl SettingsView {
                 "Cari perintah atau tombol…",
             ))
         });
-        let subscriptions = vec![cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })];
+        let percent = crate::window_look(&store).opacity * 100.;
+        let opacity = cx.new(|_| {
+            SliderState::new()
+                .min(WindowLook::MIN_OPACITY * 100.)
+                .max(100.)
+                .step(5.)
+                .default_value(percent)
+        });
+        let subscriptions = vec![
+            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&opacity, |this: &mut Self, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Release(value) = event {
+                    let look = WindowLook {
+                        opacity: value.end() / 100.,
+                        ..crate::window_look(&this.store)
+                    };
+                    crate::set_window_look(&this.store, look, cx);
+                }
+            }),
+        ];
         Self {
             store,
             commands,
             search,
+            opacity,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -84,8 +107,23 @@ impl SettingsView {
         self.search.focus_handle(cx)
     }
 
-    fn set(&mut self, ix: usize, shortcut: Option<&str>, cx: &mut Context<Self>) {
-        let command = &self.commands[ix];
+    /// The commands changed: a plugin with some started or stopped.
+    pub fn set_commands(&mut self, commands: Rc<Vec<KeyCommand>>, cx: &mut Context<Self>) {
+        self.commands = commands;
+        cx.notify();
+    }
+
+    /// Changes the command with this [`KeyCommand::key`]; the list may have
+    /// changed since a dialog for it opened.
+    fn set(&mut self, key: &str, shortcut: Option<&str>, cx: &mut Context<Self>) {
+        let Some((ix, command)) = self
+            .commands
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.key() == key)
+        else {
+            return;
+        };
         // A shortcut belongs to one command: the one that had it lets go.
         if let Some(shortcut) = shortcut.filter(|s| !s.is_empty()) {
             for (other_ix, other) in self.commands.iter().enumerate() {
@@ -111,8 +149,10 @@ impl SettingsView {
             self.commands[ix].label()
         )
         .into();
+        let key = self.commands[ix].key();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
+            let (key_save, key_clear) = (key.clone(), key.clone());
             let save = capture.clone();
             let this_save = this.clone();
             let this_clear = this.clone();
@@ -127,7 +167,7 @@ impl SettingsView {
                                 .label(hexa_i18n::t("No shortcut", "Tanpa shortcut"))
                                 .on_click(move |_, window, cx| {
                                     _ = this_clear
-                                        .update(cx, |this, cx| this.set(ix, Some(""), cx));
+                                        .update(cx, |this, cx| this.set(&key_clear, Some(""), cx));
                                     window.close_dialog(cx);
                                 }),
                         )
@@ -144,8 +184,9 @@ impl SettingsView {
                                     let Some(shortcut) = save.read(cx).shortcut(cx) else {
                                         return;
                                     };
-                                    _ = this_save
-                                        .update(cx, |this, cx| this.set(ix, Some(&shortcut), cx));
+                                    _ = this_save.update(cx, |this, cx| {
+                                        this.set(&key_save, Some(&shortcut), cx)
+                                    });
                                     window.close_dialog(cx);
                                 }),
                         ),
@@ -189,6 +230,7 @@ impl SettingsView {
                     return None;
                 }
                 let overridden = is_overridden(command, &self.store);
+                let key = command.key();
                 Some(
                     h_flex()
                         .id(("shortcut", ix))
@@ -236,7 +278,7 @@ impl SettingsView {
                                 ))
                                 .disabled(!overridden)
                                 .on_click(
-                                    cx.listener(move |this, _, _, cx| this.set(ix, None, cx)),
+                                    cx.listener(move |this, _, _, cx| this.set(&key, None, cx)),
                                 ),
                         )
                         .into_any_element(),
@@ -281,6 +323,10 @@ impl Render for SettingsView {
         let theme = cx.theme().clone();
         let appearance = crate::appearance(&self.store);
         let selected = Appearance::ALL.iter().position(|a| *a == appearance);
+        let look = crate::window_look(&self.store);
+        let backdrop_ix = Backdrop::available()
+            .iter()
+            .position(|b| *b == look.backdrop);
         let language = crate::language(&self.store);
         let language_ix = Language::ALL.iter().position(|l| *l == language);
 
@@ -308,6 +354,82 @@ impl Render for SettingsView {
                                 crate::set_appearance(&this.store, Appearance::ALL[*ix], window, cx);
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        div()
+                            .pt_2()
+                            .text_sm()
+                            .child(hexa_i18n::t("Window background", "Latar jendela")),
+                    )
+                    .child(
+                        RadioGroup::horizontal("backdrop")
+                            .selected_index(backdrop_ix)
+                            .children(
+                                Backdrop::available()
+                                    .iter()
+                                    .map(|b| Radio::new(b.as_str()).label(b.label())),
+                            )
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                let look = WindowLook {
+                                    backdrop: Backdrop::available()[*ix],
+                                    ..crate::window_look(&this.store)
+                                };
+                                crate::set_window_look(&this.store, look, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .when(look.backdrop == Backdrop::Opaque, |d| {
+                                        d.text_color(theme.muted_foreground)
+                                    })
+                                    .child(hexa_i18n::t("Opacity", "Kepekatan")),
+                            )
+                            .child(
+                                div().w(rems(14.)).child(
+                                    Slider::new(&self.opacity)
+                                        .disabled(look.backdrop == Backdrop::Opaque),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{:.0}%", look.opacity * 100.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hexa_i18n::t(
+                                "Lets the desktop show through the window. Blurred and Mica depend on the system; where they aren't available the window stays solid or plain see-through.",
+                                "Membuat desktop terlihat menembus jendela. Buram dan Mica bergantung pada sistem; jika tidak tersedia, jendela tetap solid atau transparan biasa.",
+                            )),
+                    )
+                    .child(
+                        Switch::new("animations")
+                            .checked(crate::animations(&self.store))
+                            .label(hexa_i18n::t("Animations", "Animasi"))
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                let _ = this.store.set_setting(crate::ANIMATIONS_KEY, Some(if *on { "1" } else { "0" }));
+                                cx.emit(SettingsEvent);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hexa_i18n::t(
+                                "Lets plugins draw effects such as falling snow over the window.",
+                                "Membolehkan plugin menggambar efek seperti salju turun di atas jendela.",
+                            )),
                     ),
             )
             .child(
@@ -387,6 +509,18 @@ impl Render for SettingsView {
                             ))
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 let _ = this.store.set_setting(crate::UPDATE_INSTALL_KEY, Some(if *on { "1" } else { "0" }));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Switch::new("auto-update-plugins")
+                            .checked(self.store.auto_update_plugins())
+                            .label(hexa_i18n::t(
+                                "Update plugins from the catalog automatically",
+                                "Perbarui plugin dari katalog otomatis",
+                            ))
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                let _ = this.store.set_auto_update_plugins(*on);
                                 cx.notify();
                             })),
                     )

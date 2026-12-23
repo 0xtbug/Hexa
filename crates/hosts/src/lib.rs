@@ -6,7 +6,7 @@ pub mod import;
 pub mod ssh_config;
 mod view;
 
-pub use view::{HostsEvent, HostsView, ImportSource};
+pub use view::{ExtraItem, HostsEvent, HostsView, ImportSource};
 
 /// Palette roles a host can be tagged with. Stored by name, drawn from the theme.
 pub const HOST_COLORS: &[(&str, &str, &str)] = &[

@@ -11,7 +11,6 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, Sizable as _, h_fle
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_store::{Group, Host, Store};
-use hexa_terminal::SCHEMES;
 use hexa_vault::Vault;
 
 use crate::{HOST_COLORS, host_color};
@@ -373,8 +372,8 @@ impl HostForm {
                     String::new(),
                 ))
                 .chain(
-                    SCHEMES
-                        .iter()
+                    hexa_terminal::schemes()
+                        .into_iter()
                         .map(|s| (s.name.to_string(), s.name.to_string())),
                 )
                 .collect(),

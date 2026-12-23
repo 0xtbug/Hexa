@@ -13,6 +13,7 @@ Before changing code, read the files in `docs/` that cover the area you're touch
 - `docs/features.md`: what each feature does, terminal themes, and default shortcuts.
 - `docs/getting-started.md`: data folders, portable mode, and the test SSH server.
 - `docs/release.md`: branches, CI, and packaging.
+- `docs/plugins.md`: the entry to the plugin docs in `docs/plugins/` (a first plugin, widgets, manifest and permissions, API reference, behavior and limits, testing, publishing; `design.md` is for work on Hexa itself). Read it before any plugin work. Plugins live in the separate Hexa-plugins repository: ready-to-use ones in `plugins/`, small ones to learn from in `examples/`.
 
 When a change alters behavior those docs describe (a feature, shortcut, data location, or security property), update the doc in the same change.
 
@@ -38,7 +39,7 @@ cargo run -p hexa-story                              # component/color gallery
 
 ## Architecture
 
-Cargo workspace, one crate per area under `crates/`; crate names are `hexa-<dir>` (the app binary is `hexa`). Feature crates (`hosts`, `vault`, `sftp`, `forwarding`, `snippets`, `settings`) typically split logic from a `view.rs` that holds the GPUI screen; `app` composes them.
+Cargo workspace, one crate per area under `crates/`; crate names are `hexa-<dir>` (the app binary is `hexa`). The plugin crates sit together under `crates/plugin/` and are named `hexa-plugin-<dir>` (`plugin/cli` builds `cargo-hexa`). Feature crates (`hosts`, `vault`, `sftp`, `forwarding`, `snippets`, `settings`) typically split logic from a `view.rs` that holds the GPUI screen; `app` composes them.
 
 - **app**: window, tabs, workspaces, connect flow, command palette, backup, updater. `workspace.rs` is the central hub (by far the largest file); the GPUI `actions!` and the `Workspace` struct live there. `main.rs` sets up portable mode (`data/` folder next to the exe or "portable" in its name sets `HEXA_DATA_DIR`), then opens the store; the app quits if the DB can't open.
 - **session**: UI-free SSH layer on russh. One shared connection per host is reused by terminal, SFTP and port forwarding. All async SSH work runs on the global tokio runtime from `hexa_session::runtime()` (2 worker threads); UI code spawns onto it rather than creating runtimes. Also Telnet/serial and the `test-server` feature (in-process SSH server used by integration tests in `session`, `sftp`, `forwarding`).
@@ -48,6 +49,12 @@ Cargo workspace, one crate per area under `crates/`; crate names are `hexa-<dir>
 - **settings**: settings page and editable keymap (`keymap.rs`): `KeyCommand` entries with GPUI keystroke defaults, user overrides stored in the DB and bound after GPUI Kit's own bindings.
 - **theme**: UI theme from `themes/hexa.json`, OS logos, icons.
 - **i18n**: English + Indonesian. Every user-facing string goes through `t("English", "Indonesia")` or `tf!("…{x}", "…{x}", x)`; add both languages.
+- **plugin/runtime**: the plugin sandbox with no UI (manifest, permissions, wasmtime runtime, compile cache), shared by Hexa and the authors' test harness. The API is the WIT in `crates/plugin/runtime/wit/v<version>/` (now only `v0.9`, package `hexa:plugin@0.9.0`); a released version folder is never edited, and a new capability means a new version folder. Hexa runs one API version at a time: a new version replaces the old folder, the SDK moves with it, and the change is marked breaking. Its `engine` feature (default) gates wasmtime, so tools that only read manifests skip it. Tests load the `.wasm` fixtures in `crates/plugin/runtime/tests/fixtures`; they are rebuilt with `scripts/build-plugin-fixtures.ps1` (or `.sh`, needs `rustup target add wasm32-wasip2`), committing the `.wasm` files. `cat.wasm` is the Hexa-plugins `plugins/cat` build, copied in by hand.
+- **plugin docs**: `docs/plugins/api.md` is generated from the WIT, the SDK and the compiled samples in `docs/plugins/samples`; never edit it by hand. After changing one of those, run `UPDATE_DOCS=1 cargo test -p hexa-plugin-runtime --test api_docs` (the test fails while the page is out of date).
+- **plugin/host**: the plugin host on the GPUI side, re-exporting `plugin/runtime`. Each plugin runs on its own thread (`worker.rs`); the UI drains its effects in `host.rs`; `registry.rs` installs and scans; `view.rs` is the Plugins page, with the catalog in `view/browse.rs` and a plugin's page in `view/detail.rs`; `host/updates.rs` updates catalog plugins at startup.
+- **plugin/sdk**: the Rust SDK for plugin authors, outside the workspace (built only for `wasm32-wasip2`). The starter is the template in `crates/plugin/cli/template`, which `cargo hexa new` copies.
+- **plugin/cli** (`cargo-hexa`): `cargo hexa new | check | build | pack | keygen | dev` for plugin authors (`pack --key` signs with an author key, checked in `plugin/runtime/src/author.rs`; it also writes the `.hexa-page` the catalog shows), and `index` for the catalog's release workflow. It embeds `template/` (its manifest is `Cargo.toml.tmpl`, so `cargo package` keeps it), so a template change ships with the tool. To try the template, run `cargo hexa new` rather than building the folder in place.
+- **plugin/test** (`hexa-plugin-test`): the harness plugin authors test with: a built plugin in the real sandbox against a fake clock, sessions, servers and local stats.
 - **story**: component gallery, excluded from tests and clippy.
 
 ## Code style

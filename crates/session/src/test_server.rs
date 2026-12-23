@@ -1,7 +1,8 @@
 //! A tiny SSH server for tests and manual checks: password `hexa` or any
 //! public key, and a pretend shell that echoes, answers `whoami` and `size`,
-//! and closes on `exit`. It also serves SFTP from a folder and carries local
-//! (-L/-D) and remote (-R) port forwards.
+//! asks for the password on `sudo`, and closes on `exit`. It also serves SFTP from a folder, carries local
+//! (-L/-D) and remote (-R) port forwards, and answers a few exec commands
+//! (see [`exec_answer`]); `shell` as an exec command is the pretend shell.
 
 #![allow(
     clippy::unwrap_used,
@@ -55,6 +56,8 @@ pub fn serve(
 struct TestServer {
     user: String,
     line: String,
+    /// `sudo` asked for the password: the next line is it, and isn't echoed.
+    at_sudo: bool,
     size: (u32, u32),
     sftp_root: Arc<PathBuf>,
     /// Session channels not yet claimed by a shell or the SFTP subsystem.
@@ -216,10 +219,48 @@ impl server::Handler for TestServer {
         }
         session.channel_success(channel)?;
         let banner = format!(
-            "Hexa test server. Perintah: whoami, size, exit.\r\n{}",
+            "Hexa test server. Perintah: whoami, size, sudo, exit.\r\n{}",
             self.prompt()
         );
         session.data(channel, banner.into_bytes())?;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(mut unread) = self.channels.remove(&channel) {
+            tokio::spawn(async move { while unread.wait().await.is_some() {} });
+        }
+        session.channel_success(channel)?;
+        // The pretend shell again, as `docker exec -it … sh` would give.
+        if data == b"shell" || data.starts_with(b"docker exec -it ") {
+            self.shells.insert(channel);
+            let prompt = self.prompt();
+            session.data(channel, prompt.into_bytes())?;
+            return Ok(());
+        }
+        let answer = exec_answer(&String::from_utf8_lossy(data));
+        let handle = session.handle();
+        // The handle respects the channel window, so large output streams
+        // out instead of overrunning the client.
+        tokio::spawn(async move {
+            if let Some(delay) = answer.delay {
+                tokio::time::sleep(delay).await;
+            }
+            if !answer.stdout.is_empty() {
+                let _ = handle.data(channel, answer.stdout).await;
+            }
+            if !answer.stderr.is_empty() {
+                let _ = handle.extended_data(channel, 1, answer.stderr).await;
+            }
+            let _ = handle.exit_status_request(channel, answer.code).await;
+            let _ = handle.eof(channel).await;
+            let _ = handle.close(channel).await;
+        });
         Ok(())
     }
 
@@ -255,6 +296,16 @@ impl server::Handler for TestServer {
                 '\r' | '\n' => {
                     out.push_str("\r\n");
                     let line = std::mem::take(&mut self.line);
+                    if std::mem::take(&mut self.at_sudo) {
+                        let right = line == PASSWORD;
+                        out.push_str(if right {
+                            "root\r\n"
+                        } else {
+                            "sudo: 1 incorrect password attempt\r\n"
+                        });
+                        out.push_str(&self.prompt());
+                        continue;
+                    }
                     match line.trim() {
                         "" => {}
                         "exit" => {
@@ -266,29 +317,98 @@ impl server::Handler for TestServer {
                         }
                         "whoami" => out.push_str(&format!("{}\r\n", self.user)),
                         "size" => out.push_str(&format!("{}x{}\r\n", self.size.0, self.size.1)),
+                        "sudo" => {
+                            self.at_sudo = true;
+                            out.push_str(&format!("[sudo] password for {}: ", self.user));
+                            continue;
+                        }
                         other => out.push_str(&format!("perintah tidak dikenal: {other}\r\n")),
                     }
                     out.push_str(&self.prompt());
                 }
                 '\x7f' | '\x08' => {
-                    if self.line.pop().is_some() {
+                    if self.line.pop().is_some() && !self.at_sudo {
                         out.push_str("\x08 \x08");
+                    }
+                }
+                // Ctrl+U clears the line, as in a real shell.
+                '\x15' => {
+                    let typed = std::mem::take(&mut self.line).chars().count();
+                    if !self.at_sudo {
+                        out.push_str(&"\x08 \x08".repeat(typed));
                     }
                 }
                 '\x03' => {
                     self.line.clear();
+                    self.at_sudo = false;
                     out.push_str("^C\r\n");
                     out.push_str(&self.prompt());
                 }
                 c if !c.is_control() => {
                     self.line.push(c);
-                    out.push(c);
+                    if !self.at_sudo {
+                        out.push(c);
+                    }
                 }
                 _ => {}
             }
         }
         session.data(channel, out.into_bytes())?;
         Ok(())
+    }
+}
+
+/// What the test server prints for an exec command.
+pub struct ExecAnswer {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub code: u32,
+    /// Wait this long before answering.
+    pub delay: Option<std::time::Duration>,
+}
+
+/// Canned Linux output for `cat /proc/stat ...; df -kP /`.
+pub const PROC_OUTPUT: &str = include_str!("test_server/proc.txt");
+
+/// The exec commands the test server knows:
+///
+/// - `echo <text>`: `<text>` and a newline, exit 0.
+/// - `exit <n>`: exit n.
+/// - `printf-bytes <n>`: n bytes of 0xFF, exit 0.
+/// - `stderr <text>`: `<text>` on stderr, exit 1.
+/// - `cat /proc/stat ...`: [`PROC_OUTPUT`], exit 0.
+/// - `docker ps ...`: two containers, as the format of the Containers
+///   plugin prints them.
+/// - `sleep <ms>`: waits, then exit 0.
+/// - anything else: `unknown command` on stderr, exit 127.
+pub fn exec_answer(command: &str) -> ExecAnswer {
+    let answer = |stdout: Vec<u8>, stderr: &str, code| ExecAnswer {
+        stdout,
+        stderr: stderr.as_bytes().to_vec(),
+        code,
+        delay: None,
+    };
+    let (word, rest) = command.split_once(' ').unwrap_or((command, ""));
+    match word {
+        "echo" => answer(format!("{rest}\n").into_bytes(), "", 0),
+        "exit" => answer(Vec::new(), "", rest.trim().parse().unwrap_or(1)),
+        "printf-bytes" => answer(vec![0xFF; rest.trim().parse().unwrap_or(0)], "", 0),
+        "stderr" => answer(Vec::new(), rest, 1),
+        "cat" if rest.starts_with("/proc/stat") => answer(PROC_OUTPUT.as_bytes().to_vec(), "", 0),
+        "docker" if rest.starts_with("ps") => answer(
+            b"4f1c22aa90be\tshop-web\tnginx:1.29\tUp 3 days\n\
+              9b07d31e5c44\tshop-db\tpostgres:18\tUp 3 days\n"
+                .to_vec(),
+            "",
+            0,
+        ),
+        "sleep" => ExecAnswer {
+            delay: Some(std::time::Duration::from_millis(
+                rest.trim().parse().unwrap_or(0),
+            )),
+            ..answer(Vec::new(), "", 0)
+        },
+        _ => answer(Vec::new(), "unknown command", 127),
     }
 }
 

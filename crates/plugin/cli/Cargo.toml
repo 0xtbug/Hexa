@@ -1,0 +1,26 @@
+[package]
+name = "cargo-hexa"
+description = "cargo hexa: make, check, build, pack and live-reload Hexa plugins."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cargo-hexa"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+hexa-plugin-runtime = { workspace = true, default-features = false }
+toml.workspace = true
+base64 = "0.22"
+rand = { version = "0.10", features = ["thread_rng"] }
+zeroize.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -219,6 +219,9 @@ pub struct SshPanel {
     terminal: Entity<TerminalView>,
     page_focus: FocusHandle,
     state: SshState,
+    /// Why the last attempt failed or the connection dropped, until the
+    /// next attempt.
+    failure: Option<String>,
     /// The terminal shows instead of the connection page.
     opened: bool,
     /// The shell came up at least once, so a drop can reconnect.
@@ -260,6 +263,9 @@ pub struct SshPanel {
     /// When the terminal took over, for its fade-in.
     opened_at: Option<Instant>,
     credentials: Option<Credentials>,
+    /// The vault identity this session logged in with; `None` for a login
+    /// typed on the connection page.
+    identity: Option<i64>,
     /// Set while a dropped session waits to reconnect.
     dropped: Option<Dropped>,
     _pump: Task<()>,
@@ -518,6 +524,7 @@ impl SshPanel {
                 state: SshState::Connecting,
                 opened: false,
                 ever_opened: false,
+                failure: None,
                 fill: Fill::new(),
                 finishing: false,
                 opened_at: None,
@@ -543,6 +550,7 @@ impl SshPanel {
                 logs: Vec::new(),
                 show_logs: false,
                 credentials: None,
+                identity: None,
                 dropped: None,
                 _pump: pump,
                 _subscription: subscription,
@@ -588,6 +596,11 @@ impl SshPanel {
         self.vault = Some(vault);
     }
 
+    /// Why the session failed, while it is down.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
     pub fn state(&self) -> SshState {
         self.state
     }
@@ -611,6 +624,20 @@ impl SshPanel {
 
     pub fn terminal(&self) -> Entity<TerminalView> {
         self.terminal.clone()
+    }
+
+    /// Records the vault identity the connection logs in with.
+    pub fn set_identity(&mut self, identity: Option<i64>) {
+        self.identity = identity;
+    }
+
+    /// The username and vault identity of the login, once connected.
+    pub fn login(&self) -> Option<(String, Option<i64>)> {
+        if self.state != SshState::Connected {
+            return None;
+        }
+        let params = self.params.as_ref()?;
+        Some((params.login.username.clone(), self.identity))
     }
 
     /// The live connection, while the shell is up.
@@ -730,6 +757,12 @@ impl SshPanel {
                     return;
                 }
                 self.state = SshState::Closed;
+                // Without an error, a shell that was up has simply ended.
+                self.failure = error.clone().or_else(|| {
+                    (self.dropped.is_some() || (self.paged() && !self.opened)).then(|| {
+                        hexa_i18n::t("The connection closed.", "Koneksi tertutup.").to_string()
+                    })
+                });
                 if self.ever_opened
                     && self.reconnects()
                     && (error.is_some() || self.dropped.is_some())
@@ -778,6 +811,7 @@ impl SshPanel {
     }
 
     fn shell_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
         self.state = SshState::Connected;
         if self.dropped.take().is_some() || self.ever_opened {
             self.terminal.update(cx, |t, cx| t.reopen(cx));
@@ -912,6 +946,7 @@ impl SshPanel {
             let Some(id) = form.key else {
                 return;
             };
+            self.identity = Some(id);
             let secret = self
                 .vault
                 .as_ref()
@@ -928,6 +963,7 @@ impl SshPanel {
             }
         } else {
             let password = Zeroizing::new(form.password.read(cx).value().to_string());
+            self.identity = None;
             (
                 Auth::Password(password.clone()),
                 SavedLogin::Password(password),
@@ -972,6 +1008,7 @@ impl SshPanel {
         };
         self.decoder = self.encoding.map(Encoding::new_decoder);
         self.state = SshState::Connecting;
+        self.failure = None;
         self.page = Page::Progress;
         self.prompt = None;
         self.step = 0;

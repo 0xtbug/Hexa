@@ -1,0 +1,12 @@
+[package]
+name = "hexa-plugin-samples"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The sample code in docs/plugins/api.md. CI builds it, so it keeps working."
+
+# Built on its own for wasm32-wasip2.
+[workspace]
+
+[dependencies]
+hexa-plugin-sdk = { path = "../../../crates/plugin/sdk" }

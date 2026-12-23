@@ -250,6 +250,34 @@ impl Connection {
             .map_err(|_| anyhow::anyhow!("the server took too long to answer"))?
     }
 
+    /// Runs `command` on the server and collects its output, stderr and exit
+    /// code. Each stream keeps its first [`EXEC_OUTPUT_MAX`] bytes; reading
+    /// goes on to the end so the exit code still arrives.
+    pub async fn exec(&self, command: &str, timeout: std::time::Duration) -> Result<ExecOutput> {
+        let work = async {
+            let mut channel = self.open_session_channel().await?;
+            channel.exec(true, command).await?;
+            let mut out = ExecOutput::default();
+            while let Some(message) = channel.wait().await {
+                match message {
+                    russh::ChannelMsg::Data { data } => push_capped(&mut out.stdout, &data),
+                    russh::ChannelMsg::ExtendedData { data, ext: 1 } => {
+                        push_capped(&mut out.stderr, &data);
+                    }
+                    russh::ChannelMsg::ExitStatus { exit_status } => {
+                        out.exit_code = Some(exit_status);
+                    }
+                    russh::ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            anyhow::Ok(out)
+        };
+        tokio::time::timeout(timeout, work).await.map_err(|_| {
+            anyhow::anyhow!("the command took longer than {} ms", timeout.as_millis())
+        })?
+    }
+
     pub async fn open_session_channel(&self) -> Result<Channel<Msg>> {
         Ok(self.handle().channel_open_session().await?)
     }
@@ -306,6 +334,23 @@ impl Connection {
 
 /// Connects, checks the host key through `verify`, and logs in. `status`
 /// receives progress text for the user.
+/// The most of each output stream [`Connection::exec`] keeps.
+pub const EXEC_OUTPUT_MAX: usize = 1 << 20;
+
+/// What a command run with [`Connection::exec`] produced.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExecOutput {
+    /// `None` when the server didn't say (for example, killed by a signal).
+    pub exit_code: Option<u32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+fn push_capped(buffer: &mut Vec<u8>, data: &[u8]) {
+    let room = EXEC_OUTPUT_MAX.saturating_sub(buffer.len());
+    buffer.extend_from_slice(&data[..data.len().min(room)]);
+}
+
 pub async fn open(
     login: &Login,
     verify: VerifyHostKey,

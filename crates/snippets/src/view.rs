@@ -77,7 +77,8 @@ impl SnippetsView {
         }
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    /// Reads the snippets again, after something else changed them.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.snippets = self.store.snippets().unwrap_or_default();
         cx.notify();
     }

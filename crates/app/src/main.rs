@@ -11,9 +11,11 @@ mod logs;
 mod menus;
 mod palette;
 mod panels;
+mod plugin_terminal;
 mod section;
 mod serial;
 mod ssh;
+mod status_bar;
 mod templates;
 mod updater;
 mod workspace;
@@ -79,10 +81,12 @@ fn main() {
             };
 
             updater::init(store.clone(), cx);
+            hexa_settings::window_look(&store).set(cx);
 
             #[expect(clippy::expect_used, reason = "no window means nothing to run")]
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Hexa");
+                hexa_theme::WindowLook::get(cx).apply_to(window);
                 cx.new(|cx| Workspace::new(store, window, cx))
             })
             .expect("failed to open the Hexa window");

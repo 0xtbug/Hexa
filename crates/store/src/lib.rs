@@ -2,6 +2,7 @@
 //! and known hosts. Secrets never reach this crate in plain text; the vault
 //! hands it sealed bytes.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -25,6 +26,10 @@ const SEALED_COLUMNS: &[(&str, &[&str])] = &[
     ("known_hosts", &["host"]),
     ("forward_rules", &["bind_address", "target_host", "label"]),
     ("history", &["label", "target", "error"]),
+    ("plugin_kv", &["value"]),
+    ("plugin_groups", &["name"]),
+    ("plugin_hosts", &["entry_key"]),
+    ("plugin_net_grants", &["origin"]),
 ];
 
 /// Schema versions, applied in order. Each entry moves `user_version` up by one.
@@ -127,6 +132,74 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE hosts ADD COLUMN os TEXT NOT NULL DEFAULT '';
 "#,
+    r#"
+    CREATE TABLE plugins (
+        id TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        granted TEXT NOT NULL DEFAULT '',
+        wasm_hash TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE plugin_kv (
+        plugin_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (plugin_id, key)
+    );
+"#,
+    // Hosts a plugin may run commands on ("Allow always"). Host ids alone
+    // don't name a server, so nothing here is sealed.
+    r#"
+    CREATE TABLE plugin_host_grants (
+        plugin_id TEXT NOT NULL,
+        host_id INTEGER NOT NULL,
+        PRIMARY KEY (plugin_id, host_id)
+    );
+"#,
+    // Host grants per capability ("remote.exec", "terminal.read"), and the
+    // groups and hosts plugins keep with `hosts.sync`. A group's name and an
+    // entry's key name or locate servers, so they are sealed.
+    r#"
+    CREATE TABLE plugin_host_grants_new (
+        plugin_id TEXT NOT NULL,
+        host_id INTEGER NOT NULL,
+        capability TEXT NOT NULL DEFAULT 'remote.exec',
+        PRIMARY KEY (plugin_id, host_id, capability)
+    );
+    INSERT INTO plugin_host_grants_new (plugin_id, host_id)
+        SELECT plugin_id, host_id FROM plugin_host_grants;
+    DROP TABLE plugin_host_grants;
+    ALTER TABLE plugin_host_grants_new RENAME TO plugin_host_grants;
+    CREATE TABLE plugin_groups (
+        plugin_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE
+    );
+    CREATE TABLE plugin_hosts (
+        plugin_id TEXT NOT NULL,
+        group_id INTEGER NOT NULL,
+        entry_key TEXT NOT NULL,
+        host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE
+    );
+"#,
+    r#"
+    CREATE TABLE plugin_net_grants (
+        id INTEGER PRIMARY KEY,
+        plugin_id TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        pin TEXT NOT NULL
+    );
+"#,
+    r#"
+    ALTER TABLE plugins ADD COLUMN author_key TEXT;
+"#,
+    // Which snippets a plugin made, so it can change only those.
+    r#"
+    CREATE TABLE plugin_snippets (
+        plugin_id TEXT NOT NULL,
+        snippet_id INTEGER PRIMARY KEY REFERENCES snippets(id) ON DELETE CASCADE
+    );
+"#,
 ];
 
 pub struct Store {
@@ -156,6 +229,9 @@ fn scratch_path(what: &str) -> std::path::PathBuf {
         .map_or(0, |d| d.as_nanos());
     std::env::temp_dir().join(format!("hexa-{what}-{}-{nanos}.db", std::process::id()))
 }
+
+/// The setting behind "Update plugins automatically".
+const PLUGIN_UPDATE_KEY: &str = "plugins.auto_update";
 
 impl Store {
     /// The database in the user's data directory (`%APPDATA%/Hexa` on Windows).
@@ -843,6 +919,358 @@ impl Store {
 }
 
 impl Store {
+    // Plugins: what is installed and each plugin's own key/value data.
+
+    /// Whether sealed columns can be read now: the vault is open, or there
+    /// is no vault and values are kept plain.
+    pub fn can_read_sealed(&self) -> bool {
+        self.key.borrow().is_some() || matches!(self.vault_meta(), Ok(None))
+    }
+
+    /// Whether plugins from the catalog update on their own (on when
+    /// unset).
+    pub fn auto_update_plugins(&self) -> bool {
+        self.setting(PLUGIN_UPDATE_KEY).ok().flatten().as_deref() != Some("0")
+    }
+
+    pub fn set_auto_update_plugins(&self, on: bool) -> Result<()> {
+        self.set_setting(PLUGIN_UPDATE_KEY, Some(if on { "1" } else { "0" }))
+    }
+
+    pub fn plugins(&self) -> Result<Vec<PluginRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, version, enabled, granted, wasm_hash, author_key FROM plugins ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let granted: String = r.get(3)?;
+            Ok(PluginRecord {
+                id: r.get(0)?,
+                version: r.get(1)?,
+                enabled: r.get(2)?,
+                granted: granted
+                    .split(',')
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                wasm_hash: r.get(4)?,
+                author_key: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds the plugin or replaces what is stored for its id.
+    pub fn save_plugin(&self, plugin: &PluginRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO plugins (id, version, enabled, granted, wasm_hash, author_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                plugin.id,
+                plugin.version,
+                plugin.enabled,
+                plugin.granted.join(","),
+                plugin.wasm_hash,
+                plugin.author_key
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_plugin_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE plugins SET enabled = ?2 WHERE id = ?1",
+            params![id, enabled],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the plugin and everything it stored.
+    pub fn remove_plugin(&self, id: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM plugin_kv WHERE plugin_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM plugin_host_grants WHERE plugin_id = ?1",
+            params![id],
+        )?;
+        tx.execute(
+            "DELETE FROM plugin_net_grants WHERE plugin_id = ?1",
+            params![id],
+        )?;
+        // Its hosts and groups stay, as ordinary ones.
+        tx.execute("DELETE FROM plugin_hosts WHERE plugin_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM plugin_groups WHERE plugin_id = ?1",
+            params![id],
+        )?;
+        // Its snippets stay, as the user's own.
+        tx.execute(
+            "DELETE FROM plugin_snippets WHERE plugin_id = ?1",
+            params![id],
+        )?;
+        tx.execute("DELETE FROM plugins WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The ids of the snippets the plugin made.
+    pub fn plugin_snippets(&self, plugin_id: &str) -> Result<HashSet<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT snippet_id FROM plugin_snippets WHERE plugin_id = ?1")?;
+        let rows = stmt.query_map(params![plugin_id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds a snippet and remembers that the plugin made it.
+    pub fn add_plugin_snippet(&self, plugin_id: &str, snippet: &mut Snippet) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        snippet.id = 0;
+        self.save_snippet(snippet)?;
+        tx.execute(
+            "INSERT INTO plugin_snippets (plugin_id, snippet_id) VALUES (?1, ?2)",
+            params![plugin_id, snippet.id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Hosts the plugin may use `capability` on ("Allow always"), such as
+    /// "remote.exec" or "terminal.read", by id, ascending.
+    pub fn host_grants(&self, plugin_id: &str, capability: &str) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT host_id FROM plugin_host_grants WHERE plugin_id = ?1 AND capability = ?2
+             ORDER BY host_id",
+        )?;
+        let rows = stmt.query_map(params![plugin_id, capability], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn grant_host(&self, plugin_id: &str, host_id: i64, capability: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO plugin_host_grants (plugin_id, host_id, capability)
+             VALUES (?1, ?2, ?3)",
+            params![plugin_id, host_id, capability],
+        )?;
+        Ok(())
+    }
+
+    pub fn revoke_host(&self, plugin_id: &str, host_id: i64, capability: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM plugin_host_grants
+             WHERE plugin_id = ?1 AND host_id = ?2 AND capability = ?3",
+            params![plugin_id, host_id, capability],
+        )?;
+        Ok(())
+    }
+
+    /// Servers the user allowed the plugin to reach, by address. The
+    /// address is sealed, so it reads as [`LOCKED`] while the vault is.
+    pub fn net_grants(&self, plugin_id: &str) -> Result<Vec<NetGrant>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, origin, pin FROM plugin_net_grants WHERE plugin_id = ?1")?;
+        let rows = stmt.query_map(params![plugin_id], |r| {
+            Ok(NetGrant {
+                id: r.get(0)?,
+                origin: r.get(1)?,
+                pin: r.get(2)?,
+            })
+        })?;
+        let mut grants: Vec<NetGrant> = rows
+            .map(|row| {
+                row.map(|g| NetGrant {
+                    origin: self.unseal(g.origin),
+                    ..g
+                })
+            })
+            .collect::<rusqlite::Result<_>>()?;
+        grants.sort_by(|a, b| a.origin.cmp(&b.origin));
+        Ok(grants)
+    }
+
+    /// Allows the plugin to reach `origin` while it keeps the key `pin`,
+    /// replacing an earlier pin for it.
+    pub fn grant_net(&self, plugin_id: &str, origin: &str, pin: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        // Sealed values differ each time, so the old row is found by
+        // reading it back.
+        for old in self.net_grants(plugin_id)? {
+            if old.origin == origin {
+                tx.execute(
+                    "DELETE FROM plugin_net_grants WHERE id = ?1",
+                    params![old.id],
+                )?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO plugin_net_grants (plugin_id, origin, pin) VALUES (?1, ?2, ?3)",
+            params![plugin_id, self.seal(origin), pin],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn revoke_net(&self, plugin_id: &str, id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM plugin_net_grants WHERE plugin_id = ?1 AND id = ?2",
+            params![plugin_id, id],
+        )?;
+        Ok(())
+    }
+
+    /// Makes the plugin's group `group` hold exactly `hosts`: adds hosts for
+    /// new keys, updates the label, address, port, username and tags of
+    /// hosts it made, and deletes those whose key is gone. Hosts the user
+    /// made, or moved out of the group, are never touched, and neither are
+    /// the settings a user may change on a synced host (identity, color,
+    /// snippet and the rest). New hosts get `jump_host` as their jump host.
+    pub fn sync_plugin_hosts(
+        &self,
+        plugin_id: &str,
+        group: &str,
+        jump_host: Option<i64>,
+        hosts: &[SyncedHost],
+    ) -> Result<SyncCounts> {
+        if !self.can_read_sealed() {
+            anyhow::bail!("the vault is locked");
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let group_id = match self.plugin_group(plugin_id, group)? {
+            Some(id) => id,
+            None => {
+                let mut new = Group {
+                    name: group.to_string(),
+                    ..Group::default()
+                };
+                self.save_group(&mut new)?;
+                self.conn.execute(
+                    "INSERT INTO plugin_groups (plugin_id, name, group_id) VALUES (?1, ?2, ?3)",
+                    params![plugin_id, self.seal(group), new.id],
+                )?;
+                new.id
+            }
+        };
+        // Rows whose host left the group are no longer the plugin's.
+        self.conn.execute(
+            "DELETE FROM plugin_hosts WHERE plugin_id = ?1 AND group_id = ?2
+             AND host_id NOT IN (SELECT id FROM hosts WHERE group_id = ?2)",
+            params![plugin_id, group_id],
+        )?;
+        let owned: Vec<(i64, String, i64)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT rowid, entry_key, host_id FROM plugin_hosts
+                 WHERE plugin_id = ?1 AND group_id = ?2",
+            )?;
+            let rows = stmt.query_map(params![plugin_id, group_id], |r| {
+                Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .map(|(rowid, key, host)| (rowid, self.unseal(key), host))
+                .collect()
+        };
+        let all: std::collections::HashMap<i64, Host> =
+            self.hosts()?.into_iter().map(|h| (h.id, h)).collect();
+        let mut counts = SyncCounts::default();
+        for entry in hosts {
+            let existing = owned
+                .iter()
+                .find(|(_, key, _)| *key == entry.key)
+                .and_then(|(_, _, host)| all.get(host).cloned());
+            match existing {
+                Some(mut host) => {
+                    let before = host.clone();
+                    host.label = entry.label.clone();
+                    host.address = entry.address.clone();
+                    host.port = entry.port;
+                    host.username = entry.username.clone();
+                    host.tags = entry.tags.clone();
+                    if host != before {
+                        self.save_host(&mut host)?;
+                        counts.updated += 1;
+                    }
+                }
+                None => {
+                    let mut host = Host {
+                        label: entry.label.clone(),
+                        address: entry.address.clone(),
+                        port: entry.port,
+                        username: entry.username.clone(),
+                        tags: entry.tags.clone(),
+                        group_id: Some(group_id),
+                        jump_host_id: jump_host,
+                        ..Host::default()
+                    };
+                    self.save_host(&mut host)?;
+                    self.conn.execute(
+                        "INSERT INTO plugin_hosts (plugin_id, group_id, entry_key, host_id)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![plugin_id, group_id, self.seal(&entry.key), host.id],
+                    )?;
+                    counts.added += 1;
+                }
+            }
+        }
+        for (rowid, key, host) in &owned {
+            if !hosts.iter().any(|e| e.key == *key) {
+                self.delete_host(*host)?;
+                self.conn
+                    .execute("DELETE FROM plugin_hosts WHERE rowid = ?1", params![rowid])?;
+                counts.removed += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(counts)
+    }
+
+    /// The group the plugin made under `name`, if it still exists.
+    fn plugin_group(&self, plugin_id: &str, name: &str) -> Result<Option<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, group_id FROM plugin_groups WHERE plugin_id = ?1")?;
+        let rows = stmt.query_map(params![plugin_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (sealed, group_id) = row?;
+            if self.unseal(sealed) == name {
+                return Ok(Some(group_id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The plugin's stored keys and values, opened.
+    pub fn plugin_kv(&self, id: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM plugin_kv WHERE plugin_id = ?1 ORDER BY key")?;
+        let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows: Vec<(String, String)> = rows.collect::<rusqlite::Result<_>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, value)| (key, self.unseal(value)))
+            .collect())
+    }
+
+    /// `None` removes the key.
+    pub fn set_plugin_kv(&self, id: &str, key: &str, value: Option<&str>) -> Result<()> {
+        match value {
+            Some(value) => self.conn.execute(
+                "INSERT INTO plugin_kv (plugin_id, key, value) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(plugin_id, key) DO UPDATE SET value = excluded.value",
+                params![id, key, self.seal(value)],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM plugin_kv WHERE plugin_id = ?1 AND key = ?2",
+                params![id, key],
+            )?,
+        };
+        Ok(())
+    }
+}
+
+impl Store {
     // History: one row per session or connection attempt, newest kept.
 
     /// How many history rows are kept.
@@ -964,6 +1392,377 @@ fn adopt_legacy_data(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(id: &str) -> PluginRecord {
+        PluginRecord {
+            id: id.into(),
+            version: "1.0.0".into(),
+            enabled: true,
+            granted: vec!["commands".into(), "decorations".into()],
+            wasm_hash: "abc".into(),
+            author_key: Some("key=".into()),
+        }
+    }
+
+    #[test]
+    fn plugin_records_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        store.save_plugin(&record("a")).unwrap();
+        assert_eq!(store.plugins().unwrap(), vec![record("a")]);
+
+        store.set_plugin_enabled("a", false).unwrap();
+        assert!(!store.plugins().unwrap()[0].enabled);
+
+        store.set_plugin_kv("a", "k", Some("v")).unwrap();
+        store.remove_plugin("a").unwrap();
+        assert!(store.plugins().unwrap().is_empty());
+        assert!(store.plugin_kv("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn host_grants_round_trip_and_removed_with_plugin() {
+        let store = Store::open_in_memory().unwrap();
+        store.save_plugin(&record("a")).unwrap();
+        store.grant_host("a", 7, "remote.exec").unwrap();
+        store.grant_host("a", 3, "remote.exec").unwrap();
+        store.grant_host("a", 7, "remote.exec").unwrap();
+        assert_eq!(store.host_grants("a", "remote.exec").unwrap(), vec![3, 7]);
+        store.revoke_host("a", 3, "remote.exec").unwrap();
+        assert_eq!(store.host_grants("a", "remote.exec").unwrap(), vec![7]);
+        store.remove_plugin("a").unwrap();
+        assert!(store.host_grants("a", "remote.exec").unwrap().is_empty());
+    }
+
+    #[test]
+    fn net_grants_pin_a_key_per_server_and_go_with_the_plugin() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_field_key([5; 32]).unwrap();
+        store.save_plugin(&record("a")).unwrap();
+        store
+            .grant_net("a", "192.168.1.10:8006", "sha256//old=")
+            .unwrap();
+        store.grant_net("a", "pve.lan:443", "sha256//b=").unwrap();
+        // Allowing a server again replaces its pin.
+        store
+            .grant_net("a", "192.168.1.10:8006", "sha256//new=")
+            .unwrap();
+        let grants = store.net_grants("a").unwrap();
+        let pairs: Vec<(&str, &str)> = grants
+            .iter()
+            .map(|g| (g.origin.as_str(), g.pin.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("192.168.1.10:8006", "sha256//new="),
+                ("pve.lan:443", "sha256//b=")
+            ]
+        );
+        assert!(store.net_grants("b").unwrap().is_empty());
+        // The server's address is sealed.
+        let raw: String = store
+            .conn
+            .query_row(
+                "SELECT origin FROM plugin_net_grants WHERE pin = 'sha256//b='",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(raw, "pve.lan:443");
+        store.revoke_net("a", grants[1].id).unwrap();
+        assert_eq!(store.net_grants("a").unwrap().len(), 1);
+        store.remove_plugin("a").unwrap();
+        assert!(store.net_grants("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn grants_are_per_capability() {
+        let store = Store::open_in_memory().unwrap();
+        store.grant_host("a", 5, "remote.exec").unwrap();
+        assert!(store.host_grants("a", "terminal.read").unwrap().is_empty());
+        store.grant_host("a", 5, "terminal.read").unwrap();
+        store.revoke_host("a", 5, "remote.exec").unwrap();
+        assert!(store.host_grants("a", "remote.exec").unwrap().is_empty());
+        assert_eq!(store.host_grants("a", "terminal.read").unwrap(), vec![5]);
+    }
+
+    #[test]
+    fn migration_keeps_existing_grants() {
+        let conn = Connection::open_in_memory().unwrap();
+        let old = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("CREATE TABLE plugin_host_grants"))
+            .unwrap();
+        for (ix, sql) in MIGRATIONS.iter().enumerate().take(old + 1) {
+            conn.execute_batch(&format!(
+                "BEGIN; {sql}; PRAGMA user_version = {}; COMMIT;",
+                ix + 1
+            ))
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO plugin_host_grants (plugin_id, host_id) VALUES ('a', 9)",
+            [],
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        assert_eq!(store.host_grants("a", "remote.exec").unwrap(), vec![9]);
+        assert!(store.host_grants("a", "terminal.read").unwrap().is_empty());
+    }
+
+    fn synced(key: &str, address: &str) -> SyncedHost {
+        SyncedHost {
+            key: key.into(),
+            label: format!("vm-{key}"),
+            address: address.into(),
+            port: 22,
+            username: None,
+            tags: vec!["proxmox".into()],
+        }
+    }
+
+    fn group_hosts(store: &Store, group: &str) -> Vec<Host> {
+        let group = store
+            .groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.name == group)
+            .unwrap();
+        let mut hosts: Vec<Host> = store
+            .hosts()
+            .unwrap()
+            .into_iter()
+            .filter(|h| h.group_id == Some(group.id))
+            .collect();
+        hosts.sort_by(|a, b| a.label.cmp(&b.label));
+        hosts
+    }
+
+    #[test]
+    fn sync_adds_updates_removes() {
+        let store = Store::open_in_memory().unwrap();
+        let mut node = Host {
+            label: "pve".into(),
+            address: "10.0.0.2".into(),
+            ..Host::default()
+        };
+        store.save_host(&mut node).unwrap();
+        let three = [
+            synced("1", "10.0.1.1"),
+            synced("2", "10.0.1.2"),
+            synced("3", "10.0.1.3"),
+        ];
+        let counts = store
+            .sync_plugin_hosts("px", "Proxmox: pve", Some(node.id), &three)
+            .unwrap();
+        assert_eq!(
+            counts,
+            SyncCounts {
+                added: 3,
+                updated: 0,
+                removed: 0
+            }
+        );
+        let hosts = group_hosts(&store, "Proxmox: pve");
+        assert_eq!(hosts.len(), 3);
+        assert!(hosts.iter().all(|h| h.jump_host_id == Some(node.id)));
+        assert_eq!(hosts[0].tags, vec!["proxmox".to_string()]);
+
+        let two = [synced("1", "10.0.1.1"), synced("2", "10.0.9.9")];
+        let counts = store
+            .sync_plugin_hosts("px", "Proxmox: pve", Some(node.id), &two)
+            .unwrap();
+        assert_eq!(
+            counts,
+            SyncCounts {
+                added: 0,
+                updated: 1,
+                removed: 1
+            }
+        );
+        let hosts = group_hosts(&store, "Proxmox: pve");
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[1].address, "10.0.9.9");
+    }
+
+    #[test]
+    fn sync_keeps_user_edits() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .sync_plugin_hosts("px", "Lab", None, &[synced("1", "10.0.1.1")])
+            .unwrap();
+        let mut identity = IdentityRecord {
+            id: 0,
+            name: "me".into(),
+            kind: IdentityKind::Password,
+            username: None,
+            public_key: None,
+            sealed: Vec::new(),
+        };
+        store.save_identity(&mut identity).unwrap();
+        let mut snippet = Snippet {
+            name: "hi".into(),
+            body: "echo hi".into(),
+            ..Snippet::default()
+        };
+        store.save_snippet(&mut snippet).unwrap();
+        let mut host = group_hosts(&store, "Lab").remove(0);
+        host.identity_id = Some(identity.id);
+        host.color = "red".into();
+        host.startup_snippet_id = Some(snippet.id);
+        store.save_host(&mut host).unwrap();
+        let mut renamed = synced("1", "10.0.1.1");
+        renamed.label = "renamed".into();
+        let counts = store
+            .sync_plugin_hosts("px", "Lab", None, &[renamed])
+            .unwrap();
+        assert_eq!(counts.updated, 1);
+        let host = group_hosts(&store, "Lab").remove(0);
+        assert_eq!(host.label, "renamed");
+        assert_eq!(host.identity_id, Some(identity.id));
+        assert_eq!(host.color, "red");
+        assert_eq!(host.startup_snippet_id, Some(snippet.id));
+    }
+
+    #[test]
+    fn unchanged_sync_counts_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        let one = [synced("1", "10.0.1.1")];
+        store.sync_plugin_hosts("px", "Lab", None, &one).unwrap();
+        let counts = store.sync_plugin_hosts("px", "Lab", None, &one).unwrap();
+        assert_eq!(counts, SyncCounts::default());
+    }
+
+    #[test]
+    fn sync_removes_only_own_hosts() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .sync_plugin_hosts(
+                "px",
+                "Lab",
+                None,
+                &[synced("1", "10.0.1.1"), synced("2", "10.0.1.2")],
+            )
+            .unwrap();
+        let group = group_hosts(&store, "Lab")[0].group_id;
+        let mut manual = Host {
+            label: "manual".into(),
+            address: "10.0.2.1".into(),
+            group_id: group,
+            ..Host::default()
+        };
+        store.save_host(&mut manual).unwrap();
+        // The user moves one synced host out of the group: no longer owned.
+        let mut moved = group_hosts(&store, "Lab")
+            .into_iter()
+            .find(|h| h.label == "vm-2")
+            .unwrap();
+        moved.group_id = None;
+        store.save_host(&mut moved).unwrap();
+
+        let counts = store.sync_plugin_hosts("px", "Lab", None, &[]).unwrap();
+        assert_eq!(
+            counts,
+            SyncCounts {
+                added: 0,
+                updated: 0,
+                removed: 1
+            }
+        );
+        let labels: Vec<String> = store
+            .hosts()
+            .unwrap()
+            .into_iter()
+            .map(|h| h.label)
+            .collect();
+        assert!(labels.contains(&"manual".to_string()), "{labels:?}");
+        assert!(labels.contains(&"vm-2".to_string()), "{labels:?}");
+        assert!(!labels.contains(&"vm-1".to_string()), "{labels:?}");
+    }
+
+    #[test]
+    fn sync_needs_unlocked_vault() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .set_vault_meta(&VaultMeta {
+                salt: vec![1],
+                check: vec![2],
+            })
+            .unwrap();
+        let err = store
+            .sync_plugin_hosts("px", "Lab", None, &[synced("1", "10.0.1.1")])
+            .unwrap_err();
+        assert!(err.to_string().contains("the vault is locked"), "{err}");
+        assert!(store.hosts().unwrap().is_empty());
+        assert!(store.groups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sync_names_are_sealed_and_plugin_removal_keeps_hosts() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_field_key([7; 32]).unwrap();
+        store.save_plugin(&record("px")).unwrap();
+        store
+            .sync_plugin_hosts("px", "Lab", None, &[synced("pve1/qemu/101", "10.0.1.1")])
+            .unwrap();
+        let raw: String = store
+            .conn
+            .query_row("SELECT entry_key FROM plugin_hosts", [], |r| r.get(0))
+            .unwrap();
+        assert!(raw.starts_with("enc1:"), "{raw}");
+        let raw: String = store
+            .conn
+            .query_row("SELECT name FROM plugin_groups", [], |r| r.get(0))
+            .unwrap();
+        assert!(raw.starts_with("enc1:"), "{raw}");
+        // Matching still works through the seal.
+        let counts = store
+            .sync_plugin_hosts("px", "Lab", None, &[synced("pve1/qemu/101", "10.0.1.1")])
+            .unwrap();
+        assert_eq!(counts, SyncCounts::default());
+
+        store.remove_plugin("px").unwrap();
+        let rows: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM plugin_hosts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        assert_eq!(store.hosts().unwrap().len(), 1);
+        assert_eq!(store.groups().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn plugin_kv_is_sealed_with_vault_key() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_field_key([7; 32]).unwrap();
+        store.set_plugin_kv("a", "k", Some("v")).unwrap();
+        let raw: String = store
+            .conn
+            .query_row("SELECT value FROM plugin_kv", [], |r| r.get(0))
+            .unwrap();
+        assert!(raw.starts_with("enc1:"), "{raw}");
+        assert_eq!(
+            store.plugin_kv("a").unwrap(),
+            vec![("k".to_string(), "v".to_string())]
+        );
+        store.set_plugin_kv("a", "k", None).unwrap();
+        assert!(store.plugin_kv("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn can_read_sealed_follows_vault() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store.can_read_sealed());
+        store
+            .set_vault_meta(&VaultMeta {
+                salt: vec![1],
+                check: vec![2],
+            })
+            .unwrap();
+        assert!(!store.can_read_sealed());
+        store.set_field_key([7; 32]).unwrap();
+        assert!(store.can_read_sealed());
+    }
 
     #[test]
     fn host_details_are_sealed_once_the_key_is_given() {
@@ -1245,6 +2044,34 @@ mod tests {
         );
         store.set_setting("theme", None).unwrap();
         assert_eq!(store.setting("theme").unwrap(), None);
+    }
+
+    #[test]
+    fn plugin_snippets_belong_to_the_plugin_until_removed() {
+        let store = Store::open_in_memory().unwrap();
+        let mut snippet = Snippet {
+            id: 0,
+            name: "up".into(),
+            body: "uptime".into(),
+            tags: Vec::new(),
+            package: "Test".into(),
+        };
+        store.add_plugin_snippet("dev.test", &mut snippet).unwrap();
+        assert!(
+            store
+                .plugin_snippets("dev.test")
+                .unwrap()
+                .contains(&snippet.id)
+        );
+        assert!(store.plugin_snippets("dev.other").unwrap().is_empty());
+        // The plugin goes; what it saved is the user's now.
+        store.remove_plugin("dev.test").unwrap();
+        assert!(store.plugin_snippets("dev.test").unwrap().is_empty());
+        assert_eq!(store.snippets().unwrap().len(), 1);
+        // A deleted snippet takes its row along.
+        store.add_plugin_snippet("dev.test", &mut snippet).unwrap();
+        store.delete_snippet(snippet.id).unwrap();
+        assert!(store.plugin_snippets("dev.test").unwrap().is_empty());
     }
 
     #[test]
