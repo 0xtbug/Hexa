@@ -1,8 +1,8 @@
 //! The operating system a host runs, as Termius shows it: a logo on the
 //! host's tile, found out after the first connection.
 
-use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -109,7 +109,10 @@ impl Os {
 
     /// The logo's asset path.
     pub fn logo(self) -> &'static str {
-        LOGOS.iter().find(|(os, _, _)| *os == self).map_or("os/linux.svg", |(_, path, _)| path)
+        LOGOS
+            .iter()
+            .find(|(os, _, _)| *os == self)
+            .map_or("os/linux.svg", |(_, path, _)| path)
     }
 
     /// The distribution's own color, behind its logo.
@@ -180,7 +183,8 @@ impl Os {
             Some(Os::Windows)
         } else if lower.contains("darwin") {
             Some(Os::MacOs)
-        } else if lower.contains("freebsd") || lower.contains("openbsd") || lower.contains("netbsd") {
+        } else if lower.contains("freebsd") || lower.contains("openbsd") || lower.contains("netbsd")
+        {
             Some(Os::FreeBsd)
         } else if lower.contains("linux") || field("ID").is_some() {
             Some(Os::Linux)
@@ -191,25 +195,101 @@ impl Os {
 }
 
 const LOGOS: &[(Os, &str, &[u8])] = &[
-    (Os::Ubuntu, "os/ubuntu.svg", include_bytes!("../assets/os/ubuntu.svg")),
-    (Os::Debian, "os/debian.svg", include_bytes!("../assets/os/debian.svg")),
-    (Os::Fedora, "os/fedora.svg", include_bytes!("../assets/os/fedora.svg")),
-    (Os::CentOs, "os/centos.svg", include_bytes!("../assets/os/centos.svg")),
-    (Os::RedHat, "os/redhat.svg", include_bytes!("../assets/os/redhat.svg")),
-    (Os::Rocky, "os/rocky.svg", include_bytes!("../assets/os/rocky.svg")),
-    (Os::Alma, "os/alma.svg", include_bytes!("../assets/os/alma.svg")),
-    (Os::Oracle, "os/oracle.svg", include_bytes!("../assets/os/oracle.svg")),
-    (Os::Arch, "os/arch.svg", include_bytes!("../assets/os/arch.svg")),
-    (Os::Alpine, "os/alpine.svg", include_bytes!("../assets/os/alpine.svg")),
-    (Os::OpenSuse, "os/opensuse.svg", include_bytes!("../assets/os/opensuse.svg")),
-    (Os::Kali, "os/kali.svg", include_bytes!("../assets/os/kali.svg")),
-    (Os::Mint, "os/mint.svg", include_bytes!("../assets/os/mint.svg")),
-    (Os::Raspbian, "os/raspbian.svg", include_bytes!("../assets/os/raspbian.svg")),
-    (Os::Amazon, "os/amazon.svg", include_bytes!("../assets/os/amazon.svg")),
-    (Os::FreeBsd, "os/freebsd.svg", include_bytes!("../assets/os/freebsd.svg")),
-    (Os::MacOs, "os/macos.svg", include_bytes!("../assets/os/macos.svg")),
-    (Os::Windows, "os/windows.svg", include_bytes!("../assets/os/windows.svg")),
-    (Os::Linux, "os/linux.svg", include_bytes!("../assets/os/linux.svg")),
+    (
+        Os::Ubuntu,
+        "os/ubuntu.svg",
+        include_bytes!("../assets/os/ubuntu.svg"),
+    ),
+    (
+        Os::Debian,
+        "os/debian.svg",
+        include_bytes!("../assets/os/debian.svg"),
+    ),
+    (
+        Os::Fedora,
+        "os/fedora.svg",
+        include_bytes!("../assets/os/fedora.svg"),
+    ),
+    (
+        Os::CentOs,
+        "os/centos.svg",
+        include_bytes!("../assets/os/centos.svg"),
+    ),
+    (
+        Os::RedHat,
+        "os/redhat.svg",
+        include_bytes!("../assets/os/redhat.svg"),
+    ),
+    (
+        Os::Rocky,
+        "os/rocky.svg",
+        include_bytes!("../assets/os/rocky.svg"),
+    ),
+    (
+        Os::Alma,
+        "os/alma.svg",
+        include_bytes!("../assets/os/alma.svg"),
+    ),
+    (
+        Os::Oracle,
+        "os/oracle.svg",
+        include_bytes!("../assets/os/oracle.svg"),
+    ),
+    (
+        Os::Arch,
+        "os/arch.svg",
+        include_bytes!("../assets/os/arch.svg"),
+    ),
+    (
+        Os::Alpine,
+        "os/alpine.svg",
+        include_bytes!("../assets/os/alpine.svg"),
+    ),
+    (
+        Os::OpenSuse,
+        "os/opensuse.svg",
+        include_bytes!("../assets/os/opensuse.svg"),
+    ),
+    (
+        Os::Kali,
+        "os/kali.svg",
+        include_bytes!("../assets/os/kali.svg"),
+    ),
+    (
+        Os::Mint,
+        "os/mint.svg",
+        include_bytes!("../assets/os/mint.svg"),
+    ),
+    (
+        Os::Raspbian,
+        "os/raspbian.svg",
+        include_bytes!("../assets/os/raspbian.svg"),
+    ),
+    (
+        Os::Amazon,
+        "os/amazon.svg",
+        include_bytes!("../assets/os/amazon.svg"),
+    ),
+    (
+        Os::FreeBsd,
+        "os/freebsd.svg",
+        include_bytes!("../assets/os/freebsd.svg"),
+    ),
+    (
+        Os::MacOs,
+        "os/macos.svg",
+        include_bytes!("../assets/os/macos.svg"),
+    ),
+    (
+        Os::Windows,
+        "os/windows.svg",
+        include_bytes!("../assets/os/windows.svg"),
+    ),
+    (
+        Os::Linux,
+        "os/linux.svg",
+        include_bytes!("../assets/os/linux.svg"),
+    ),
 ];
 
 /// The bytes of an `os/…` logo, for the app's asset source.
@@ -217,7 +297,10 @@ pub fn logo_asset(path: &str) -> Option<&'static [u8]> {
     if path == FOLDER {
         return Some(FOLDER_SVG);
     }
-    LOGOS.iter().find(|(_, p, _)| *p == path).map(|(_, _, bytes)| *bytes)
+    LOGOS
+        .iter()
+        .find(|(_, p, _)| *p == path)
+        .map(|(_, _, bytes)| *bytes)
 }
 
 /// A filled folder, for file lists; Lucide's folders are outlines only.
@@ -269,11 +352,17 @@ mod tests {
         let ubuntu = "PRETTY_NAME=\"Ubuntu 24.04 LTS\"\nID=ubuntu\nID_LIKE=debian\nLinux\n";
         assert_eq!(Os::detect(ubuntu), Some(Os::Ubuntu));
         assert_eq!(Os::detect("ID=\"pop\"\n"), Some(Os::Ubuntu));
-        assert_eq!(Os::detect("ID=\"weird\"\nID_LIKE=\"rhel centos fedora\"\n"), Some(Os::RedHat));
+        assert_eq!(
+            Os::detect("ID=\"weird\"\nID_LIKE=\"rhel centos fedora\"\n"),
+            Some(Os::RedHat)
+        );
         assert_eq!(Os::detect("ID=opensuse-leap\n"), Some(Os::OpenSuse));
         assert_eq!(Os::detect("FreeBSD\n"), Some(Os::FreeBsd));
         assert_eq!(Os::detect("Darwin\n"), Some(Os::MacOs));
-        assert_eq!(Os::detect("\r\nMicrosoft Windows [Version 10.0.20348]\r\n"), Some(Os::Windows));
+        assert_eq!(
+            Os::detect("\r\nMicrosoft Windows [Version 10.0.20348]\r\n"),
+            Some(Os::Windows)
+        );
         assert_eq!(Os::detect("Linux\n"), Some(Os::Linux));
         assert_eq!(Os::detect(""), None);
         for os in Os::ALL {

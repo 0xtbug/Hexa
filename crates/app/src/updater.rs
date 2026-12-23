@@ -66,7 +66,11 @@ impl Package {
         };
         let dir = exe.parent().unwrap_or(Path::new(""));
         if cfg!(windows) {
-            let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+            let stem = exe
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             if stem.contains("portable") || dir.join("data").is_dir() {
                 Self::WindowsPortable
             } else if dir.join("unins000.exe").is_file() {
@@ -84,7 +88,9 @@ impl Package {
             } else {
                 Self::Unknown
             }
-        } else if cfg!(target_os = "macos") && exe.to_string_lossy().contains(".app/Contents/MacOS/") {
+        } else if cfg!(target_os = "macos")
+            && exe.to_string_lossy().contains(".app/Contents/MacOS/")
+        {
             Self::MacApp
         } else {
             Self::Unknown
@@ -113,7 +119,10 @@ impl Package {
     /// Hexa puts the new version in place itself; otherwise the download
     /// is opened for the user to install.
     pub fn installs_itself(self) -> bool {
-        matches!(self, Self::WindowsSetup | Self::WindowsPortable | Self::AppImage | Self::Tarball)
+        matches!(
+            self,
+            Self::WindowsSetup | Self::WindowsPortable | Self::AppImage | Self::Tarball
+        )
     }
 }
 
@@ -124,7 +133,11 @@ pub enum Status {
     Checking,
     UpToDate,
     Available(Release),
-    Downloading { release: Release, done: u64, total: u64 },
+    Downloading {
+        release: Release,
+        done: u64,
+        total: u64,
+    },
     /// In place (or, on Windows, the installer waits): restart to use it.
     Ready(Release),
     /// A .deb or .dmg the user installs.
@@ -176,16 +189,20 @@ pub fn init(store: Rc<Store>, cx: &mut App) {
 }
 
 pub fn status(cx: &App) -> Status {
-    cx.try_global::<Updater>().map(|u| u.status.clone()).unwrap_or_default()
+    cx.try_global::<Updater>()
+        .map(|u| u.status.clone())
+        .unwrap_or_default()
 }
 
 pub fn package(cx: &App) -> Package {
-    cx.try_global::<Updater>().map_or(Package::Unknown, |u| u.package)
+    cx.try_global::<Updater>()
+        .map_or(Package::Unknown, |u| u.package)
 }
 
 /// "Check for updates": says what it found, even "up to date".
 pub fn check_now(cx: &mut App) {
-    cx.spawn(async move |cx: &mut AsyncApp| check(true, cx).await).detach();
+    cx.spawn(async move |cx: &mut AsyncApp| check(true, cx).await)
+        .detach();
 }
 
 /// Downloads and installs the version found by the last check.
@@ -197,7 +214,8 @@ pub fn install(cx: &mut App) {
         cx.open_url(&release.page);
         return;
     }
-    cx.spawn(async move |cx: &mut AsyncApp| download(release, true, cx).await).detach();
+    cx.spawn(async move |cx: &mut AsyncApp| download(release, true, cx).await)
+        .detach();
 }
 
 /// Opens the downloaded .deb or .dmg.
@@ -243,7 +261,9 @@ fn notify(notification: Notification, cx: &mut App) {
         return;
     };
     let notification = notification.id::<UpdateNotice>();
-    _ = window.update(cx, |_, window, cx| window.push_notification(notification, cx));
+    _ = window.update(cx, |_, window, cx| {
+        window.push_notification(notification, cx)
+    });
 }
 
 async fn check(manual: bool, cx: &mut AsyncApp) {
@@ -285,7 +305,10 @@ async fn check(manual: bool, cx: &mut AsyncApp) {
             set_status(Status::Failed(text.clone()), cx);
             if manual {
                 notify(
-                    Notification::error(text).title(hexa_i18n::t("Could not check for updates", "Gagal mengecek pembaruan")),
+                    Notification::error(text).title(hexa_i18n::t(
+                        "Could not check for updates",
+                        "Gagal mengecek pembaruan",
+                    )),
                     cx,
                 );
             }
@@ -334,7 +357,14 @@ async fn download(release: Release, manual: bool, cx: &mut AsyncApp) {
         if matches!(status(cx), Status::Downloading { .. } | Status::Ready(_)) {
             return None;
         }
-        set_status(Status::Downloading { release: release.clone(), done: 0, total: asset.size }, cx);
+        set_status(
+            Status::Downloading {
+                release: release.clone(),
+                done: 0,
+                total: asset.size,
+            },
+            cx,
+        );
         Some(package(cx))
     });
     let Some(package) = package else {
@@ -362,7 +392,8 @@ async fn download(release: Release, manual: bool, cx: &mut AsyncApp) {
         cx.background_executor().timer(PROGRESS_EVERY).await;
         let done = std::fs::metadata(&file).map_or(0, |m| m.len());
         cx.update(|cx| {
-            if let Status::Downloading { done: shown, .. } = &mut cx.global_mut::<Updater>().status {
+            if let Status::Downloading { done: shown, .. } = &mut cx.global_mut::<Updater>().status
+            {
                 *shown = done;
             }
             cx.refresh_windows();
@@ -387,7 +418,10 @@ async fn download(release: Release, manual: bool, cx: &mut AsyncApp) {
             let page = release.page.clone();
             notify(
                 Notification::error(text)
-                    .title(hexa_i18n::t("Could not install the update", "Gagal memasang pembaruan"))
+                    .title(hexa_i18n::t(
+                        "Could not install the update",
+                        "Gagal memasang pembaruan",
+                    ))
                     .action(move |_, _, cx| {
                         let page = page.clone();
                         Button::new("update-page")
@@ -561,7 +595,10 @@ fn fetch_latest(package: Package) -> Result<Release> {
         Ok(json) => parse_release(&json, suffix.as_deref()),
         // The API allows 60 calls an hour per address without a token;
         // the release page redirect has no such limit.
-        Err(err) if format!("{err:#}").contains("error: 403") || format!("{err:#}").contains("error: 429") => {
+        Err(err)
+            if format!("{err:#}").contains("error: 403")
+                || format!("{err:#}").contains("error: 429") =>
+        {
             let tag = fetch_latest_tag().context(err)?;
             Ok(release_from_tag(&tag, suffix.as_deref()))
         }
@@ -571,11 +608,21 @@ fn fetch_latest(package: Package) -> Result<Release> {
 
 fn fetch_json() -> Result<serde_json::Value> {
     let output = curl()
-        .args(["-fsSL", "--max-time", "30", "-H", "Accept: application/vnd.github+json", "-H"])
+        .args([
+            "-fsSL",
+            "--max-time",
+            "30",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+        ])
         .arg(format!("User-Agent: Hexa/{CURRENT}"))
         .arg(LATEST_URL)
         .output()
-        .context(hexa_i18n::t("curl is needed to check for updates", "curl dibutuhkan untuk mengecek pembaruan"))?;
+        .context(hexa_i18n::t(
+            "curl is needed to check for updates",
+            "curl dibutuhkan untuk mengecek pembaruan",
+        ))?;
     if !output.status.success() {
         return Err(curl_failed(&output));
     }
@@ -585,10 +632,21 @@ fn fetch_json() -> Result<serde_json::Value> {
 /// The latest tag, read from where the release page redirects.
 fn fetch_latest_tag() -> Result<String> {
     let output = curl()
-        .args(["-fsS", "--max-time", "30", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{redirect_url}"])
+        .args([
+            "-fsS",
+            "--max-time",
+            "30",
+            "-o",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+            "-w",
+            "%{redirect_url}",
+        ])
         .arg(RELEASES_PAGE)
         .output()
-        .context(hexa_i18n::t("curl is needed to check for updates", "curl dibutuhkan untuk mengecek pembaruan"))?;
+        .context(hexa_i18n::t(
+            "curl is needed to check for updates",
+            "curl dibutuhkan untuk mengecek pembaruan",
+        ))?;
     if !output.status.success() {
         return Err(curl_failed(&output));
     }
@@ -610,13 +668,19 @@ fn release_from_tag(tag: &str, suffix: Option<&str>) -> Release {
         page: format!("{REPOSITORY}/releases/tag/{tag}"),
         asset: suffix.map(|suffix| {
             let name = format!("hexa-{tag}{suffix}");
-            Asset { url: format!("{REPOSITORY}/releases/download/{tag}/{name}"), name, size: 0 }
+            Asset {
+                url: format!("{REPOSITORY}/releases/download/{tag}/{name}"),
+                name,
+                size: 0,
+            }
         }),
     }
 }
 
 fn parse_release(json: &serde_json::Value, suffix: Option<&str>) -> Result<Release> {
-    let tag = json["tag_name"].as_str().context("the release has no tag")?;
+    let tag = json["tag_name"]
+        .as_str()
+        .context("the release has no tag")?;
     let asset = suffix.and_then(|suffix| {
         json["assets"].as_array()?.iter().find_map(|asset| {
             let name = asset["name"].as_str()?;
@@ -632,7 +696,10 @@ fn parse_release(json: &serde_json::Value, suffix: Option<&str>) -> Result<Relea
     });
     Ok(Release {
         version: tag.trim_start_matches('v').to_owned(),
-        page: json["html_url"].as_str().unwrap_or(RELEASES_PAGE).to_owned(),
+        page: json["html_url"]
+            .as_str()
+            .unwrap_or(RELEASES_PAGE)
+            .to_owned(),
         asset,
     })
 }
@@ -643,7 +710,10 @@ fn curl_download(url: &str, file: &Path, size: u64) -> Result<()> {
         .arg(file)
         .arg(url)
         .output()
-        .context(hexa_i18n::t("curl is needed to download updates", "curl dibutuhkan untuk mengunduh pembaruan"))?;
+        .context(hexa_i18n::t(
+            "curl is needed to download updates",
+            "curl dibutuhkan untuk mengunduh pembaruan",
+        ))?;
     if !output.status.success() {
         _ = std::fs::remove_file(file);
         return Err(curl_failed(&output));
@@ -688,7 +758,9 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// Swaps the running binary (portable exe, AppImage, tarball) for the new one.
 fn install_in_place(package: Package, file: &Path) -> Result<()> {
     let target = match package {
-        Package::AppImage => PathBuf::from(std::env::var_os("APPIMAGE").context("APPIMAGE is not set")?),
+        Package::AppImage => {
+            PathBuf::from(std::env::var_os("APPIMAGE").context("APPIMAGE is not set")?)
+        }
         _ => std::env::current_exe()?,
     };
     let new_binary = if package == Package::Tarball {
@@ -733,8 +805,15 @@ fn extract_tarball(file: &Path) -> Result<PathBuf> {
     _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     let mut command = Command::new("tar");
-    command.arg("-xzf").arg(file).arg("-C").arg(&dir).stdin(Stdio::null());
-    let output = command.output().context("tar is needed to unpack the update")?;
+    command
+        .arg("-xzf")
+        .arg(file)
+        .arg("-C")
+        .arg(&dir)
+        .stdin(Stdio::null());
+    let output = command
+        .output()
+        .context("tar is needed to unpack the update")?;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -753,7 +832,11 @@ fn run_setup(setup: &Path, relaunch: bool) -> Result<()> {
     }
     let exe = std::env::current_exe()?;
     let per_user = std::env::var_os("LOCALAPPDATA").is_some_and(|local| exe.starts_with(local));
-    let scope = if per_user { "/CURRENTUSER" } else { "/ALLUSERS" };
+    let scope = if per_user {
+        "/CURRENTUSER"
+    } else {
+        "/ALLUSERS"
+    };
     let mut script = format!(
         "$ErrorActionPreference = 'SilentlyContinue'\r\n\
          Wait-Process -Id {pid} -Timeout 60\r\n\
@@ -768,7 +851,14 @@ fn run_setup(setup: &Path, relaunch: bool) -> Result<()> {
     std::fs::write(&path, script)?;
     let mut command = Command::new("powershell.exe");
     command
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
         .arg(&path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -781,7 +871,10 @@ fn run_setup(setup: &Path, relaunch: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings GPUI's own `test` attribute in.
-    use super::{CURRENT, Package, fetch_json, fetch_latest, fetch_latest_tag, is_newer, parse_release, release_from_tag};
+    use super::{
+        CURRENT, Package, fetch_json, fetch_latest, fetch_latest_tag, is_newer, parse_release,
+        release_from_tag,
+    };
 
     #[test]
     fn compares_versions() {
@@ -818,26 +911,57 @@ mod tests {
     #[test]
     #[ignore = "needs the network"]
     fn checks_the_real_latest_release() {
-        let kinds = [Package::WindowsSetup, Package::WindowsPortable, Package::AppImage, Package::Tarball, Package::Deb, Package::MacApp];
+        let kinds = [
+            Package::WindowsSetup,
+            Package::WindowsPortable,
+            Package::AppImage,
+            Package::Tarball,
+            Package::Deb,
+            Package::MacApp,
+        ];
         // The tag route works whatever the API's hourly limit says.
         let tag = fetch_latest_tag().unwrap();
-        let from_tag: Vec<_> = kinds.iter().map(|k| release_from_tag(&tag, k.asset_suffix().as_deref())).collect();
+        let from_tag: Vec<_> = kinds
+            .iter()
+            .map(|k| release_from_tag(&tag, k.asset_suffix().as_deref()))
+            .collect();
         match fetch_json() {
             Ok(json) => {
                 for (kind, guessed) in kinds.iter().zip(&from_tag) {
                     let release = parse_release(&json, kind.asset_suffix().as_deref()).unwrap();
-                    let asset = release.asset.as_ref().expect("an asset for every package kind");
+                    let asset = release
+                        .asset
+                        .as_ref()
+                        .expect("an asset for every package kind");
                     println!("{kind:?}: {} ({} bytes)", asset.name, asset.size);
                     assert_eq!(release.version, guessed.version);
-                    assert_eq!(asset.url, guessed.asset.as_ref().unwrap().url, "the tag route finds the same file");
+                    assert_eq!(
+                        asset.url,
+                        guessed.asset.as_ref().unwrap().url,
+                        "the tag route finds the same file"
+                    );
                 }
             }
             Err(err) => println!("API unavailable ({err:#}); checked the tag route only"),
         }
         let release = fetch_latest(Package::WindowsSetup).unwrap();
-        let verdict = if is_newer(&release.version, CURRENT) { "update available" } else { "up to date" };
+        let verdict = if is_newer(&release.version, CURRENT) {
+            "update available"
+        } else {
+            "up to date"
+        };
         println!("latest {} vs running {CURRENT}: {verdict}", release.version);
-        println!("as 0.0.1: {}", if is_newer(&release.version, "0.0.1") { "update available" } else { "up to date" });
-        assert!(is_newer(&release.version, "0.0.1"), "an older build sees an update");
+        println!(
+            "as 0.0.1: {}",
+            if is_newer(&release.version, "0.0.1") {
+                "update available"
+            } else {
+                "up to date"
+            }
+        );
+        assert!(
+            is_newer(&release.version, "0.0.1"),
+            "an older build sees an update"
+        );
     }
 }

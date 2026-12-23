@@ -104,7 +104,13 @@ impl RunForm {
             .iter()
             .find(|(_, input)| input.read(cx).value().trim().is_empty());
         self.error = if let Some((name, _)) = empty {
-            Some(hexa_i18n::tf!("Enter a value for {{{{{name}}}}}", "Isi nilai untuk {{{{{name}}}}}").into())
+            Some(
+                hexa_i18n::tf!(
+                    "Enter a value for {{{{{name}}}}}",
+                    "Isi nilai untuk {{{{{name}}}}}"
+                )
+                .into(),
+            )
         } else if self.chosen.is_empty() {
             Some(hexa_i18n::t("Pick at least one session", "Pilih minimal satu sesi").into())
         } else {
@@ -184,22 +190,17 @@ impl Render for RunForm {
                             .child(hexa_i18n::t("Run in", "Jalankan di")),
                     )
                     .when(self.targets.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(hexa_i18n::t("No open sessions. Open an SSH session or a local terminal first.", "Belum ada sesi terbuka. Buka sesi SSH atau terminal lokal dulu.")),
-                        )
+                        this.child(div().text_sm().text_color(theme.muted_foreground).child(
+                            hexa_i18n::t(
+                                "No open sessions. Open an SSH session or a local terminal first.",
+                                "Belum ada sesi terbuka. Buka sesi SSH atau terminal lokal dulu.",
+                            ),
+                        ))
                     })
                     .children(targets),
             )
             .when_some(self.error.clone(), |this, error| {
-                this.child(
-                    h_flex()
-                        .text_sm()
-                        .text_color(theme.danger)
-                        .child(error),
-                )
+                this.child(h_flex().text_sm().text_color(theme.danger).child(error))
             })
     }
 }

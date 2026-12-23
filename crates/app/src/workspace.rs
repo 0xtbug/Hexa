@@ -1,31 +1,36 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use crate::logs::{LogsEvent, LogsView};
+use crate::status_bar::{StatusBar, StatusBarEvent};
+use futures::StreamExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::Selectable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{Disableable as _, 
-    ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex,
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex,
     scroll::ScrollableElement as _, v_flex,
 };
-use gpui_kit::assets::IconName;
-use futures::StreamExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_forwarding::{Forwarder, ForwardingEvent, ForwardingView};
 use hexa_hosts::{HostsEvent, HostsView, ImportSource};
-use hexa_settings::{BackupRequest, KeyCommand, SettingsEvent, SettingsView};
-use hexa_terminal::{FONT_SIZES, SCHEMES, Scheme, TerminalStyle};
-use hexa_snippets::{RunForm, RunTarget, SnippetsEvent, SnippetsView, variables};
-use hexa_theme::Appearance;
+use hexa_plugin_host::{
+    DecorLayer, Level, MenuPlace, PluginCommand, PluginHost, PluginHostEvent, PluginsView,
+    SessionInfo,
+};
 use hexa_session::{Auth, ConnectParams, Connection, Login, SessionEvent, WeakConnection};
+use hexa_settings::{BackupRequest, KeyCommand, RunPluginCommand, SettingsEvent, SettingsView};
 use hexa_sftp::{ConnectHost, PickHost, PickerHost, SftpPanel};
+use hexa_snippets::{RunForm, RunTarget, SnippetsEvent, SnippetsView, variables};
 use hexa_store::{HistoryEntry, Host, Store};
-use crate::logs::{LogsEvent, LogsView};
+use hexa_terminal::{FONT_SIZES, Scheme, TerminalStyle};
 use hexa_terminal::{TerminalEvent, TerminalView};
+use hexa_theme::Appearance;
 use hexa_vault::{Secret, Vault, VaultEvent, VaultView};
 use zeroize::Zeroizing;
 
@@ -33,9 +38,10 @@ use crate::known_hosts::{KnownHostsView, verify_host_key};
 use crate::layout::{Dir, Group, Layout};
 use crate::login::{LoginForm, LoginFormEvent};
 use crate::panels::{SectionPanel, TerminalPanel};
+use crate::plugin_terminal::PluginTerminal;
 use crate::section::Section;
-use crate::templates::{self, Plan};
 use crate::ssh::{HostOptions, SavedLogin, SshConnected, SshPanel, SshPanelEvent, SshState};
+use crate::templates::{self, Plan};
 
 actions!(
     hexa,
@@ -56,6 +62,10 @@ actions!(
         CloseTab,
         CloseWindow,
         ShowAbout,
+        FocusSessionLeft,
+        FocusSessionRight,
+        FocusSessionUp,
+        FocusSessionDown,
         GoToTab1,
         GoToTab2,
         GoToTab3,
@@ -93,7 +103,11 @@ fn tab_number(action: &dyn Action) -> Option<usize> {
 /// elsewhere (where Cmd-like keys are taken by the system).
 macro_rules! primary {
     ($key:literal) => {
-        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
     };
 }
 
@@ -101,33 +115,191 @@ macro_rules! primary {
 /// G-2). The keymap is built from this list and the user's overrides.
 pub fn key_commands() -> Vec<KeyCommand> {
     vec![
-        KeyCommand::new(OpenPalette, ("Command palette", "Palet perintah"), ("General", "Umum"), primary!("k")),
-        KeyCommand::new(NewTab, ("New tab", "Tab baru"), ("Session", "Sesi"), primary!("t")),
-        KeyCommand::new(CloseTab, ("Close tab", "Tutup tab"), ("Tabs", "Tab"), if cfg!(target_os = "macos") { "cmd-w" } else { "" }),
-        KeyCommand::new(CloseWindow, ("Close window", "Tutup jendela"), ("Tabs", "Tab"), if cfg!(target_os = "macos") { "cmd-shift-w" } else { "" }),
+        KeyCommand::new(
+            OpenPalette,
+            ("Command palette", "Palet perintah"),
+            ("General", "Umum"),
+            primary!("k"),
+        ),
+        KeyCommand::new(
+            NewTab,
+            ("New tab", "Tab baru"),
+            ("Session", "Sesi"),
+            primary!("t"),
+        ),
+        KeyCommand::new(
+            CloseTab,
+            ("Close tab", "Tutup tab"),
+            ("Tabs", "Tab"),
+            if cfg!(target_os = "macos") {
+                "cmd-w"
+            } else {
+                ""
+            },
+        ),
+        KeyCommand::new(
+            CloseWindow,
+            ("Close window", "Tutup jendela"),
+            ("Tabs", "Tab"),
+            if cfg!(target_os = "macos") {
+                "cmd-shift-w"
+            } else {
+                ""
+            },
+        ),
+        KeyCommand::new(
+            FocusSessionLeft,
+            ("Focus session to the left", "Fokus ke sesi kiri"),
+            ("Session", "Sesi"),
+            "ctrl-shift-left",
+        ),
+        KeyCommand::new(
+            FocusSessionRight,
+            ("Focus session to the right", "Fokus ke sesi kanan"),
+            ("Session", "Sesi"),
+            "ctrl-shift-right",
+        ),
+        KeyCommand::new(
+            FocusSessionUp,
+            ("Focus session above", "Fokus ke sesi atas"),
+            ("Session", "Sesi"),
+            "ctrl-shift-up",
+        ),
+        KeyCommand::new(
+            FocusSessionDown,
+            ("Focus session below", "Fokus ke sesi bawah"),
+            ("Session", "Sesi"),
+            "ctrl-shift-down",
+        ),
         // No default: Ctrl+S is "save" in nano and other terminal programs.
-        KeyCommand::new(SaveWorkspace, ("Save tab as workspace template", "Simpan tab sebagai template workspace"), ("Session", "Sesi"), ""),
-        KeyCommand::new(OpenLocalTerminal, ("Open local terminal", "Buka terminal lokal"), ("Session", "Sesi"), primary!("shift-t")),
-        KeyCommand::new(OpenSftp, ("Open SFTP for this session", "Buka SFTP untuk sesi ini"), ("Session", "Sesi"), primary!("shift-s")),
-        KeyCommand::new(ToggleSidebar, ("Collapse or expand sidebar", "Ciutkan/lebarkan sidebar"), ("Appearance", "Tampilan"), primary!("shift-b")),
-        KeyCommand::new(ToggleTheme, ("Switch light/dark theme", "Ganti tema terang/gelap"), ("Appearance", "Tampilan"), ""),
-        KeyCommand::new(ShowHosts, ("Go to Hosts", "Buka Hosts"), ("Navigation", "Navigasi"), ""),
-        KeyCommand::new(ShowVault, ("Go to Keychain", "Buka Keychain"), ("Navigation", "Navigasi"), ""),
-        KeyCommand::new(ShowSnippets, ("Go to Snippets", "Buka Snippets"), ("Navigation", "Navigasi"), ""),
-        KeyCommand::new(ShowForwarding, ("Go to Port Forwarding", "Buka Port Forwarding"), ("Navigation", "Navigasi"), ""),
-        KeyCommand::new(ShowKnownHosts, ("Go to Known Hosts", "Buka Known Hosts"), ("Navigation", "Navigasi"), ""),
-        KeyCommand::new(ShowSettings, ("Go to Settings", "Buka Pengaturan"), ("Navigation", "Navigasi"), primary!(",")),
-        KeyCommand::new(GoToTab1, ("Go to tab 1", "Ke tab 1"), ("Tabs", "Tab"), primary!("1")),
-        KeyCommand::new(GoToTab2, ("Go to tab 2", "Ke tab 2"), ("Tabs", "Tab"), primary!("2")),
-        KeyCommand::new(GoToTab3, ("Go to tab 3", "Ke tab 3"), ("Tabs", "Tab"), primary!("3")),
-        KeyCommand::new(GoToTab4, ("Go to tab 4", "Ke tab 4"), ("Tabs", "Tab"), primary!("4")),
-        KeyCommand::new(GoToTab5, ("Go to tab 5", "Ke tab 5"), ("Tabs", "Tab"), primary!("5")),
-        KeyCommand::new(GoToTab6, ("Go to tab 6", "Ke tab 6"), ("Tabs", "Tab"), primary!("6")),
-        KeyCommand::new(GoToTab7, ("Go to tab 7", "Ke tab 7"), ("Tabs", "Tab"), primary!("7")),
-        KeyCommand::new(GoToTab8, ("Go to tab 8", "Ke tab 8"), ("Tabs", "Tab"), primary!("8")),
-        KeyCommand::new(GoToTab9, ("Go to tab 9", "Ke tab 9"), ("Tabs", "Tab"), primary!("9")),
+        KeyCommand::new(
+            SaveWorkspace,
+            (
+                "Save tab as workspace template",
+                "Simpan tab sebagai template workspace",
+            ),
+            ("Session", "Sesi"),
+            "",
+        ),
+        KeyCommand::new(
+            OpenLocalTerminal,
+            ("Open local terminal", "Buka terminal lokal"),
+            ("Session", "Sesi"),
+            primary!("shift-t"),
+        ),
+        KeyCommand::new(
+            OpenSftp,
+            ("Open SFTP for this session", "Buka SFTP untuk sesi ini"),
+            ("Session", "Sesi"),
+            primary!("shift-s"),
+        ),
+        KeyCommand::new(
+            ToggleSidebar,
+            ("Collapse or expand sidebar", "Ciutkan/lebarkan sidebar"),
+            ("Appearance", "Tampilan"),
+            primary!("shift-b"),
+        ),
+        KeyCommand::new(
+            ToggleTheme,
+            ("Switch light/dark theme", "Ganti tema terang/gelap"),
+            ("Appearance", "Tampilan"),
+            "",
+        ),
+        KeyCommand::new(
+            ShowHosts,
+            ("Go to Hosts", "Buka Hosts"),
+            ("Navigation", "Navigasi"),
+            "",
+        ),
+        KeyCommand::new(
+            ShowVault,
+            ("Go to Keychain", "Buka Keychain"),
+            ("Navigation", "Navigasi"),
+            "",
+        ),
+        KeyCommand::new(
+            ShowSnippets,
+            ("Go to Snippets", "Buka Snippets"),
+            ("Navigation", "Navigasi"),
+            "",
+        ),
+        KeyCommand::new(
+            ShowForwarding,
+            ("Go to Port Forwarding", "Buka Port Forwarding"),
+            ("Navigation", "Navigasi"),
+            "",
+        ),
+        KeyCommand::new(
+            ShowKnownHosts,
+            ("Go to Known Hosts", "Buka Known Hosts"),
+            ("Navigation", "Navigasi"),
+            "",
+        ),
+        KeyCommand::new(
+            ShowSettings,
+            ("Go to Settings", "Buka Pengaturan"),
+            ("Navigation", "Navigasi"),
+            primary!(","),
+        ),
+        KeyCommand::new(
+            GoToTab1,
+            ("Go to tab 1", "Ke tab 1"),
+            ("Tabs", "Tab"),
+            primary!("1"),
+        ),
+        KeyCommand::new(
+            GoToTab2,
+            ("Go to tab 2", "Ke tab 2"),
+            ("Tabs", "Tab"),
+            primary!("2"),
+        ),
+        KeyCommand::new(
+            GoToTab3,
+            ("Go to tab 3", "Ke tab 3"),
+            ("Tabs", "Tab"),
+            primary!("3"),
+        ),
+        KeyCommand::new(
+            GoToTab4,
+            ("Go to tab 4", "Ke tab 4"),
+            ("Tabs", "Tab"),
+            primary!("4"),
+        ),
+        KeyCommand::new(
+            GoToTab5,
+            ("Go to tab 5", "Ke tab 5"),
+            ("Tabs", "Tab"),
+            primary!("5"),
+        ),
+        KeyCommand::new(
+            GoToTab6,
+            ("Go to tab 6", "Ke tab 6"),
+            ("Tabs", "Tab"),
+            primary!("6"),
+        ),
+        KeyCommand::new(
+            GoToTab7,
+            ("Go to tab 7", "Ke tab 7"),
+            ("Tabs", "Tab"),
+            primary!("7"),
+        ),
+        KeyCommand::new(
+            GoToTab8,
+            ("Go to tab 8", "Ke tab 8"),
+            ("Tabs", "Tab"),
+            primary!("8"),
+        ),
+        KeyCommand::new(
+            GoToTab9,
+            ("Go to tab 9", "Ke tab 9"),
+            ("Tabs", "Tab"),
+            primary!("9"),
+        ),
     ]
 }
+
+mod plugin_pages;
+mod plugin_ui;
 
 /// What a connection to a host is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,7 +385,12 @@ impl Render for DraggedDivider {
 fn side_of(bounds: Bounds<Pixels>, at: Point<Pixels>) -> Dir {
     let x = f32::from(at.x - bounds.origin.x) / f32::from(bounds.size.width).max(1.);
     let y = f32::from(at.y - bounds.origin.y) / f32::from(bounds.size.height).max(1.);
-    let sides = [(x, Dir::Left), (1. - x, Dir::Right), (y, Dir::Up), (1. - y, Dir::Down)];
+    let sides = [
+        (x, Dir::Left),
+        (1. - x, Dir::Right),
+        (y, Dir::Up),
+        (1. - y, Dir::Down),
+    ];
     sides
         .into_iter()
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -235,6 +412,8 @@ enum SessionTab {
     Local(Entity<TerminalPanel>),
     /// The serial form, then its console.
     Serial(Entity<crate::serial::SerialPage>),
+    /// A terminal a plugin opened.
+    Plugin(Entity<PluginTerminal>),
 }
 
 impl SessionTab {
@@ -243,6 +422,7 @@ impl SessionTab {
             Self::Ssh(panel) => panel.entity_id(),
             Self::Local(panel) => panel.entity_id(),
             Self::Serial(page) => page.entity_id(),
+            Self::Plugin(panel) => panel.entity_id(),
         }
     }
 
@@ -251,6 +431,7 @@ impl SessionTab {
             Self::Ssh(panel) => panel.clone().into(),
             Self::Local(panel) => panel.clone().into(),
             Self::Serial(page) => page.clone().into(),
+            Self::Plugin(panel) => panel.clone().into(),
         }
     }
 
@@ -259,6 +440,7 @@ impl SessionTab {
             Self::Ssh(panel) => panel.read(cx).label(),
             Self::Local(panel) => panel.read(cx).label(cx),
             Self::Serial(page) => page.read(cx).label(),
+            Self::Plugin(panel) => panel.read(cx).label(),
         }
     }
 
@@ -267,14 +449,17 @@ impl SessionTab {
             Self::Ssh(panel) => panel.read(cx).subtitle(),
             Self::Local(_) => hexa_i18n::t("local", "lokal").into(),
             Self::Serial(page) => page.read(cx).subtitle(cx),
+            Self::Plugin(panel) => panel.read(cx).subtitle(),
         }
     }
 
     fn again(&self, cx: &App) -> Option<Again> {
         match self {
-            Self::Ssh(panel) => Some(panel.read(cx).host_id()).filter(|id| *id > 0).map(Again::Host),
+            Self::Ssh(panel) => Some(panel.read(cx).host_id())
+                .filter(|id| *id > 0)
+                .map(Again::Host),
             Self::Local(_) => Some(Again::Local),
-            Self::Serial(_) => None,
+            Self::Serial(_) | Self::Plugin(_) => None,
         }
     }
 
@@ -283,6 +468,7 @@ impl SessionTab {
             Self::Ssh(panel) => Focusable::focus_handle(panel.read(cx), cx),
             Self::Local(panel) => Focusable::focus_handle(panel.read(cx), cx),
             Self::Serial(page) => Focusable::focus_handle(page.read(cx), cx),
+            Self::Plugin(panel) => Focusable::focus_handle(panel.read(cx), cx),
         }
     }
 
@@ -291,6 +477,7 @@ impl SessionTab {
             Self::Ssh(panel) => Some(panel.read(cx).terminal()),
             Self::Local(panel) => panel.read(cx).terminal(),
             Self::Serial(page) => page.read(cx).panel().map(|p| p.read(cx).terminal()),
+            Self::Plugin(panel) => Some(panel.read(cx).terminal()),
         }
     }
 
@@ -302,6 +489,7 @@ impl SessionTab {
                 _ => SshState::Closed,
             },
             Self::Serial(page) => page.read(cx).state(cx),
+            Self::Plugin(panel) => panel.read(cx).state(cx),
         }
     }
 
@@ -327,6 +515,7 @@ impl SessionTab {
             },
             Self::Local(_) => IconName::SquareTerminal,
             Self::Serial(_) => IconName::Usb,
+            Self::Plugin(_) => IconName::Puzzle,
         }
     }
 }
@@ -340,6 +529,8 @@ enum ActiveTab {
     NewTab,
     /// Version, platform, data folder, and links.
     About,
+    /// A plugin's own tab, by [`plugin_pages::PluginTab::key`].
+    Plugin(u32),
     Session(EntityId),
 }
 
@@ -349,6 +540,8 @@ enum SideTab {
     Find,
     Snippets,
     Themes,
+    /// Plugin panels; offered only while a plugin shows one.
+    Plugins,
 }
 
 const SCHEME_KEY: &str = "terminal.scheme";
@@ -359,8 +552,20 @@ const FONT_FAMILY_KEY: &str = "terminal.font_family";
 /// picker (font files do not say so in a way GPUI exposes).
 fn mono_fonts(cx: &App) -> Vec<SharedString> {
     const HINTS: [&str; 14] = [
-        "mono", "code", "consol", "courier", "cascadia", "fira", "jetbrains", "hack", "menlo",
-        "iosevka", "inconsolata", "lucida console", "terminal", "nerd font",
+        "mono",
+        "code",
+        "consol",
+        "courier",
+        "cascadia",
+        "fira",
+        "jetbrains",
+        "hack",
+        "menlo",
+        "iosevka",
+        "inconsolata",
+        "lucida console",
+        "terminal",
+        "nerd font",
     ];
     let mut names: Vec<SharedString> = cx
         .text_system()
@@ -388,8 +593,14 @@ pub struct Workspace {
     vault_view: Option<Entity<VaultView>>,
     sections: HashMap<Section, Entity<SectionPanel>>,
     active: Section,
+    /// The plugin's page in front instead of `active`: plugin and tab id.
+    plugin_page: Option<(String, String)>,
+    /// `active` shows Hexa's page even if a plugin replaces it.
+    own_page: bool,
     /// Every open session, whichever tab it sits in.
     tabs: Vec<SessionTab>,
+    /// Following the sessions' terminals, by terminal.
+    listening: HashMap<EntityId, Subscription>,
     /// The title-bar tabs and how their sessions are laid out.
     groups: Vec<Group>,
     next_group: u64,
@@ -438,7 +649,70 @@ pub struct Workspace {
     live: HashMap<i64, WeakConnection>,
     /// A host waiting for the vault to unlock before it can connect.
     pending_connect: Option<(i64, Purpose)>,
+    /// The plugin host, shared by every window.
+    plugins: Entity<PluginHost>,
+    /// Plugin decorations drawn over this window.
+    decor_layer: Entity<DecorLayer>,
+    status_bar: Entity<StatusBar>,
+    /// The plugin whose panel the Plugins side tab shows; `None` shows the
+    /// first.
+    /// The plugin panel picked in the side tab: plugin id and panel id.
+    plugin_panel: Option<(String, String)>,
+    /// The state of plugins' fields and dropdowns, by plugin and widget id.
+    plugin_inputs: HashMap<(String, String), (plugin_pages::Field, Subscription)>,
+    /// The plugins' tabs open in this window, in title bar order.
+    plugin_tabs: Vec<plugin_pages::PluginTab>,
+    /// The last key given to a plugin tab.
+    plugin_tab_key: u32,
+    /// What this window last told the plugins about its sessions; cleared
+    /// when the window becomes active so it tells them again.
+    plugin_sessions_sent: Option<(Option<u64>, Vec<SessionInfo>)>,
+    /// Failed sessions the plugins were told about, with the reason, until
+    /// the session tries again.
+    plugin_failures_sent: HashMap<u64, String>,
+    /// The plugin commands `commands` was built from.
+    plugin_commands: Vec<PluginCommand>,
+    snippets_view: Option<Entity<SnippetsView>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The one plugin host for the whole app.
+struct PluginsGlobal(Entity<PluginHost>);
+
+impl Global for PluginsGlobal {}
+
+/// The app's plugin host, started with the first window.
+fn plugin_host(store: &Rc<Store>, cx: &mut App) -> Entity<PluginHost> {
+    if let Some(global) = cx.try_global::<PluginsGlobal>() {
+        return global.0.clone();
+    }
+    // The store already opened in this folder, so it exists.
+    let data_dir = hexa_store::data_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let store = store.clone();
+    let host = cx.new(|cx| {
+        let mut host = PluginHost::new(store.clone(), data_dir, cx);
+        host.set_animations(hexa_settings::animations(&store), cx);
+        host.start_updates(cx);
+        host
+    });
+    // Once for the app; each window then repaints itself.
+    cx.subscribe(&host, |host, event: &PluginHostEvent, cx| {
+        if let PluginHostEvent::CustomChanged = event {
+            plugin_ui::apply_custom(&host, cx);
+        }
+    })
+    .detach();
+    cx.set_global(PluginsGlobal(host.clone()));
+    host
+}
+
+fn notification(level: Level, text: String) -> Notification {
+    match level {
+        Level::Info => Notification::info(text),
+        Level::Success => Notification::success(text),
+        Level::Warning => Notification::warning(text),
+        Level::Error => Notification::error(text),
+    }
 }
 
 impl Workspace {
@@ -459,6 +733,9 @@ impl Workspace {
         let hosts = cx.new(|cx| HostsView::new(store.clone(), vault.clone(), window, cx));
         let forwarder = cx.new(|_| Forwarder::new());
         let commands = Rc::new(key_commands());
+        let plugins = plugin_host(&store, cx);
+        let decor_layer = cx.new(|cx| DecorLayer::new(plugins.clone(), cx));
+        let status_bar = cx.new(|cx| StatusBar::new(plugins.clone(), cx));
         hexa_settings::apply_keymap(&commands, &store, cx);
         crate::menus::sync(cx);
         hexa_theme::apply(hexa_settings::appearance(&store), Some(window), cx);
@@ -488,6 +765,19 @@ impl Workspace {
                 HostsEvent::OpenSftp(id) => this.connect_host(*id, Purpose::Sftp, window, cx),
                 HostsEvent::OpenLocalTerminal => this.open_terminal(window, cx),
                 HostsEvent::OpenSerial => this.open_serial(window, cx),
+                HostsEvent::Selected(id) => {
+                    this.plugins.update(cx, |p, _| p.set_selected_host(*id));
+                }
+                HostsEvent::Extra { host, owner, item } => {
+                    let pick = hexa_plugin_host::MenuPick {
+                        id: item.clone(),
+                        place: MenuPlace::Host,
+                        host: Some(*host as u64),
+                        session: None,
+                        files: Vec::new(),
+                    };
+                    this.plugins.read(cx).menu_picked(owner, pick);
+                }
                 HostsEvent::QuickConnect(login) => {
                     let host = Host {
                         label: match &login.username {
@@ -498,16 +788,53 @@ impl Workspace {
                         port: login.port,
                         ..Default::default()
                     };
-                    this.prompt_login(host, login.username.clone(), None, Purpose::Shell, window, cx);
+                    this.prompt_login(
+                        host,
+                        login.username.clone(),
+                        None,
+                        Purpose::Shell,
+                        window,
+                        cx,
+                    );
                 }
             }),
             cx.subscribe_in(&vault, window, |this, vault, _: &VaultEvent, window, cx| {
-                if vault.read(cx).is_unlocked()
-                    && let Some((id, purpose)) = this.pending_connect.take()
-                {
-                    this.connect_host(id, purpose, window, cx);
+                if vault.read(cx).is_unlocked() {
+                    this.plugins.update(cx, |p, _| p.vault_unlocked());
+                    if let Some((id, purpose)) = this.pending_connect.take() {
+                        this.connect_host(id, purpose, window, cx);
+                    }
                 }
                 cx.notify();
+            }),
+            // Plugin notifications and dialogs show in the window the user
+            // is looking at.
+            cx.subscribe_in(
+                &plugins,
+                window,
+                |this, _, event: &PluginHostEvent, window, cx| {
+                    this.on_plugin_event(event, window, cx)
+                },
+            ),
+            cx.observe(&plugins, |this, _, cx| {
+                this.sync_plugin_commands(cx);
+                this.sync_host_menu(cx);
+                this.sync_sftp_menu(cx);
+                cx.notify();
+            }),
+            cx.subscribe(
+                &status_bar,
+                |this, _, event: &StatusBarEvent, cx| match event {
+                    StatusBarEvent::OpenPanel(plugin, panel) => {
+                        this.open_plugin_panel(plugin.clone(), panel.clone(), cx)
+                    }
+                },
+            ),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.plugin_sessions_sent = None;
+                    cx.notify();
+                }
             }),
             cx.observe(&forwarder, |_, _, cx| cx.notify()),
             // "Ikuti sistem" follows the OS while the app runs.
@@ -519,19 +846,24 @@ impl Workspace {
         ];
 
         let find = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(hexa_i18n::t("Search terminal", "Cari di terminal"))
+            InputState::new(window, cx)
+                .placeholder(hexa_i18n::t("Search terminal", "Cari di terminal"))
         });
-        cx.subscribe_in(&find, window, |this, _, event: &InputEvent, _, cx| match event {
-            // Typing starts over from the newest output.
-            InputEvent::Change => {
-                if let Some(terminal) = this.front_terminal(cx) {
-                    terminal.update(cx, |t, cx| t.clear_find(cx));
+        cx.subscribe_in(
+            &find,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                // Typing starts over from the newest output.
+                InputEvent::Change => {
+                    if let Some(terminal) = this.front_terminal(cx) {
+                        terminal.update(cx, |t, cx| t.clear_find(cx));
+                    }
+                    this.find_next(true, cx);
                 }
-                this.find_next(true, cx);
-            }
-            InputEvent::PressEnter { shift, .. } => this.find_next(!shift, cx),
-            _ => {}
-        })
+                InputEvent::PressEnter { shift, .. } => this.find_next(!shift, cx),
+                _ => {}
+            },
+        )
         .detach();
         let side_snippet_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(hexa_i18n::t("Search snippets", "Cari snippet"))
@@ -558,7 +890,10 @@ impl Workspace {
             vault_view: None,
             sections: HashMap::from([(Section::Hosts, hosts_panel)]),
             active: Section::Hosts,
+            plugin_page: None,
+            own_page: false,
             tabs: Vec::new(),
+            listening: HashMap::new(),
             groups: Vec::new(),
             next_group: 0,
             drop_hint: None,
@@ -587,6 +922,17 @@ impl Workspace {
             forwarder,
             live: HashMap::new(),
             pending_connect: None,
+            plugins,
+            decor_layer,
+            status_bar,
+            plugin_panel: None,
+            plugin_tabs: Vec::new(),
+            plugin_tab_key: 0,
+            plugin_inputs: HashMap::new(),
+            plugin_sessions_sent: None,
+            plugin_failures_sent: HashMap::new(),
+            plugin_commands: Vec::new(),
+            snippets_view: None,
             _subscriptions: subscriptions,
         }
     }
@@ -609,10 +955,14 @@ impl Workspace {
                 let store = self.store.clone();
                 let forwarder = self.forwarder.clone();
                 let view = cx.new(|cx| ForwardingView::new(store, forwarder, cx));
-                cx.subscribe_in(&view, window, |this, _, event: &ForwardingEvent, window, cx| {
-                    let ForwardingEvent::Start(rule_id) = *event;
-                    this.start_forward(rule_id, window, cx);
-                })
+                cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, event: &ForwardingEvent, window, cx| {
+                        let ForwardingEvent::Start(rule_id) = *event;
+                        this.start_forward(rule_id, window, cx);
+                    },
+                )
                 .detach();
                 Some(view.into())
             }
@@ -634,42 +984,60 @@ impl Workspace {
             Section::Snippets => {
                 let store = self.store.clone();
                 let view = cx.new(|cx| SnippetsView::new(store, window, cx));
-                cx.subscribe_in(&view, window, |this, _, event: &SnippetsEvent, window, cx| {
-                    let SnippetsEvent::Run(id) = *event;
-                    this.run_snippet(id, window, cx);
-                })
+                self.snippets_view = Some(view.clone());
+                cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, event: &SnippetsEvent, window, cx| {
+                        let SnippetsEvent::Run(id) = *event;
+                        this.run_snippet(id, window, cx);
+                    },
+                )
                 .detach();
                 Some(view.into())
+            }
+            Section::Plugins => {
+                let host = self.plugins.clone();
+                Some(cx.new(|cx| PluginsView::new(host, window, cx)).into())
             }
             Section::Settings => {
                 let store = self.store.clone();
                 let commands = self.commands.clone();
                 let view = cx.new(|cx| SettingsView::new(store, commands, window, cx));
-                cx.subscribe(&view, |_, _, _: &SettingsEvent, cx| {
+                cx.subscribe(&view, |this, _, _: &SettingsEvent, cx| {
                     crate::menus::sync(cx);
+                    let animations = hexa_settings::animations(&this.store);
+                    this.plugins
+                        .update(cx, |p, cx| p.set_animations(animations, cx));
                     cx.notify();
                 })
                 .detach();
-                cx.subscribe_in(&view, window, |this, _, request: &BackupRequest, window, cx| {
-                    let vault = this.vault.clone();
-                    match request {
-                        BackupRequest::Backup => crate::backup::ask_backup(vault, window, cx),
-                        BackupRequest::Restore => {
-                            let ws = cx.entity().downgrade();
-                            let done = Rc::new(move |_: &mut Window, cx: &mut App| {
-                                _ = ws.update(cx, |this, cx| {
-                                    this.hosts.update(cx, |h, cx| h.reload(cx));
-                                    let style = TerminalStyle {
-                                        copy_on_select: hexa_settings::copy_on_select(&this.store),
-                                        ..TerminalStyle::get(cx)
-                                    };
-                                    TerminalStyle::set(style, cx);
+                cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, request: &BackupRequest, window, cx| {
+                        let vault = this.vault.clone();
+                        match request {
+                            BackupRequest::Backup => crate::backup::ask_backup(vault, window, cx),
+                            BackupRequest::Restore => {
+                                let ws = cx.entity().downgrade();
+                                let done = Rc::new(move |_: &mut Window, cx: &mut App| {
+                                    _ = ws.update(cx, |this, cx| {
+                                        this.hosts.update(cx, |h, cx| h.reload(cx));
+                                        let style = TerminalStyle {
+                                            copy_on_select: hexa_settings::copy_on_select(
+                                                &this.store,
+                                            ),
+                                            ..TerminalStyle::get(cx)
+                                        };
+                                        TerminalStyle::set(style, cx);
+                                    });
                                 });
-                            });
-                            crate::backup::ask_restore(vault, done, window, cx)
+                                crate::backup::ask_restore(vault, done, window, cx)
+                            }
                         }
-                    }
-                })
+                    },
+                )
                 .detach();
                 self.settings_view = Some(view.clone());
                 Some(view.into())
@@ -677,8 +1045,12 @@ impl Workspace {
         }
     }
 
+    /// Opens Hexa's own page, also where a plugin shows another in its
+    /// place: what asks for a page by name means Hexa's.
     pub fn open_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.active = section;
+        self.own_page = true;
+        self.plugin_page = None;
         self.active_tab = ActiveTab::Vaults;
         let panel = match self.sections.get(&section) {
             Some(panel) => panel.clone(),
@@ -706,10 +1078,17 @@ impl Workspace {
         self.open_terminal_at(None, window, cx);
     }
 
-    fn open_terminal_at(&mut self, place: Option<(EntityId, Dir)>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_terminal_at(
+        &mut self,
+        place: Option<(EntityId, Dir)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let terminal = TerminalPanel::local(cx);
         let error = terminal.read(cx).error();
-        let _ = self.store.add_history(&HistoryEntry::now("local", None, "", "", error));
+        let _ = self
+            .store
+            .add_history(&HistoryEntry::now("local", None, "", "", error));
         cx.observe(&terminal, |_, _, cx| cx.notify()).detach();
         self.locals.push(terminal.downgrade());
         self.add_tab(SessionTab::Local(terminal), place, window, cx);
@@ -725,12 +1104,7 @@ impl Workspace {
     ) {
         let id = tab.id();
         if let Some(terminal) = tab.terminal(cx) {
-            cx.subscribe(&terminal, move |this, _, event: &TerminalEvent, cx| {
-                if let TerminalEvent::Input(bytes) = event {
-                    this.broadcast(id, bytes, cx);
-                }
-            })
-            .detach();
+            self.listen(id, &terminal, cx);
         }
         self.tabs.push(tab);
         let beside = place.and_then(|(target, dir)| {
@@ -742,6 +1116,39 @@ impl Workspace {
             self.groups.push(Group::new(self.next_group, id));
         }
         self.select_tab(ActiveTab::Session(id), window, cx);
+    }
+
+    /// Follows what the user does in a session's terminal. A serial tab has
+    /// none until it connects, so this is called again as tabs change.
+    fn listen(&mut self, id: EntityId, terminal: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        let key = terminal.entity_id();
+        if self.listening.contains_key(&key) {
+            return;
+        }
+        let events = cx.subscribe(terminal, move |this, _, event: &TerminalEvent, cx| {
+            let line = |line: &hexa_terminal::LineText| hexa_plugin_host::Line {
+                session: id.as_u64(),
+                text: line.text.clone(),
+                input: line.input.clone(),
+            };
+            match event {
+                TerminalEvent::Input(bytes) => this.broadcast(id, bytes, cx),
+                TerminalEvent::LineChanged(text) => {
+                    this.plugins.read(cx).line_changed(&line(text));
+                }
+                TerminalEvent::LineEntered {
+                    id: number,
+                    line: text,
+                } => {
+                    let (number, line) = (*number, line(text));
+                    this.plugins
+                        .update(cx, |host, _| host.line_entered(number, &line));
+                }
+                TerminalEvent::Copied(text) => this.plugins.read(cx).copied(text),
+                TerminalEvent::TitleChanged(_) | TerminalEvent::Exited => {}
+            }
+        });
+        self.listening.insert(key, events);
     }
 
     fn group_of(&self, pane: EntityId) -> Option<&Group> {
@@ -790,7 +1197,14 @@ impl Workspace {
 
     /// Moves every session of `source`'s tab beside `target`, the way a
     /// tab dropped on a terminal joins it.
-    fn move_into(&mut self, source: EntityId, target: EntityId, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+    fn move_into(
+        &mut self,
+        source: EntityId,
+        target: EntityId,
+        dir: Dir,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(sx) = self.groups.iter().position(|g| g.layout.contains(source)) else {
             return;
         };
@@ -819,6 +1233,34 @@ impl Workspace {
         self.select_tab(ActiveTab::Session(moved.focused), window, cx);
     }
 
+    /// Reorders the title bar while a tab is dragged along it: `source`'s
+    /// tab takes the place of `target`'s once the pointer is past the middle
+    /// of it. Waiting for the middle keeps tabs of different widths from
+    /// swapping back and forth under a still pointer.
+    fn drag_tab_past(
+        &mut self,
+        source: EntityId,
+        target: EntityId,
+        bounds: Bounds<Pixels>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        // Below the title bar the tab is on its way into a terminal.
+        if at.y < bounds.top() || at.y > bounds.bottom() {
+            return;
+        }
+        let place = |id| self.groups.iter().position(|g| g.layout.contains(id));
+        let (Some(from), Some(to)) = (place(source), place(target)) else {
+            return;
+        };
+        let middle = bounds.center().x;
+        if (from < to && at.x > middle) || (from > to && at.x < middle) {
+            let group = self.groups.remove(from);
+            self.groups.insert(to, group);
+            cx.notify();
+        }
+    }
+
     /// A spot in the title bar where a dragged pane becomes its own tab.
     fn detach_zone(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -840,7 +1282,10 @@ impl Workspace {
                     .border_color(theme.border)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(hexa_i18n::t("Drop a terminal here for its own tab", "Lepas terminal di sini untuk tab sendiri"))
+                    .child(hexa_i18n::t(
+                        "Drop a terminal here for its own tab",
+                        "Lepas terminal di sini untuk tab sendiri",
+                    ))
             })
             .drag_over::<DraggedTab>(move |style, dragged, _, _| {
                 if dragged.single {
@@ -882,7 +1327,14 @@ impl Workspace {
     }
 
     /// Moves one pane beside `target`, in the same tab or another one.
-    fn move_pane(&mut self, source: EntityId, target: EntityId, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+    fn move_pane(
+        &mut self,
+        source: EntityId,
+        target: EntityId,
+        dir: Dir,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if source == target || !self.groups.iter().any(|g| g.layout.contains(target)) {
             return;
         }
@@ -912,7 +1364,8 @@ impl Workspace {
     /// can fade while it moves.
     fn drag_preview(
         ws: WeakEntity<Self>,
-    ) -> impl Fn(&DraggedTab, Point<Pixels>, &mut Window, &mut App) -> Entity<DraggedTab> + 'static {
+    ) -> impl Fn(&DraggedTab, Point<Pixels>, &mut Window, &mut App) -> Entity<DraggedTab> + 'static
+    {
         move |tab, offset, window, cx| {
             let (pane, single) = (tab.pane, tab.single);
             // A closed hand while the session is carried, as in Termius.
@@ -926,7 +1379,10 @@ impl Workspace {
                     cx.notify();
                 });
             });
-            let tab = DraggedTab { offset, ..tab.clone() };
+            let tab = DraggedTab {
+                offset,
+                ..tab.clone()
+            };
             cx.new(|_| tab)
         }
     }
@@ -964,7 +1420,10 @@ impl Workspace {
                 cx.notify();
             }
             None => {
-                let style = TerminalStyle { scheme, ..TerminalStyle::get(cx) };
+                let style = TerminalStyle {
+                    scheme,
+                    ..TerminalStyle::get(cx)
+                };
                 self.set_terminal_style(style, cx);
             }
         }
@@ -972,8 +1431,11 @@ impl Workspace {
 
     /// The colors a session's terminal is drawn with.
     fn scheme_of(&self, id: EntityId, cx: &App) -> Option<&'static Scheme> {
-        let own = self.pane(id).and_then(|t| t.terminal(cx)).and_then(|t| t.read(cx).scheme());
-        own.or(TerminalStyle::get(cx).scheme)
+        let own = self
+            .pane(id)
+            .and_then(|t| t.terminal(cx))
+            .and_then(|t| t.read(cx).scheme());
+        own.or(TerminalStyle::shown(cx).scheme)
     }
 
     /// Paints the window in the palette of the session in front, or puts
@@ -1015,7 +1477,8 @@ impl Workspace {
         if single {
             pane != target
         } else {
-            self.group_of(target).is_some_and(|g| !g.layout.contains(pane))
+            self.group_of(target)
+                .is_some_and(|g| !g.layout.contains(pane))
         }
     }
 
@@ -1028,23 +1491,27 @@ impl Workspace {
         let theme = cx.theme().clone();
         let mut el = el
             .relative()
-            .on_drag_move::<DraggedTab>(cx.listener(move |this, e: &DragMoveEvent<DraggedTab>, _, cx| {
-                let (pane, single) = {
-                    let d = e.drag(cx);
-                    (d.pane, d.single)
-                };
-                let next = if e.bounds.contains(&e.event.position) && this.can_drop(pane, single, target) {
-                    Some((target, side_of(e.bounds, e.event.position)))
-                } else if this.drop_hint.is_some_and(|(t, _)| t == target) {
-                    None
-                } else {
-                    return;
-                };
-                if this.drop_hint != next {
-                    this.drop_hint = next;
-                    cx.notify();
-                }
-            }))
+            .on_drag_move::<DraggedTab>(cx.listener(
+                move |this, e: &DragMoveEvent<DraggedTab>, _, cx| {
+                    let (pane, single) = {
+                        let d = e.drag(cx);
+                        (d.pane, d.single)
+                    };
+                    let next = if e.bounds.contains(&e.event.position)
+                        && this.can_drop(pane, single, target)
+                    {
+                        Some((target, side_of(e.bounds, e.event.position)))
+                    } else if this.drop_hint.is_some_and(|(t, _)| t == target) {
+                        None
+                    } else {
+                        return;
+                    };
+                    if this.drop_hint != next {
+                        this.drop_hint = next;
+                        cx.notify();
+                    }
+                },
+            ))
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                 let Some((_, dir)) = this.drop_hint.take().filter(|(t, _)| *t == target) else {
                     return;
@@ -1083,7 +1550,10 @@ impl Workspace {
         let current = match &group.name {
             Some(name) => name.clone(),
             None if group.len() > 1 => hexa_i18n::t("Workspace", "Workspace").into(),
-            None => self.pane(group.focused).map(|t| t.label(cx)).unwrap_or_default(),
+            None => self
+                .pane(group.focused)
+                .map(|t| t.label(cx))
+                .unwrap_or_default(),
         };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
         let sub = cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, _, cx| {
@@ -1102,13 +1572,23 @@ impl Workspace {
     }
 
     /// Renames a workspace template in place on the New Tab page.
-    fn rename_template(&mut self, key: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn rename_template(
+        &mut self,
+        key: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        let sub = cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.finish_template_rename(window, cx);
-            }
-        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.finish_template_rename(window, cx);
+                }
+            },
+        );
         self.renaming_template = Some((key, input.clone(), sub));
         let focus = input.read(cx).focus_handle(cx);
         window.defer(cx, move |window, cx| {
@@ -1145,10 +1625,21 @@ impl Workspace {
     }
 
     /// The bar between two panes: drag to resize, double-click to even out.
-    fn divider(&self, key: u64, path: &[usize], ix: usize, row: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn divider(
+        &self,
+        key: u64,
+        path: &[usize],
+        ix: usize,
+        row: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let name: SharedString = format!("divider-{key}-{path:?}-{ix}").into();
-        let dragged = DraggedDivider { group: key, path: path.to_vec(), ix };
+        let dragged = DraggedDivider {
+            group: key,
+            path: path.to_vec(),
+            ix,
+        };
         let even = path.to_vec();
         div()
             .id(name.clone())
@@ -1159,7 +1650,10 @@ impl Workspace {
             .justify_center()
             .when(row, |this| this.w(rems(0.5)).h_full().cursor_col_resize())
             .when(!row, |this| this.h(rems(0.5)).w_full().cursor_row_resize())
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.resizing = true))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.resizing = true),
+            )
             .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 if e.click_count() == 2
@@ -1183,7 +1677,13 @@ impl Workspace {
 
     /// Opens the same host (or a new local shell) again: beside `pane`, in
     /// a new tab, or in a new window.
-    fn duplicate(&mut self, pane: EntityId, dir: Option<Dir>, window: &mut Window, cx: &mut Context<Self>) {
+    fn duplicate(
+        &mut self,
+        pane: EntityId,
+        dir: Option<Dir>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(again) = self.pane(pane).and_then(|t| t.again(cx)) else {
             window.push_notification(
                 Notification::info(hexa_i18n::t(
@@ -1219,6 +1719,7 @@ impl Workspace {
         };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("Hexa");
+            hexa_theme::WindowLook::get(cx).apply_to(window);
             cx.new(|cx| {
                 let mut ws = Workspace::with_vault(store, Some(vault), window, cx);
                 match again {
@@ -1254,11 +1755,18 @@ impl Workspace {
                 Again::Host(host) => Some(Plan::Host(host)),
                 Again::Local => Some(Plan::Local),
             },
-            Layout::Split { row, children, sizes } => Plan::Split {
+            Layout::Split {
+                row,
+                children,
+                sizes,
+            } => Plan::Split {
                 row: *row,
                 sizes: sizes.clone(),
                 // Host 0 never exists; it marks what to leave out.
-                children: children.iter().map(|c| self.plan_of(c, cx).unwrap_or(Plan::Host(0))).collect(),
+                children: children
+                    .iter()
+                    .map(|c| self.plan_of(c, cx).unwrap_or(Plan::Host(0)))
+                    .collect(),
             }
             .prune(&mut |p| *p != Plan::Host(0)),
         }
@@ -1269,7 +1777,10 @@ impl Workspace {
         match &group.name {
             Some(name) => name.to_string(),
             None if group.len() > 1 => hexa_i18n::t("Workspace", "Workspace").into(),
-            None => self.pane(group.focused).map(|t| t.label(cx).to_string()).unwrap_or_default(),
+            None => self
+                .pane(group.focused)
+                .map(|t| t.label(cx).to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -1305,7 +1816,13 @@ impl Workspace {
     /// Opens every session of `plan` and puts them in one tab, split the
     /// way the plan says. A host that first needs a login typed in opens
     /// in its own tab.
-    fn open_plan(&mut self, name: Option<String>, plan: Plan, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_plan(
+        &mut self,
+        name: Option<String>,
+        plan: Plan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.new_tab = false;
         self.picking = None;
         let mut ids: Vec<Option<EntityId>> = Vec::new();
@@ -1316,11 +1833,19 @@ impl Workspace {
                 Plan::Local => self.open_terminal(window, cx),
                 Plan::Split { .. } => {}
             }
-            ids.push((self.tabs.len() > before).then(|| self.tabs.last().map(SessionTab::id)).flatten());
+            ids.push(
+                (self.tabs.len() > before)
+                    .then(|| self.tabs.last().map(SessionTab::id))
+                    .flatten(),
+            );
         }
         fn build(plan: &Plan, ids: &[Option<EntityId>], next: &mut usize) -> Option<Layout> {
             match plan {
-                Plan::Split { row, sizes, children } => {
+                Plan::Split {
+                    row,
+                    sizes,
+                    children,
+                } => {
                     let kept: Vec<(f32, Layout)> = sizes
                         .iter()
                         .zip(children)
@@ -1335,7 +1860,11 @@ impl Workspace {
                         .into_iter()
                         .map(|(s, l)| (if total > 0. { s / total } else { 1. / count }, l))
                         .unzip();
-                    Some(Layout::Split { row: *row, children, sizes })
+                    Some(Layout::Split {
+                        row: *row,
+                        children,
+                        sizes,
+                    })
                 }
                 _ => {
                     let id = ids.get(*next).copied().flatten();
@@ -1351,7 +1880,8 @@ impl Workspace {
         let first = leaves[0];
         if leaves.len() > 1 {
             // Each session opened in a tab of its own; one tab takes them all.
-            self.groups.retain(|g| !g.layout.leaves().iter().any(|l| leaves.contains(l)));
+            self.groups
+                .retain(|g| !g.layout.leaves().iter().any(|l| leaves.contains(l)));
             self.next_group += 1;
             let mut group = Group::new(self.next_group, first);
             group.layout = layout;
@@ -1371,7 +1901,10 @@ impl Workspace {
         self.new_tab = false;
         self.picking = None;
         if self.active_tab == ActiveTab::NewTab {
-            let next = self.groups.last().map_or(ActiveTab::Vaults, |g| ActiveTab::Session(g.focused));
+            let next = self
+                .groups
+                .last()
+                .map_or(ActiveTab::Vaults, |g| ActiveTab::Session(g.focused));
             self.select_tab(next, window, cx);
         }
         cx.notify();
@@ -1385,11 +1918,20 @@ impl Workspace {
 
     fn close_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.about = false;
-        if self.active_tab == ActiveTab::About {
-            let next = self.groups.last().map_or(ActiveTab::Vaults, |g| ActiveTab::Session(g.focused));
+        self.leave_tab(ActiveTab::About, window, cx);
+        cx.notify();
+    }
+
+    /// A page is closing: when it is in front, goes to the last session or
+    /// else the vaults.
+    fn leave_tab(&mut self, tab: ActiveTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab == tab {
+            let next = self
+                .groups
+                .last()
+                .map_or(ActiveTab::Vaults, |g| ActiveTab::Session(g.focused));
             self.select_tab(next, window, cx);
         }
-        cx.notify();
     }
 
     /// Cmd+W / File ▸ Close Tab: the frontmost dialog first (so a palette
@@ -1407,6 +1949,7 @@ impl Workspace {
             }
             ActiveTab::NewTab => self.close_new_tab(window, cx),
             ActiveTab::About => self.close_about(window, cx),
+            ActiveTab::Plugin(key) => self.close_plugin_tab(key, window, cx),
             ActiveTab::Vaults | ActiveTab::Sftp => window.remove_window(),
         }
     }
@@ -1444,7 +1987,7 @@ impl Workspace {
                 let focus = panel.focus_handle(cx);
                 window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
-            ActiveTab::NewTab | ActiveTab::About => {
+            ActiveTab::NewTab | ActiveTab::About | ActiveTab::Plugin(_) => {
                 // No focusable content of their own: focus the workspace
                 // root so its shortcuts (Ctrl+1…, Close Tab) stay live.
                 let focus = self.focus_handle.clone();
@@ -1474,7 +2017,8 @@ impl Workspace {
         let Some(gx) = self.groups.iter().position(|g| g.layout.contains(id)) else {
             return;
         };
-        let shown = matches!(self.active_tab, ActiveTab::Session(a) if self.groups[gx].layout.contains(a));
+        let shown =
+            matches!(self.active_tab, ActiveTab::Session(a) if self.groups[gx].layout.contains(a));
         let group = &mut self.groups[gx];
         let layout = std::mem::replace(&mut group.layout, Layout::Leaf(id));
         let next = match layout.remove(id) {
@@ -1550,7 +2094,9 @@ impl Workspace {
             self.pending_connect = Some((id, purpose));
             self.open_section(Section::Vault, window, cx);
             window.push_notification(
-                Notification::info(hexa_i18n::tf!("Unlock the vault first to use the identity \"{}\"", "Buka Vault dulu untuk memakai identitas \"{}\"",
+                Notification::info(hexa_i18n::tf!(
+                    "Unlock the vault first to use the identity \"{}\"",
+                    "Buka Vault dulu untuk memakai identitas \"{}\"",
                     identity.name
                 )),
                 cx,
@@ -1619,7 +2165,11 @@ impl Workspace {
         };
         if depth > 4 || jump_id == host.id {
             return fail(
-                hexa_i18n::t("The host chain loops back on itself", "Rantai host berputar ke dirinya sendiri").into(),
+                hexa_i18n::t(
+                    "The host chain loops back on itself",
+                    "Rantai host berputar ke dirinya sendiri",
+                )
+                .into(),
                 window,
                 cx,
             );
@@ -1643,7 +2193,11 @@ impl Workspace {
         };
         if !self.vault.read(cx).is_unlocked() {
             return fail(
-                hexa_i18n::t("Unlock the vault first to use the jump host", "Buka Vault dulu untuk memakai host lompatan").into(),
+                hexa_i18n::t(
+                    "Unlock the vault first to use the jump host",
+                    "Buka Vault dulu untuk memakai host lompatan",
+                )
+                .into(),
                 window,
                 cx,
             );
@@ -1700,7 +2254,8 @@ impl Workspace {
                         false
                     }
                     SessionEvent::Connected(connection) => {
-                        let entry = HistoryEntry::now(kind, Some(host.id), &host.label, &target, None);
+                        let entry =
+                            HistoryEntry::now(kind, Some(host.id), &host.label, &target, None);
                         let _ = store.add_history(&entry);
                         this.on_connection(host.id, &connection, window, cx);
                         this.use_connection(&host, connection, purpose, window, cx);
@@ -1755,7 +2310,13 @@ impl Workspace {
 
     /// Asks a host which OS it runs, once, so its tile can show the logo.
     fn detect_os(&mut self, host_id: i64, connection: &Connection, cx: &mut Context<Self>) {
-        if !self.store.host(host_id).ok().flatten().is_some_and(|h| h.os.is_empty()) {
+        if !self
+            .store
+            .host(host_id)
+            .ok()
+            .flatten()
+            .is_some_and(|h| h.os.is_empty())
+        {
             return;
         }
         let connection = connection.clone();
@@ -1767,7 +2328,9 @@ impl Workspace {
                 .unwrap_or_default();
             let os = match hexa_theme::os::Os::detect(&unix) {
                 Some(os) => Some(os),
-                None => hexa_theme::os::Os::detect(&connection.run("ver").await.unwrap_or_default()),
+                None => {
+                    hexa_theme::os::Os::detect(&connection.run("ver").await.unwrap_or_default())
+                }
             };
             let _ = tx.send(os);
         });
@@ -1802,7 +2365,7 @@ impl Workspace {
     ) {
         match purpose {
             Purpose::Shell | Purpose::ShellBeside(..) => {}
-            Purpose::Sftp => self.open_sftp(host.label.clone(), connection, window, cx),
+            Purpose::Sftp => self.open_sftp(host.id, host.label.clone(), connection, window, cx),
             Purpose::Forward(rule_id) => {
                 if let Some(rule) = self.store.forward_rule(rule_id).ok().flatten() {
                     self.forwarder
@@ -1832,12 +2395,21 @@ impl Workspace {
             crate::palette::open_sftp_hosts(this, window, cx)
         })
         .detach();
-        cx.subscribe_in(&panel, window, |this, _, event: &ConnectHost, window, cx| {
-            this.connect_host(event.0, Purpose::Sftp, window, cx)
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &ConnectHost, window, cx| {
+                this.connect_host(event.0, Purpose::Sftp, window, cx)
+            },
+        )
+        .detach();
+        cx.subscribe(&panel, |this, _, picked: &hexa_sftp::ExtraPicked, cx| {
+            this.sftp_item_picked(picked, cx)
         })
         .detach();
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         self.sftp = Some(panel.clone());
+        self.sync_sftp_menu(cx);
         self.fill_sftp_hosts(&panel, cx);
         panel
     }
@@ -1875,41 +2447,75 @@ impl Workspace {
     /// Connects the SFTP tab's remote side through a connection page, like
     /// Termius: progress, the host key, a login when one is missing, and the
     /// log when it fails.
-    fn sftp_connect(&mut self, host: Host, login: Login, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn sftp_connect(
+        &mut self,
+        host: Host,
+        login: Login,
+        ask: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let sftp = self.ensure_sftp(window, cx);
         self.select_tab(ActiveTab::Sftp, window, cx);
-        let params = ConnectParams { login, cols: 100, rows: 30, env: host.env.clone() };
-        let page = SshPanel::sftp(host.id, host.label.clone(), params, ask, self.store.clone(), window, cx);
+        let params = ConnectParams {
+            login,
+            cols: 100,
+            rows: 30,
+            env: host.env.clone(),
+        };
+        let page = SshPanel::sftp(
+            host.id,
+            host.label.clone(),
+            params,
+            ask,
+            self.store.clone(),
+            window,
+            cx,
+        );
         let vault = self.vault.clone();
         page.update(cx, |p, _| p.set_vault(vault));
         let id = page.entity_id();
         let label = host.label.clone();
         let weak_sftp = sftp.downgrade();
-        cx.subscribe_in(&page, window, move |this, _, event: &SshPanelEvent, window, cx| match event {
-            SshPanelEvent::Ready(connection) => {
-                this.on_connection(host.id, connection, window, cx);
-                this.open_sftp(label.clone(), connection.clone(), window, cx);
-                let os = this.store.host(host.id).ok().flatten().map(|h| h.os).unwrap_or_default();
-                _ = weak_sftp.update(cx, |p, cx| p.set_remote_os(os, cx));
-            }
-            SshPanelEvent::Close => {
-                _ = weak_sftp.update(cx, |p, cx| p.set_connecting(None, cx));
-            }
-            _ => this.on_panel_event(id, event, window, cx),
-        })
+        cx.subscribe_in(
+            &page,
+            window,
+            move |this, _, event: &SshPanelEvent, window, cx| match event {
+                SshPanelEvent::Ready(connection) => {
+                    this.on_connection(host.id, connection, window, cx);
+                    this.open_sftp(host.id, label.clone(), connection.clone(), window, cx);
+                    let os = this
+                        .store
+                        .host(host.id)
+                        .ok()
+                        .flatten()
+                        .map(|h| h.os)
+                        .unwrap_or_default();
+                    _ = weak_sftp.update(cx, |p, cx| p.set_remote_os(os, cx));
+                }
+                SshPanelEvent::Close => {
+                    _ = weak_sftp.update(cx, |p, cx| p.set_connecting(None, cx));
+                }
+                _ => this.on_panel_event(id, event, window, cx),
+            },
+        )
         .detach();
         sftp.update(cx, |p, cx| p.set_connecting(Some(page.into()), cx));
     }
 
     fn open_sftp(
         &mut self,
+        host_id: i64,
         label: String,
         connection: Connection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let panel = self.ensure_sftp(window, cx);
-        panel.update(cx, |panel, cx| panel.connect(label, connection, window, cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_host_id(host_id);
+            panel.connect(label, connection, window, cx)
+        });
         self.select_tab(ActiveTab::Sftp, window, cx);
     }
 
@@ -1925,7 +2531,10 @@ impl Workspace {
         };
         let Some(session) = focused else {
             window.push_notification(
-                Notification::info(hexa_i18n::t("Open SFTP from an SSH session tab or from the Hosts list", "Buka SFTP dari tab sesi SSH, atau dari daftar Hosts")),
+                Notification::info(hexa_i18n::t(
+                    "Open SFTP from an SSH session tab or from the Hosts list",
+                    "Buka SFTP dari tab sesi SSH, atau dari daftar Hosts",
+                )),
                 cx,
             );
             return;
@@ -1935,7 +2544,7 @@ impl Workspace {
             (s.label().to_string(), s.host_id(), s.connection())
         };
         match connection {
-            Some(connection) => self.open_sftp(label, connection, window, cx),
+            Some(connection) => self.open_sftp(host_id, label, connection, window, cx),
             None => self.connect_host(host_id, Purpose::Sftp, window, cx),
         }
     }
@@ -2014,23 +2623,28 @@ impl Workspace {
         let subscription = Rc::new(subscription);
 
         let title: SharedString = hexa_i18n::tf!("Log in to {}", "Login ke {}", host.label).into();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let submit = submit.clone();
             let _keep = subscription.clone();
-            dialog.title(title.clone()).close_button(false).child(form.clone()).footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(hexa_i18n::t("Cancel", "Batal"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("connect")
-                            .primary()
-                            .label(hexa_i18n::t("Connect", "Konek"))
-                            .on_click(move |_, window, cx| submit(window, cx)),
-                    ),
-            )
+            dialog
+                .bg(hexa_theme::solid_background(cx))
+                .title(title.clone())
+                .close_button(false)
+                .child(form.clone())
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(hexa_i18n::t("Cancel", "Batal"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("connect")
+                                .primary()
+                                .label(hexa_i18n::t("Connect", "Konek"))
+                                .on_click(move |_, window, cx| submit(window, cx)),
+                        ),
+                )
         });
         // Opening the dialog focuses its first field; move on to the one
         // that still needs typing.
@@ -2055,9 +2669,13 @@ impl Workspace {
         let page = cx.new(|cx| crate::serial::SerialPage::new(store, cx));
         let id = page.entity_id();
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&page, window, move |this, _, _: &crate::serial::CloseSerial, window, cx| {
-            this.close_tab(id, window, cx)
-        })
+        cx.subscribe_in(
+            &page,
+            window,
+            move |this, _, _: &crate::serial::CloseSerial, window, cx| {
+                this.close_tab(id, window, cx)
+            },
+        )
         .detach();
         self.add_tab(SessionTab::Serial(page), None, window, cx);
     }
@@ -2077,7 +2695,15 @@ impl Workspace {
             proxy: hexa_session::Proxy::parse(&host.proxy),
         };
         let options = self.host_options(&host);
-        let panel = SshPanel::telnet(host.id, host.label.clone(), params, options, self.store.clone(), window, cx);
+        let panel = SshPanel::telnet(
+            host.id,
+            host.label.clone(),
+            params,
+            options,
+            self.store.clone(),
+            window,
+            cx,
+        );
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         self.sessions.push(panel.downgrade());
         self.add_tab(SessionTab::Ssh(panel), place, window, cx);
@@ -2098,6 +2724,8 @@ impl Workspace {
             env: host.env.clone(),
         };
         let options = self.host_options(&host);
+        // The login came from the host's saved identity (see `connect`).
+        let (_, identity) = self.store.effective_login(&host).unwrap_or_default();
         let panel = SshPanel::connect(
             host.id,
             host.label.clone(),
@@ -2107,6 +2735,7 @@ impl Workspace {
             window,
             cx,
         );
+        panel.update(cx, |panel, _| panel.set_identity(identity));
         self.add_ssh_tab(panel, place, window, cx);
     }
 
@@ -2131,9 +2760,22 @@ impl Workspace {
             proxy: hexa_session::Proxy::parse(&host.proxy),
             via,
         };
-        let params = ConnectParams { login, cols: 100, rows: 30, env: host.env.clone() };
+        let params = ConnectParams {
+            login,
+            cols: 100,
+            rows: 30,
+            env: host.env.clone(),
+        };
         let options = self.host_options(&host);
-        let panel = SshPanel::ask_login(host.id, host.label.clone(), params, options, self.store.clone(), window, cx);
+        let panel = SshPanel::ask_login(
+            host.id,
+            host.label.clone(),
+            params,
+            options,
+            self.store.clone(),
+            window,
+            cx,
+        );
         self.add_ssh_tab(panel, place, window, cx);
     }
 
@@ -2147,30 +2789,49 @@ impl Workspace {
         let vault = self.vault.clone();
         panel.update(cx, |p, _| p.set_vault(vault));
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&panel, window, |this, _, event: &SshConnected, window, cx| {
-            this.on_connection(event.host_id, &event.connection, window, cx);
-        })
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &SshConnected, window, cx| {
+                this.on_connection(event.host_id, &event.connection, window, cx);
+            },
+        )
         .detach();
         let id = panel.entity_id();
-        cx.subscribe_in(&panel, window, move |this, _, event: &SshPanelEvent, window, cx| {
-            this.on_panel_event(id, event, window, cx)
-        })
+        cx.subscribe_in(
+            &panel,
+            window,
+            move |this, _, event: &SshPanelEvent, window, cx| {
+                this.on_panel_event(id, event, window, cx)
+            },
+        )
         .detach();
         self.sessions.push(panel.downgrade());
         self.add_tab(SessionTab::Ssh(panel), place, window, cx);
     }
 
     /// What a session's connection page asks for.
-    fn on_panel_event(&mut self, id: EntityId, event: &SshPanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_panel_event(
+        &mut self,
+        id: EntityId,
+        event: &SshPanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             SshPanelEvent::Close => self.close_tab(id, window, cx),
             SshPanelEvent::Ready(_) => {}
             SshPanelEvent::EditHost(host_id) => {
                 self.open_section(Section::Hosts, window, cx);
                 let host_id = *host_id;
-                self.hosts.update(cx, |h, cx| h.edit_host_by_id(host_id, window, cx));
+                self.hosts
+                    .update(cx, |h, cx| h.edit_host_by_id(host_id, window, cx));
             }
-            SshPanelEvent::SaveLogin { host_id, username, login } => {
+            SshPanelEvent::SaveLogin {
+                host_id,
+                username,
+                login,
+            } => {
                 let Some(mut host) = self.store.host(*host_id).ok().flatten() else {
                     return;
                 };
@@ -2198,6 +2859,10 @@ impl Workspace {
         }
     }
 
+    pub fn plugins(&self) -> &Entity<PluginHost> {
+        &self.plugins
+    }
+
     pub fn store(&self) -> &Rc<Store> {
         &self.store
     }
@@ -2222,6 +2887,14 @@ impl Workspace {
             self.close_active_tab(window, cx);
         } else if any.is::<CloseWindow>() {
             window.remove_window();
+        } else if any.is::<FocusSessionLeft>() {
+            self.focus_session(Dir::Left, window, cx);
+        } else if any.is::<FocusSessionRight>() {
+            self.focus_session(Dir::Right, window, cx);
+        } else if any.is::<FocusSessionUp>() {
+            self.focus_session(Dir::Up, window, cx);
+        } else if any.is::<FocusSessionDown>() {
+            self.focus_session(Dir::Down, window, cx);
         } else if any.is::<SaveWorkspace>() {
             if let ActiveTab::Session(id) = self.active_tab {
                 self.save_template(id, window, cx);
@@ -2230,6 +2903,8 @@ impl Workspace {
             self.go_to_tab(n, window, cx);
         } else if any.is::<ToggleSidebar>() {
             self.toggle_sidebar(cx);
+        } else if let Some(run) = any.downcast_ref::<RunPluginCommand>() {
+            self.plugins.read(cx).run_command(&run.plugin, &run.command);
         } else if any.is::<ToggleTheme>() {
             self.toggle_theme(window, cx);
         } else if let Some(section) = section_for(action) {
@@ -2238,7 +2913,7 @@ impl Workspace {
     }
 
     /// The title-bar tabs in order: Vaults, SFTP, the session tabs, then
-    /// New Tab when it is open.
+    /// New Tab and About when they are open, and the plugins' tabs.
     fn title_tabs(&self) -> Vec<ActiveTab> {
         let mut tabs = vec![ActiveTab::Vaults, ActiveTab::Sftp];
         tabs.extend(self.groups.iter().map(|g| ActiveTab::Session(g.focused)));
@@ -2248,6 +2923,7 @@ impl Workspace {
         if self.about {
             tabs.push(ActiveTab::About);
         }
+        tabs.extend(self.plugin_tabs.iter().map(|t| ActiveTab::Plugin(t.key)));
         tabs
     }
 
@@ -2255,6 +2931,19 @@ impl Workspace {
         if let Some(tab) = self.title_tabs().get(n).copied() {
             self.select_tab(tab, window, cx);
             cx.notify();
+        }
+    }
+
+    fn focus_session(&mut self, direction: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if let ActiveTab::Session(current) = self.active_tab
+            && let Some(group) = self.group_of(current)
+            && matches!(group.layout, Layout::Split { .. })
+        {
+            if let Some(next) = group.layout.adjacent_pane(current, direction) {
+                self.select_tab(ActiveTab::Session(next), window, cx);
+            }
+        } else {
+            cx.propagate();
         }
     }
 
@@ -2291,9 +2980,15 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn import_hosts(&mut self, source: ImportSource, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn import_hosts(
+        &mut self,
+        source: ImportSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_section(Section::Hosts, window, cx);
-        self.hosts.update(cx, |hosts, cx| hosts.import(source, window, cx));
+        self.hosts
+            .update(cx, |hosts, cx| hosts.import(source, window, cx));
     }
 
     pub fn open_shortcut_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2306,7 +3001,10 @@ impl Workspace {
 
     /// The terminals a snippet can be typed into: connected SSH sessions
     /// and local shells still running, in tab order.
-    fn run_targets(&mut self, cx: &mut Context<Self>) -> Vec<(RunTarget, Entity<TerminalView>, EntityId)> {
+    fn run_targets(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<(RunTarget, Entity<TerminalView>, EntityId)> {
         let mut targets = Vec::new();
         for tab in &self.tabs {
             if tab.state(cx) != SshState::Connected {
@@ -2322,6 +3020,7 @@ impl Workspace {
                     SessionTab::Ssh(_) => "SSH".into(),
                     SessionTab::Local(_) => hexa_i18n::t("Local", "Lokal").into(),
                     SessionTab::Serial(_) => "Serial".into(),
+                    SessionTab::Plugin(_) => "Plugin".into(),
                 },
             };
             targets.push((target, terminal, tab.id()));
@@ -2338,7 +3037,10 @@ impl Workspace {
         let targets = self.run_targets(cx);
         if targets.is_empty() {
             window.push_notification(
-                Notification::info(hexa_i18n::t("Open an SSH session or a local terminal first to run a snippet", "Buka sesi SSH atau terminal lokal dulu untuk menjalankan snippet")),
+                Notification::info(hexa_i18n::t(
+                    "Open an SSH session or a local terminal first to run a snippet",
+                    "Buka sesi SSH atau terminal lokal dulu untuk menjalankan snippet",
+                )),
                 cx,
             );
             return;
@@ -2366,7 +3068,10 @@ impl Workspace {
                 let targets = targets.clone();
                 let this = this.clone();
                 window.defer(cx, move |window, cx| {
-                    let chosen: Vec<_> = targets.iter().filter(|(t, _, _)| keys.contains(&t.key)).collect();
+                    let chosen: Vec<_> = targets
+                        .iter()
+                        .filter(|(t, _, _)| keys.contains(&t.key))
+                        .collect();
                     for (_, terminal, _) in &chosen {
                         terminal.update(cx, |t, cx| t.run_text(&command, cx));
                     }
@@ -2389,23 +3094,28 @@ impl Workspace {
         ));
 
         let title: SharedString = hexa_i18n::tf!("Run {name}", "Jalankan {name}").into();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let submit = submit.clone();
             let _keep = subscription.clone();
-            dialog.title(title.clone()).close_button(false).child(form.clone()).footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel")
-                            .label(hexa_i18n::t("Cancel", "Batal"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .label(hexa_i18n::t("Run", "Jalankan"))
-                            .on_click(move |_, window, cx| submit(window, cx)),
-                    ),
-            )
+            dialog
+                .bg(hexa_theme::solid_background(cx))
+                .title(title.clone())
+                .close_button(false)
+                .child(form.clone())
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(hexa_i18n::t("Cancel", "Batal"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("run")
+                                .primary()
+                                .label(hexa_i18n::t("Run", "Jalankan"))
+                                .on_click(move |_, window, cx| submit(window, cx)),
+                        ),
+                )
         });
         if let Some(first) = first {
             window.defer(cx, move |window, cx| first.focus(window, cx));
@@ -2447,26 +3157,49 @@ impl Workspace {
                             .on_click(move |_, window, cx| Self::later(&this, window, cx, f))
                     };
                     menu.item(item("Command palette", crate::palette::open))
-                        .item(item(hexa_i18n::t("New local terminal", "Terminal lokal baru"), |ws, w, cx| ws.open_terminal(w, cx)))
+                        .item(item(
+                            hexa_i18n::t("New local terminal", "Terminal lokal baru"),
+                            |ws, w, cx| ws.open_terminal(w, cx),
+                        ))
                         .separator()
                         .item(item(hexa_i18n::t("Settings", "Pengaturan"), |ws, w, cx| {
                             ws.open_section(Section::Settings, w, cx)
                         }))
-                        .item(item(hexa_i18n::t("Change shortcuts", "Ubah shortcut"), |ws, w, cx| ws.open_shortcut_settings(w, cx)))
-                        .item(item(hexa_i18n::t("Switch light/dark theme", "Ganti tema terang/gelap"), |ws, w, cx| ws.toggle_theme(w, cx)))
+                        .item(item(
+                            hexa_i18n::t("Change shortcuts", "Ubah shortcut"),
+                            |ws, w, cx| ws.open_shortcut_settings(w, cx),
+                        ))
+                        .item(item(
+                            hexa_i18n::t("Switch light/dark theme", "Ganti tema terang/gelap"),
+                            |ws, w, cx| ws.toggle_theme(w, cx),
+                        ))
                         .separator()
-                        .item(item(hexa_i18n::t("Check for updates", "Cek pembaruan"), |_, _, cx| crate::updater::check_now(cx)))
-                        .item(item(hexa_i18n::t("About Hexa", "Tentang Hexa"), |ws, w, cx| ws.open_about(w, cx)))
-                })
+                        .item(item(
+                            hexa_i18n::t("Check for updates", "Cek pembaruan"),
+                            |_, _, cx| crate::updater::check_now(cx),
+                        ))
+                        .item(item(
+                            hexa_i18n::t("About Hexa", "Tentang Hexa"),
+                            |ws, w, cx| ws.open_about(w, cx),
+                        ))
+                }),
         )
     }
 
-    fn render_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let connecting = self
             .tabs
             .iter()
             .any(|t| t.state(cx) == SshState::Connecting);
-        let pulse = if connecting { connecting_pulse(window, cx) } else { 1.0 };
+        let pulse = if connecting {
+            connecting_pulse(window, cx)
+        } else {
+            1.0
+        };
         let theme = cx.theme().clone();
         let active_tab = self.active_tab;
         let in_session = matches!(active_tab, ActiveTab::Session(_));
@@ -2490,7 +3223,9 @@ impl Workspace {
                 } else {
                     theme.tab_foreground
                 })
-                .when(!active, |this| this.hover(|this| this.bg(theme.secondary_hover)))
+                .when(!active, |this| {
+                    this.hover(|this| this.bg(theme.secondary_hover))
+                })
         };
 
         let this = cx.entity().downgrade();
@@ -2504,7 +3239,8 @@ impl Workspace {
                 let tab = self.pane(focused)?;
                 let key = group.key;
                 let several = group.len() > 1;
-                let active = matches!(active_tab, ActiveTab::Session(a) if group.layout.contains(a));
+                let active =
+                    matches!(active_tab, ActiveTab::Session(a) if group.layout.contains(a));
                 let states: Vec<SshState> = group
                     .layout
                     .leaves()
@@ -2518,7 +3254,11 @@ impl Workspace {
                 } else {
                     SshState::Closed
                 };
-                let icon = if several { IconName::LayoutGrid } else { tab.icon(cx) };
+                let icon = if several {
+                    IconName::LayoutGrid
+                } else {
+                    tab.icon(cx)
+                };
                 let os = if several { None } else { tab.os(cx) };
                 let dot = match state {
                     // Amber while connecting (PRD 7.2), green when up, grey once closed.
@@ -2545,7 +3285,8 @@ impl Workspace {
                 Some(
                     chip(("session-tab", key).into(), active)
                         .tooltip(move |window, cx| {
-                            let mut tooltip = gpui_kit::component::tooltip::Tooltip::new(tip.clone());
+                            let mut tooltip =
+                                gpui_kit::component::tooltip::Tooltip::new(tip.clone());
                             if let Some(action) = &shortcut {
                                 tooltip = tooltip.action(action.as_ref(), None);
                             }
@@ -2562,7 +3303,9 @@ impl Workspace {
                                 this.rename_group(focused, window, cx);
                             }
                         }))
-                        .when(self.dragging == Some((focused, false)), |this| this.opacity(0.5))
+                        .when(self.dragging == Some((focused, false)), |this| {
+                            this.opacity(0.5)
+                        })
                         .on_drag(
                             DraggedTab {
                                 pane: focused,
@@ -2572,8 +3315,26 @@ impl Workspace {
                             },
                             Self::drag_preview(cx.entity().downgrade()),
                         )
-                        .context_menu(move |menu, _, _| {
-                            tab_menu(menu, &this, focused, several, broadcast, can_again)
+                        .on_drag_move::<DraggedTab>(cx.listener(
+                            move |this, e: &DragMoveEvent<DraggedTab>, _, cx| {
+                                let dragged = e.drag(cx);
+                                if !dragged.single {
+                                    let pane = dragged.pane;
+                                    this.drag_tab_past(
+                                        pane,
+                                        focused,
+                                        e.bounds,
+                                        e.event.position,
+                                        cx,
+                                    );
+                                }
+                            },
+                        ))
+                        .debug_selector(|| format!("session-tab-{key}"))
+                        .context_menu(move |menu, _, cx| {
+                            let menu =
+                                tab_menu(menu, &this, focused, several, broadcast, can_again);
+                            with_plugin_items(menu, &this, MenuPlace::Tab, focused, cx)
                         })
                         // Like Termius: the host's logo, or a close button on
                         // the tab in front (and on hover).
@@ -2587,7 +3348,8 @@ impl Workspace {
                                 .justify_center()
                                 .when(!active, |this| {
                                     this.child(match &os {
-                                        Some(os) => hexa_theme::os::host_tile(os, rems(1.25), cx).into_any_element(),
+                                        Some(os) => hexa_theme::os::host_tile(os, rems(1.25), cx)
+                                            .into_any_element(),
                                         None => Icon::new(icon).small().into_any_element(),
                                     })
                                 })
@@ -2601,7 +3363,8 @@ impl Workspace {
                                         .rounded(theme.radius)
                                         .bg(if active { theme.tab_active } else { theme.tab })
                                         .when(!active, |this| {
-                                            this.invisible().group_hover("session-tab", |this| this.visible())
+                                            this.invisible()
+                                                .group_hover("session-tab", |this| this.visible())
                                         })
                                         .child(
                                             Button::new(("close-tab", key))
@@ -2609,11 +3372,16 @@ impl Workspace {
                                                 .xsmall()
                                                 .icon(IconName::Close)
                                                 .tooltip(hexa_i18n::t("Close tab", "Tutup tab"))
-                                                .accessibility_label(hexa_i18n::t("Close tab", "Tutup tab"))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.close_group(focused, window, cx)
-                                                })),
+                                                .accessibility_label(hexa_i18n::t(
+                                                    "Close tab",
+                                                    "Tutup tab",
+                                                ))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.close_group(focused, window, cx)
+                                                    },
+                                                )),
                                         ),
                                 ),
                         )
@@ -2622,7 +3390,9 @@ impl Workspace {
                                 div()
                                     .id(("rename-tab", key))
                                     .w(rems(9.))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
                                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                                         if e.keystroke.key == "escape" {
                                             this.finish_rename(false, cx);
@@ -2653,10 +3423,12 @@ impl Workspace {
                                         this.cursor_pointer()
                                             .hover(|s| s.bg(theme.secondary_hover))
                                             .tooltip(|window, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(hexa_i18n::t(
-                                                    "Save as workspace template",
-                                                    "Simpan sebagai template workspace",
-                                                ))
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    hexa_i18n::t(
+                                                        "Save as workspace template",
+                                                        "Simpan sebagai template workspace",
+                                                    ),
+                                                )
                                                 .build(window, cx)
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2671,6 +3443,37 @@ impl Workspace {
                 )
             })
             .collect();
+
+        let plugin_chips: Vec<AnyElement> =
+            self.plugin_tabs
+                .iter()
+                .map(|t| t.key)
+                .filter_map(|key| {
+                    let (_, page) = self.plugin_tab(key, cx)?;
+                    let tab = ActiveTab::Plugin(key);
+                    Some(
+                        chip(("tab-plugin", key).into(), active_tab == tab)
+                            .pl_1p5()
+                            .max_w(rems(14.))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_tab(tab, window, cx)
+                            }))
+                            .child(
+                                Button::new(("close-plugin-tab", key))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .tooltip(hexa_i18n::t("Close tab", "Tutup tab"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_plugin_tab(key, window, cx)
+                                    })),
+                            )
+                            .child(div().min_w_0().truncate().child(page.title))
+                            .into_any_element(),
+                    )
+                })
+                .collect();
 
         TitleBar::new().h(rems(3.)).child(
             h_flex()
@@ -2746,6 +3549,7 @@ impl Workspace {
                             .child(hexa_i18n::t("About", "Tentang")),
                     )
                 })
+                .children(plugin_chips)
                 .child(self.detach_zone("detach-zone-tabs", cx))
                 .child(
                     div().id("new-tab").occlude().flex_shrink_0().child(
@@ -2753,28 +3557,45 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(IconName::Plus)
-                            .tooltip(hexa_i18n::t("New tab: a host or a local terminal", "Tab baru: host atau terminal lokal"))
+                            .tooltip(hexa_i18n::t(
+                                "New tab: a host or a local terminal",
+                                "Tab baru: host atau terminal lokal",
+                            ))
                             .accessibility_label(hexa_i18n::t("New tab", "Tab baru"))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)),
+                            ),
                     ),
                 )
                 .child(div().flex_1())
+                .children(self.plugin_toolbar(cx))
                 .when(in_session, |this| {
                     let open = self.side_panel;
                     this.child(
-                        div().id("side-panel-toggle").occlude().flex_shrink_0().child(
-                            Button::new("side-panel-button")
-                                .ghost()
-                                .small()
-                                .selected(open)
-                                .icon(IconName::PanelRight)
-                                .tooltip(if open { hexa_i18n::t("Hide snippets panel", "Tutup panel snippet") } else { hexa_i18n::t("Show snippets panel", "Buka panel snippet") })
-                                .accessibility_label(hexa_i18n::t("Snippets panel", "Panel snippet"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.side_panel = !this.side_panel;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .id("side-panel-toggle")
+                            .occlude()
+                            .flex_shrink_0()
+                            .child(
+                                Button::new("side-panel-button")
+                                    .ghost()
+                                    .small()
+                                    .selected(open)
+                                    .icon(IconName::PanelRight)
+                                    .tooltip(if open {
+                                        hexa_i18n::t("Hide snippets panel", "Tutup panel snippet")
+                                    } else {
+                                        hexa_i18n::t("Show snippets panel", "Buka panel snippet")
+                                    })
+                                    .accessibility_label(hexa_i18n::t(
+                                        "Snippets panel",
+                                        "Panel snippet",
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.side_panel = !this.side_panel;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                 }),
         )
@@ -2793,13 +3614,13 @@ impl Workspace {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .children(Section::NAVIGATION.iter().map(|section| {
-                let section = *section;
-                let active = self.active == section;
+            .children(self.sidebar_pages(cx).into_iter().map(|page| {
+                let active = page.active;
+                let target = page.target;
                 h_flex()
-                    .id(section.label())
+                    .id(ElementId::Name(page.id))
                     .role(Role::Tab)
-                    .aria_label(section.label())
+                    .aria_label(page.title.clone())
                     .aria_selected(active)
                     .h(rems(2.5))
                     .px_3()
@@ -2814,12 +3635,16 @@ impl Workspace {
                         this.bg(theme.sidebar_accent)
                             .text_color(theme.sidebar_accent_foreground)
                     })
-                    .when(!active, |this| this.hover(|this| this.bg(theme.secondary_hover)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_section(section, window, cx)
-                    }))
-                    .child(Icon::new(section.icon()).small())
-                    .when(!collapsed, |this| this.child(section.label()))
+                    .when(!active, |this| {
+                        this.hover(|this| this.bg(theme.secondary_hover))
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_page(&target, window, cx)),
+                    )
+                    .child(page.icon.small())
+                    .when(!collapsed, |this| {
+                        this.child(div().min_w_0().truncate().child(page.title))
+                    })
             }))
     }
 
@@ -2829,7 +3654,10 @@ impl Workspace {
             return None;
         };
         let pane = self.group_of(id).map(|g| g.focused).unwrap_or(id);
-        self.tabs.iter().find(|t| t.id() == pane).and_then(|t| t.terminal(cx))
+        self.tabs
+            .iter()
+            .find(|t| t.id() == pane)
+            .and_then(|t| t.terminal(cx))
     }
 
     /// Next match of "Search terminal": `up` looks towards older output.
@@ -2846,7 +3674,12 @@ impl Workspace {
     /// Tools, snippets and themes beside a session, as Termius has them.
     fn render_side_panel(&self, tab: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let side_tab = self.side_tab;
+        let has_plugin_panel = !self.plugins.read(cx).ui().panels().is_empty();
+        // The plugin tab goes away with the last panel.
+        let side_tab = match self.side_tab {
+            SideTab::Plugins if !has_plugin_panel => SideTab::Snippets,
+            other => other,
+        };
         let tab_button = |id: &'static str, icon: IconName, label: &'static str, value: SideTab| {
             Button::new(id)
                 .ghost()
@@ -2880,19 +3713,38 @@ impl Workspace {
                     .p_0p5()
                     .rounded(theme.radius)
                     .bg(theme.muted)
-                    .child(tab_button("side-find-tab", IconName::Search, hexa_i18n::t("Tools", "Alat"), SideTab::Find))
-                    .child(tab_button("side-snippets-tab", IconName::Braces, "Snippets", SideTab::Snippets))
+                    .child(tab_button(
+                        "side-find-tab",
+                        IconName::Search,
+                        hexa_i18n::t("Tools", "Alat"),
+                        SideTab::Find,
+                    ))
+                    .child(tab_button(
+                        "side-snippets-tab",
+                        IconName::Braces,
+                        "Snippets",
+                        SideTab::Snippets,
+                    ))
                     .child(tab_button(
                         "side-themes-tab",
                         IconName::Palette,
                         hexa_i18n::t("Themes", "Tema"),
                         SideTab::Themes,
-                    )),
+                    ))
+                    .when(has_plugin_panel, |this| {
+                        this.child(tab_button(
+                            "side-plugins-tab",
+                            IconName::Puzzle,
+                            "Plugins",
+                            SideTab::Plugins,
+                        ))
+                    }),
             )
             .map(|this| match side_tab {
                 SideTab::Find => this.child(self.render_side_find(cx)),
                 SideTab::Snippets => this.child(self.render_side_snippets(tab, cx)),
                 SideTab::Themes => this.child(self.render_side_themes(cx)),
+                SideTab::Plugins => this.child(self.render_side_plugins(cx)),
             })
     }
 
@@ -2956,10 +3808,14 @@ impl Workspace {
 
     /// Saves and applies the terminal colors and text size.
     fn set_terminal_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
-        let _ = self.store.set_setting(SCHEME_KEY, style.scheme.map(|s| s.name));
+        let _ = self
+            .store
+            .set_setting(SCHEME_KEY, style.scheme.map(|s| s.name));
         let size = style.font_size.map(|v| v.to_string());
         let _ = self.store.set_setting(FONT_SIZE_KEY, size.as_deref());
-        let _ = self.store.set_setting(FONT_FAMILY_KEY, style.font_family.as_deref());
+        let _ = self
+            .store
+            .set_setting(FONT_FAMILY_KEY, style.font_family.as_deref());
         TerminalStyle::set(style, cx);
     }
 
@@ -2969,14 +3825,20 @@ impl Workspace {
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
             let mut style = TerminalStyle::get(cx);
-            let base = style.font_size.unwrap_or(f32::from(cx.theme().mono_font_size));
+            let base = style
+                .font_size
+                .unwrap_or(f32::from(cx.theme().mono_font_size));
             style.font_size = Some((base + delta).clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
             this.set_terminal_style(style, cx);
         })
     }
 
     /// A menu of the installed monospaced fonts for every terminal.
-    fn font_family_button(&self, style: &TerminalStyle, cx: &mut Context<Self>) -> impl IntoElement {
+    fn font_family_button(
+        &self,
+        style: &TerminalStyle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let current: SharedString = style
             .font_family
             .clone()
@@ -2994,7 +3856,10 @@ impl Workspace {
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let family = family.clone();
                         Workspace::later(&this, window, cx, move |ws, _, cx| {
-                            let style = TerminalStyle { font_family: family, ..TerminalStyle::get(cx) };
+                            let style = TerminalStyle {
+                                font_family: family,
+                                ..TerminalStyle::get(cx)
+                            };
                             ws.set_terminal_style(style, cx);
                         });
                     }
@@ -3027,16 +3892,34 @@ impl Workspace {
         };
         let in_session = matches!(self.active_tab, ActiveTab::Session(_));
         let (base_bg, base_fg) = crate::chrome::base(cx);
-        let hexa = (None, "Hexa", base_bg, base_fg, [
-            theme.red, theme.green, theme.yellow, theme.blue, theme.magenta, theme.cyan,
-        ]);
-        let choices = std::iter::once(hexa).chain(SCHEMES.iter().map(|s| {
+        let hexa = (
+            None,
+            "Hexa",
+            base_bg,
+            base_fg,
+            [
+                theme.red,
+                theme.green,
+                theme.yellow,
+                theme.blue,
+                theme.magenta,
+                theme.cyan,
+            ],
+        );
+        let choices = std::iter::once(hexa).chain(hexa_terminal::schemes().into_iter().map(|s| {
             (
                 Some(s),
                 s.name,
                 s.background(),
                 s.foreground(),
-                [s.ansi(1), s.ansi(2), s.ansi(3), s.ansi(4), s.ansi(5), s.ansi(6)],
+                [
+                    s.ansi(1),
+                    s.ansi(2),
+                    s.ansi(3),
+                    s.ansi(4),
+                    s.ansi(5),
+                    s.ansi(6),
+                ],
             )
         }));
         v_flex()
@@ -3226,7 +4109,13 @@ impl Workspace {
             })
             .collect();
         // Loose snippets first, then each package under its name.
-        snippets.sort_by_key(|s| (!s.package.is_empty(), s.package.to_lowercase(), s.name.to_lowercase()));
+        snippets.sort_by_key(|s| {
+            (
+                !s.package.is_empty(),
+                s.package.to_lowercase(),
+                s.name.to_lowercase(),
+            )
+        });
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut package: Option<String> = None;
         for snippet in snippets {
@@ -3260,7 +4149,13 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_snippet_in(id, tab, window, cx)
                     }))
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(snippet.name))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(snippet.name),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -3329,8 +4224,19 @@ impl Workspace {
 
     /// Runs a snippet in one session: at once when it has no variables,
     /// through the form otherwise.
-    fn run_snippet_in(&mut self, id: i64, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(terminal) = self.tabs.iter().find(|t| t.id() == tab).and_then(|t| t.terminal(cx)) else {
+    fn run_snippet_in(
+        &mut self,
+        id: i64,
+        tab: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(terminal) = self
+            .tabs
+            .iter()
+            .find(|t| t.id() == tab)
+            .and_then(|t| t.terminal(cx))
+        else {
             return;
         };
         let Some(snippet) = self.store.snippet(id).ok().flatten() else {
@@ -3394,7 +4300,11 @@ impl Workspace {
     ) -> AnyElement {
         match layout {
             Layout::Leaf(id) => self.render_pane(*id, focused, cx),
-            Layout::Split { row, children, sizes } => {
+            Layout::Split {
+                row,
+                children,
+                sizes,
+            } => {
                 let row = *row;
                 let here = path.clone();
                 let mut split = div()
@@ -3460,7 +4370,9 @@ impl Workspace {
         // The header shares the terminal's colors, so the pane reads as one piece.
         let (pane_bg, pane_fg) = self
             .scheme_of(id, cx)
-            .map_or((theme.background, theme.foreground), |s| (s.background(), s.foreground()));
+            .map_or((theme.background, theme.foreground), |s| {
+                (s.background(), s.foreground())
+            });
         let pane = v_flex()
             .id(("pane", key))
             .when(self.dragging == Some((id, true)), |this| this.opacity(0.4))
@@ -3505,12 +4417,30 @@ impl Workspace {
                         },
                         Self::drag_preview(cx.entity().downgrade()),
                     )
-                    .child(match tab.os(cx).and_then(|os| hexa_theme::os::host_logo(&os, rems(0.875))) {
-                        Some(logo) => logo.text_color(pane_fg).into_any_element(),
-                        None => Icon::new(tab.icon(cx)).xsmall().text_color(pane_fg).into_any_element(),
-                    })
-                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(tab.label(cx)))
-                    .child(div().text_color(theme.muted_foreground).truncate().child(tab.subtitle(cx)))
+                    .child(
+                        match tab
+                            .os(cx)
+                            .and_then(|os| hexa_theme::os::host_logo(&os, rems(0.875)))
+                        {
+                            Some(logo) => logo.text_color(pane_fg).into_any_element(),
+                            None => Icon::new(tab.icon(cx))
+                                .xsmall()
+                                .text_color(pane_fg)
+                                .into_any_element(),
+                        },
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(tab.label(cx)),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(tab.subtitle(cx)),
+                    )
                     .when(dropped, |this| {
                         let tab = tab.clone();
                         this.child(
@@ -3532,7 +4462,8 @@ impl Workspace {
                         h_flex()
                             .gap_1()
                             .when(!active && !broadcast, |this| {
-                                this.invisible().group_hover(group_name.clone(), |this| this.visible())
+                                this.invisible()
+                                    .group_hover(group_name.clone(), |this| this.visible())
                             })
                             .child(
                                 Button::new(("pane-broadcast", key))
@@ -3545,7 +4476,9 @@ impl Workspace {
                                         "Type in every session of this tab at once",
                                         "Ketik di semua sesi tab ini sekaligus",
                                     ))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_broadcast(id, cx))),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_broadcast(id, cx)
+                                    })),
                             )
                             .child(
                                 Button::new(("pane-maximize", key))
@@ -3569,17 +4502,14 @@ impl Workspace {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(tab.view()),
-            );
+            .child(div().relative().flex_1().min_h_0().child(tab.view()));
         let this = cx.entity().downgrade();
         let can_again = tab.again(cx).is_some();
         self.droppable(pane, id, cx)
-            .context_menu(move |menu, _, _| pane_menu(menu, &this, id, broadcast, can_again))
+            .context_menu(move |menu, _, cx| {
+                let menu = pane_menu(menu, &this, id, broadcast, can_again);
+                with_plugin_items(menu, &this, MenuPlace::Terminal, id, cx)
+            })
             .into_any_element()
     }
 
@@ -3654,14 +4584,21 @@ impl Workspace {
                                     .flex_1()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(hexa_i18n::tf!("Terminals · {}", "Terminal · {}", ids.len())),
+                                    .child(hexa_i18n::tf!(
+                                        "Terminals · {}",
+                                        "Terminal · {}",
+                                        ids.len()
+                                    )),
                             )
                             .child(
                                 Button::new("restore-split")
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Minimize)
-                                    .tooltip(hexa_i18n::t("Back to split view", "Kembali ke tampilan terbagi"))
+                                    .tooltip(hexa_i18n::t(
+                                        "Back to split view",
+                                        "Kembali ke tampilan terbagi",
+                                    ))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.toggle_maximized(focused, window, cx)
                                     })),
@@ -3673,7 +4610,9 @@ impl Workspace {
                                     .icon(IconName::Radio)
                                     .selected(broadcast)
                                     .tooltip("Broadcast")
-                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_broadcast(focused, cx))),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_broadcast(focused, cx)
+                                    })),
                             ),
                     )
                     .children(rows),
@@ -3692,7 +4631,9 @@ impl Workspace {
             let mut parts = Vec::new();
             let mut next = id;
             while let Some(id) = next {
-                let Some(group) = groups.iter().find(|g| g.id == id) else { break };
+                let Some(group) = groups.iter().find(|g| g.id == id) else {
+                    break;
+                };
                 parts.push(group.name.clone());
                 next = group.parent_id;
                 if parts.len() > groups.len() {
@@ -3740,7 +4681,10 @@ impl Workspace {
                 .hover(|s| s.bg(theme.secondary_active))
         };
 
-        let renaming = self.renaming_template.as_ref().map(|(key, input, _)| (key.clone(), input.clone()));
+        let renaming = self
+            .renaming_template
+            .as_ref()
+            .map(|(key, input, _)| (key.clone(), input.clone()));
         let template_rows: Vec<AnyElement> = saved
             .into_iter()
             .enumerate()
@@ -3750,8 +4694,12 @@ impl Workspace {
                 let name = template.name.clone();
                 let plan = template.plan.clone();
                 let group: SharedString = format!("template-row-{ix}").into();
-                let editing = renaming.as_ref().filter(|(k, _)| *k == key).map(|(_, input)| input.clone());
-                let (rename_key, rename_name, delete_key) = (key.clone(), name.clone(), key.clone());
+                let editing = renaming
+                    .as_ref()
+                    .filter(|(k, _)| *k == key)
+                    .map(|(_, input)| input.clone());
+                let (rename_key, rename_name, delete_key) =
+                    (key.clone(), name.clone(), key.clone());
                 row(("template", ix).into())
                     .group(group.clone())
                     .bg(theme.secondary_hover)
@@ -3773,7 +4721,11 @@ impl Workspace {
                             .child(Icon::new(IconName::LayoutGrid).xsmall()),
                     )
                     .child(match editing {
-                        Some(input) => div().flex_1().min_w_0().child(Input::new(&input).small()).into_any_element(),
+                        Some(input) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&input).small())
+                            .into_any_element(),
                         None => div()
                             .flex_1()
                             .min_w_0()
@@ -3806,7 +4758,12 @@ impl Workspace {
                                     .tooltip(hexa_i18n::t("Rename", "Ganti nama"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.rename_template(rename_key.clone(), rename_name.clone(), window, cx)
+                                        this.rename_template(
+                                            rename_key.clone(),
+                                            rename_name.clone(),
+                                            window,
+                                            cx,
+                                        )
                                     })),
                             )
                             .child(
@@ -3817,8 +4774,13 @@ impl Workspace {
                                     .tooltip(hexa_i18n::t("Delete", "Hapus"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        if let Err(err) = templates::delete_template(&this.store, &delete_key) {
-                                            window.push_notification(Notification::error(err.to_string()), cx);
+                                        if let Err(err) =
+                                            templates::delete_template(&this.store, &delete_key)
+                                        {
+                                            window.push_notification(
+                                                Notification::error(err.to_string()),
+                                                cx,
+                                            );
                                         }
                                         cx.notify();
                                     })),
@@ -3839,17 +4801,19 @@ impl Workspace {
                 row(("recent-host", id as u64).into())
                     .when(ix % 2 == 1, |this| this.bg(theme.secondary_hover))
                     .when(picked == Some(true), |this| this.bg(theme.secondary_active))
-                    .on_click(cx.listener(move |this, _, window, cx| match this.picking.as_mut() {
-                        Some(picked) => {
-                            if let Some(ix) = picked.iter().position(|p| *p == id) {
-                                picked.remove(ix);
-                            } else {
-                                picked.push(id);
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| match this.picking.as_mut() {
+                            Some(picked) => {
+                                if let Some(ix) = picked.iter().position(|p| *p == id) {
+                                    picked.remove(ix);
+                                } else {
+                                    picked.push(id);
+                                }
+                                cx.notify();
                             }
-                            cx.notify();
-                        }
-                        None => this.open_from_new_tab(id, window, cx),
-                    }))
+                            None => this.open_from_new_tab(id, window, cx),
+                        }),
+                    )
                     .child(if host.os.is_empty() {
                         div()
                             .size(rems(1.5))
@@ -3864,13 +4828,33 @@ impl Workspace {
                     } else {
                         hexa_theme::os::host_tile(&host.os, rems(1.5), cx)
                     })
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(host.label.clone()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(group_path(host.group_id)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(host.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(group_path(host.group_id)),
+                    )
                     .when_some(picked, |this, picked| {
                         this.child(
-                            Icon::new(if picked { IconName::CircleCheck } else { IconName::CircleDashed })
-                                .small()
-                                .text_color(if picked { theme.primary } else { theme.muted_foreground }),
+                            Icon::new(if picked {
+                                IconName::CircleCheck
+                            } else {
+                                IconName::CircleDashed
+                            })
+                            .small()
+                            .text_color(if picked {
+                                theme.primary
+                            } else {
+                                theme.muted_foreground
+                            }),
                         )
                     })
                     .into_any_element()
@@ -3900,7 +4884,11 @@ impl Workspace {
                             .selected(picking.is_some())
                             .label(hexa_i18n::t("Create a workspace", "Buat workspace"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.picking = if this.picking.is_some() { None } else { Some(Vec::new()) };
+                                this.picking = if this.picking.is_some() {
+                                    None
+                                } else {
+                                    Some(Vec::new())
+                                };
                                 cx.notify();
                             })),
                     )
@@ -3909,8 +4897,13 @@ impl Workspace {
                             .small()
                             .disabled(!can_restore)
                             .label(hexa_i18n::t("Restore", "Pulihkan"))
-                            .tooltip(hexa_i18n::t("Open the tab closed last again", "Buka lagi tab yang terakhir ditutup"))
-                            .on_click(cx.listener(|this, _, window, cx| this.restore_closed(window, cx))),
+                            .tooltip(hexa_i18n::t(
+                                "Open the tab closed last again",
+                                "Buka lagi tab yang terakhir ditutup",
+                            ))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.restore_closed(window, cx)),
+                            ),
                     ),
             )
             .when(picking.is_some(), |this| {
@@ -3925,7 +4918,10 @@ impl Workspace {
                                 .flex_1()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child(hexa_i18n::t("Pick the hosts to open side by side", "Pilih host yang dibuka berdampingan")),
+                                .child(hexa_i18n::t(
+                                    "Pick the hosts to open side by side",
+                                    "Pilih host yang dibuka berdampingan",
+                                )),
                         )
                         .child(
                             Button::new("open-workspace")
@@ -3934,7 +4930,9 @@ impl Workspace {
                                 .disabled(picked_count < 2)
                                 .label(hexa_i18n::tf!("Open {picked_count}", "Buka {picked_count}"))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    let Some(picked) = this.picking.take() else { return };
+                                    let Some(picked) = this.picking.take() else {
+                                        return;
+                                    };
                                     let share = 1. / picked.len() as f32;
                                     let plan = Plan::Split {
                                         row: true,
@@ -3973,13 +4971,23 @@ impl Workspace {
                             .bg(theme.muted)
                             .cursor_text()
                             .text_color(theme.muted_foreground)
-                            .on_click(cx.listener(|this, _, window, cx| crate::palette::open(this, window, cx)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                crate::palette::open(this, window, cx)
+                            }))
                             .child(Icon::new(IconName::Search).small())
-                            .child(div().flex_1().child(hexa_i18n::t("Search hosts or tabs", "Cari host atau tab")))
+                            .child(
+                                div().flex_1().child(hexa_i18n::t(
+                                    "Search hosts or tabs",
+                                    "Cari host atau tab",
+                                )),
+                            )
                             .child(div().text_sm().child(crate::palette::OPEN_HINT)),
                     )
                     .when(!template_rows.is_empty(), |this| {
-                        this.child(card(hexa_i18n::t("Workspace templates", "Template workspace")).children(template_rows))
+                        this.child(
+                            card(hexa_i18n::t("Workspace templates", "Template workspace"))
+                                .children(template_rows),
+                        )
                     })
                     .child(recent_card),
             )
@@ -3996,21 +5004,32 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .children(self.sections.get(&self.active).cloned()),
+                        .child(self.render_page(cx)),
                 )
                 .into_any_element(),
             ActiveTab::Sftp => self.render_sftp(cx),
             ActiveTab::NewTab => self.render_new_tab(cx),
             ActiveTab::About => crate::about::render(cx),
+            ActiveTab::Plugin(key) => self.render_plugin_tab(key, cx),
             ActiveTab::Session(id) => {
                 let Some(group) = self.group_of(id) else {
                     return div().into_any_element();
                 };
                 let body = if group.len() == 1 {
                     match self.pane(id) {
-                        Some(tab) => self
-                            .droppable(div().size_full().child(tab.view()), id, cx)
-                            .into_any_element(),
+                        Some(tab) => {
+                            let view = self.droppable(div().size_full().child(tab.view()), id, cx);
+                            // A lone session has no menu of its own.
+                            if self.has_plugin_menu(MenuPlace::Terminal, cx) {
+                                let this = cx.entity().downgrade();
+                                view.context_menu(move |menu, _, cx| {
+                                    with_plugin_items(menu, &this, MenuPlace::Terminal, id, cx)
+                                })
+                                .into_any_element()
+                            } else {
+                                view.into_any_element()
+                            }
+                        }
                         None => div().into_any_element(),
                     }
                 } else if group.maximized {
@@ -4019,9 +5038,11 @@ impl Workspace {
                     // The pane being dragged leaves the layout while it moves,
                     // so the others show the space it would leave.
                     let layout = match self.dragging {
-                        Some((dragged, true)) if group.layout.contains(dragged) => {
-                            group.layout.clone().remove(dragged).unwrap_or_else(|| group.layout.clone())
-                        }
+                        Some((dragged, true)) if group.layout.contains(dragged) => group
+                            .layout
+                            .clone()
+                            .remove(dragged)
+                            .unwrap_or_else(|| group.layout.clone()),
                         _ => group.layout.clone(),
                     };
                     let key = group.key;
@@ -4034,7 +5055,9 @@ impl Workspace {
                 h_flex()
                     .size_full()
                     .child(div().flex_1().min_w_0().h_full().child(body))
-                    .when(self.side_panel, |this| this.child(self.render_side_panel(id, cx)))
+                    .when(self.side_panel, |this| {
+                        this.child(self.render_side_panel(id, cx))
+                    })
                     .into_any_element()
             }
         }
@@ -4049,6 +5072,11 @@ impl Render for Workspace {
             self.dragging = None;
         }
         self.sync_chrome(window, cx);
+        self.sync_plugin_sessions(window, cx);
+        self.sync_plugin_theme(cx);
+        self.sync_output_taps(cx);
+        self.sync_plugin_inputs(window, cx);
+        self.sync_plugin_tabs(window, cx);
         v_flex()
             .id("hexa-workspace")
             .track_focus(&self.focus_handle)
@@ -4059,12 +5087,21 @@ impl Render for Workspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)))
+            .on_action(cx.listener(|this, run: &RunPluginCommand, _, cx| {
+                this.plugins.read(cx).run_command(&run.plugin, &run.command)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleTheme, window, cx| this.toggle_theme(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 crate::palette::open(this, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ShowHosts, w, cx| this.open_section(Section::Hosts, w, cx)))
-            .on_action(cx.listener(|this, _: &ShowVault, w, cx| this.open_section(Section::Vault, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowHosts, w, cx| this.open_section(Section::Hosts, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowVault, w, cx| this.open_section(Section::Vault, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ShowSnippets, w, cx| {
                 this.open_section(Section::Snippets, w, cx)
             }))
@@ -4077,13 +5114,33 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowSettings, w, cx| {
                 this.open_section(Section::Settings, w, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenSftp, window, cx| {
-                this.open_sftp_for_focused(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &OpenSftp, window, cx| {
+                    this.open_sftp_for_focused(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)),
+            )
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.open_about(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &FocusSessionLeft, w, cx| {
+                    this.focus_session(Dir::Left, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &FocusSessionRight, w, cx| {
+                this.focus_session(Dir::Right, w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusSessionUp, w, cx| this.focus_session(Dir::Up, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusSessionDown, w, cx| {
+                    this.focus_session(Dir::Down, w, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &GoToTab1, w, cx| this.go_to_tab(0, w, cx)))
             .on_action(cx.listener(|this, _: &GoToTab2, w, cx| this.go_to_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &GoToTab3, w, cx| this.go_to_tab(2, w, cx)))
@@ -4103,6 +5160,9 @@ impl Render for Workspace {
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(window, cx))
             .child(div().flex_1().min_h_0().child(self.render_content(cx)))
+            .child(self.status_bar.clone())
+            .relative()
+            .child(self.decor_layer.clone())
     }
 }
 
@@ -4132,6 +5192,7 @@ fn connecting_pulse(window: &mut Window, cx: &mut App) -> f32 {
         IterationCount, Keyframe, Keyframes, PlaybackDirection, Timing, animate_keyframes,
     };
     let motion = cx.theme().motion_tokens().clone();
+    #[expect(clippy::expect_used, reason = "the keyframes are constant and ordered")]
     let frames = Keyframes::try_new([Keyframe::new(0.0, 1.0_f32), Keyframe::new(1.0, 0.35_f32)])
         .expect("two ordered keyframes");
     let timing = Timing::new(motion.duration_slow * 2)
@@ -4154,6 +5215,20 @@ fn later_item(
     })
 }
 
+/// Adds the plugins' items for a session's menu.
+fn with_plugin_items(
+    menu: PopupMenu,
+    this: &WeakEntity<Workspace>,
+    place: MenuPlace,
+    pane: EntityId,
+    cx: &App,
+) -> PopupMenu {
+    match this.upgrade() {
+        Some(ws) => ws.read(cx).plugin_menu(menu, place, pane, cx),
+        None => menu,
+    }
+}
+
 /// The menu on a title-bar tab (right click).
 fn tab_menu(
     menu: PopupMenu,
@@ -4166,9 +5241,11 @@ fn tab_menu(
     let mut menu = menu;
     if can_again {
         menu = menu
-            .item(later_item(hexa_i18n::t("Duplicate", "Duplikat"), this, move |ws, w, cx| {
-                ws.duplicate(pane, None, w, cx)
-            }))
+            .item(later_item(
+                hexa_i18n::t("Duplicate", "Duplikat"),
+                this,
+                move |ws, w, cx| ws.duplicate(pane, None, w, cx),
+            ))
             .item(later_item(
                 hexa_i18n::t("Duplicate in new window", "Duplikat di jendela baru"),
                 this,
@@ -4176,46 +5253,57 @@ fn tab_menu(
             ))
             .separator()
             .item(
-                later_item(hexa_i18n::t("Split right", "Split ke kanan"), this, move |ws, w, cx| {
-                    ws.duplicate(pane, Some(Dir::Right), w, cx)
-                })
+                later_item(
+                    hexa_i18n::t("Split right", "Split ke kanan"),
+                    this,
+                    move |ws, w, cx| ws.duplicate(pane, Some(Dir::Right), w, cx),
+                )
                 .icon(IconName::Columns2),
             )
             .item(
-                later_item(hexa_i18n::t("Split down", "Split ke bawah"), this, move |ws, w, cx| {
-                    ws.duplicate(pane, Some(Dir::Down), w, cx)
-                })
+                later_item(
+                    hexa_i18n::t("Split down", "Split ke bawah"),
+                    this,
+                    move |ws, w, cx| ws.duplicate(pane, Some(Dir::Down), w, cx),
+                )
                 .icon(IconName::Rows2),
             )
             .separator();
     }
     if several {
-        menu = menu.item(
-            later_item(
-                if broadcast {
-                    hexa_i18n::t("Stop broadcast", "Hentikan broadcast")
-                } else {
-                    hexa_i18n::t("Broadcast input", "Broadcast input")
-                },
-                this,
-                move |ws, _, cx| ws.toggle_broadcast(pane, cx),
-            ),
-        );
+        menu = menu.item(later_item(
+            if broadcast {
+                hexa_i18n::t("Stop broadcast", "Hentikan broadcast")
+            } else {
+                hexa_i18n::t("Broadcast input", "Broadcast input")
+            },
+            this,
+            move |ws, _, cx| ws.toggle_broadcast(pane, cx),
+        ));
         menu = menu.separator();
     }
-    menu.item(later_item(hexa_i18n::t("Rename", "Ganti nama"), this, move |ws, w, cx| {
-        ws.rename_group(pane, w, cx)
-    }))
+    menu.item(later_item(
+        hexa_i18n::t("Rename", "Ganti nama"),
+        this,
+        move |ws, w, cx| ws.rename_group(pane, w, cx),
+    ))
     // A template is a layout of several sessions; one session is a host.
     .when(several, |menu| {
         menu.item(later_item(
-            hexa_i18n::t("Save as workspace template", "Simpan sebagai template workspace"),
+            hexa_i18n::t(
+                "Save as workspace template",
+                "Simpan sebagai template workspace",
+            ),
             this,
             move |ws, w, cx| ws.save_template(pane, w, cx),
         ))
     })
     .separator()
-    .item(later_item(hexa_i18n::t("Close", "Tutup"), this, move |ws, w, cx| ws.close_group(pane, w, cx)))
+    .item(later_item(
+        hexa_i18n::t("Close", "Tutup"),
+        this,
+        move |ws, w, cx| ws.close_group(pane, w, cx),
+    ))
 }
 
 /// The menu on one session of a split tab (right click on its header).
@@ -4227,9 +5315,11 @@ fn pane_menu(
     can_again: bool,
 ) -> PopupMenu {
     let menu = if can_again {
-        menu.item(later_item(hexa_i18n::t("Duplicate", "Duplikat"), this, move |ws, w, cx| {
-            ws.duplicate(pane, None, w, cx)
-        }))
+        menu.item(later_item(
+            hexa_i18n::t("Duplicate", "Duplikat"),
+            this,
+            move |ws, w, cx| ws.duplicate(pane, None, w, cx),
+        ))
         .separator()
     } else {
         menu
@@ -4243,11 +5333,17 @@ fn pane_menu(
         this,
         move |ws, _, cx| ws.toggle_broadcast(pane, cx),
     ))
-    .item(later_item(hexa_i18n::t("Maximize", "Perbesar"), this, move |ws, w, cx| {
-        ws.toggle_maximized(pane, w, cx)
-    }))
+    .item(later_item(
+        hexa_i18n::t("Maximize", "Perbesar"),
+        this,
+        move |ws, w, cx| ws.toggle_maximized(pane, w, cx),
+    ))
     .separator()
-    .item(later_item(hexa_i18n::t("Close", "Tutup"), this, move |ws, w, cx| ws.close_tab(pane, w, cx)))
+    .item(later_item(
+        hexa_i18n::t("Close", "Tutup"),
+        this,
+        move |ws, w, cx| ws.close_tab(pane, w, cx),
+    ))
 }
 
 #[cfg(test)]
@@ -4258,26 +5354,35 @@ mod tests {
 
     use gpui_kit::Action as _;
     use gpui_kit::AppContext as _;
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, VisualTestContext};
     use gpui_kit::Entity;
     use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use hexa_store::Store;
 
     use super::{ActiveTab, CloseTab, CloseWindow, Workspace, key_commands};
 
-    fn default_of(name: &str) -> &'static str {
+    fn default_of(name: &str) -> gpui_kit::SharedString {
         key_commands()
             .iter()
             .find(|command| command.name() == name)
             .unwrap_or_else(|| panic!("no key command named {name:?}"))
             .default
+            .clone()
     }
 
     #[test]
     fn macos_close_shortcuts_are_macos_only_by_default() {
-        let expected_close_tab = if cfg!(target_os = "macos") { "cmd-w" } else { "" };
-        let expected_close_window = if cfg!(target_os = "macos") { "cmd-shift-w" } else { "" };
+        let expected_close_tab = if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            ""
+        };
+        let expected_close_window = if cfg!(target_os = "macos") {
+            "cmd-shift-w"
+        } else {
+            ""
+        };
         assert_eq!(default_of("hexa::CloseTab"), expected_close_tab);
         assert_eq!(default_of("hexa::CloseWindow"), expected_close_window);
     }
@@ -4309,7 +5414,10 @@ mod tests {
         // `view` is the Root entity; the Workspace is its content.
         let ws = cx.update(|_, app| {
             let root = view.read(app);
-            root.view().clone().downcast::<Workspace>().expect("workspace under Root")
+            root.view()
+                .clone()
+                .downcast::<Workspace>()
+                .expect("workspace under Root")
         });
         (ws, cx)
     }
@@ -4322,9 +5430,200 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn close_tab_action_closes_dialog_then_active_tab_then_window(
-        cx: &mut TestAppContext,
-    ) {
+    fn palette_enter_opens_the_selected_host(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+        let selected_id = view.update_in(cx, |this, _, _| {
+            let mut host = hexa_store::Host {
+                label: "First host".into(),
+                address: "first.invalid".into(),
+                ..Default::default()
+            };
+            this.store.save_host(&mut host).unwrap();
+            host.id = 0;
+            host.label = "Second host".into();
+            host.address = "second.invalid".into();
+            this.store.save_host(&mut host).unwrap();
+            host.id
+        });
+        for (index, input_action_only) in [true, false].into_iter().enumerate() {
+            view.update_in(cx, crate::palette::open);
+            render_frame(cx);
+            cx.update(|window, app| {
+                window.press("down", app);
+                if input_action_only {
+                    window.dispatch_action(
+                        Box::new(gpui_kit::base::input::Enter {
+                            secondary: false,
+                            shift: false,
+                        }),
+                        app,
+                    );
+                } else {
+                    window.press("enter", app);
+                }
+            });
+            cx.run_until_parked();
+
+            cx.read(|app| {
+                let workspace = view.read(app);
+                assert_eq!(
+                    workspace.tabs.len(),
+                    index + 1,
+                    "Enter should open one host session"
+                );
+                let Some(super::SessionTab::Ssh(panel)) = workspace.tabs.last() else {
+                    panic!("Enter should open an SSH session");
+                };
+                assert_eq!(panel.read(app).host_id(), selected_id);
+            });
+            cx.cx
+                .background_executor
+                .advance_clock(std::time::Duration::from_millis(300));
+            render_frame(cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn session_shortcuts_follow_pane_positions_in_the_current_workspace(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+        let [top_left, top_right, bottom_left, bottom_right] =
+            view.update_in(cx, |this, window, cx| {
+                let host = hexa_store::Host {
+                    label: "Test host".into(),
+                    ..Default::default()
+                };
+                this.ask_login_tab(host.clone(), None, None, window, cx);
+                let top_left = this.tabs.last().unwrap().id();
+                this.ask_login_tab(
+                    host.clone(),
+                    None,
+                    Some((top_left, super::Dir::Right)),
+                    window,
+                    cx,
+                );
+                let top_right = this.tabs.last().unwrap().id();
+                this.ask_login_tab(
+                    host.clone(),
+                    None,
+                    Some((top_right, super::Dir::Down)),
+                    window,
+                    cx,
+                );
+                let bottom_right = this.tabs.last().unwrap().id();
+                this.ask_login_tab(
+                    host.clone(),
+                    None,
+                    Some((top_left, super::Dir::Down)),
+                    window,
+                    cx,
+                );
+                let bottom_left = this.tabs.last().unwrap().id();
+                this.ask_login_tab(host, None, None, window, cx);
+                this.jump_to(top_left, window, cx);
+                [top_left, top_right, bottom_left, bottom_right]
+            });
+        render_frame(cx);
+        cx.update(|window, app| {
+            assert!(view.read(app).focus_handle.contains_focused(window, app));
+        });
+
+        for (key, expected) in [
+            ("ctrl-shift-right", top_right),
+            ("ctrl-shift-right", top_right),
+            ("ctrl-shift-down", bottom_right),
+            ("ctrl-shift-left", bottom_left),
+            ("ctrl-shift-up", top_left),
+        ] {
+            cx.update(|window, app| window.press(key, app));
+            render_frame(cx);
+            cx.update(|window, app| {
+                let workspace = view.read(app);
+                assert_eq!(workspace.active_tab, ActiveTab::Session(expected), "{key}");
+                assert!(
+                    workspace
+                        .pane(expected)
+                        .unwrap()
+                        .focus_handle(app)
+                        .contains_focused(window, app)
+                );
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn dragging_a_tab_along_the_title_bar_reorders_it(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+        let keys = view.update_in(cx, |this, window, cx| {
+            // Names of different lengths, so the tabs differ in width.
+            for label in ["A", "A much longer name", "C"] {
+                let host = hexa_store::Host {
+                    label: label.into(),
+                    ..Default::default()
+                };
+                this.ask_login_tab(host, None, None, window, cx);
+            }
+            this.groups.iter().map(|g| g.key).collect::<Vec<_>>()
+        });
+        let [a, b, c] = keys[..] else {
+            panic!("three tabs should be open");
+        };
+        render_frame(cx);
+        let active = cx.read(|app| view.read(app).active_tab);
+        let order = |cx: &mut VisualTestContext| {
+            cx.read(|app| {
+                view.read(app)
+                    .groups
+                    .iter()
+                    .map(|g| g.key)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let tab = |cx: &mut VisualTestContext, key: u64| {
+            let name: &'static str = Box::leak(format!("session-tab-{key}").into_boxed_str());
+            cx.debug_bounds(name).unwrap()
+        };
+        let none = gpui_kit::Modifiers::default();
+        let held = Some(super::MouseButton::Left);
+        let nudge = super::point(super::px(4.), super::px(0.));
+
+        // Right, past one tab: a still pointer must not swap them back.
+        let start = tab(cx, a).center();
+        cx.simulate_mouse_down(start, super::MouseButton::Left, none);
+        cx.simulate_mouse_move(start + nudge, held, none);
+        let short = tab(cx, b).center() - nudge;
+        cx.simulate_mouse_move(short, held, none);
+        assert_eq!(order(cx), [a, b, c], "not past the middle yet");
+        let past = tab(cx, b).center() + nudge;
+        for _ in 0..3 {
+            cx.simulate_mouse_move(past, held, none);
+            render_frame(cx);
+            assert_eq!(order(cx), [b, a, c]);
+        }
+        // On past the last tab in one jump, then down to a terminal.
+        let end = tab(cx, c).top_right() + super::point(super::px(20.), super::px(5.));
+        cx.simulate_mouse_move(end, held, none);
+        render_frame(cx);
+        assert_eq!(order(cx), [b, c, a]);
+        let below = super::point(tab(cx, b).left(), super::px(300.));
+        cx.simulate_mouse_move(below, held, none);
+        assert_eq!(order(cx), [b, c, a], "only the title bar reorders");
+
+        // Back to the front in one jump.
+        let front = tab(cx, b).center() - nudge;
+        cx.simulate_mouse_move(front, held, none);
+        render_frame(cx);
+        assert_eq!(order(cx), [a, b, c]);
+        cx.simulate_mouse_up(front, super::MouseButton::Left, none);
+        render_frame(cx);
+        cx.read(|app| {
+            let this = view.read(app);
+            assert_eq!(this.active_tab, active, "moving a tab doesn't switch to it");
+            assert_eq!(this.dragging, None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn close_tab_action_closes_dialog_then_active_tab_then_window(cx: &mut TestAppContext) {
         let (view, cx) = workspace(cx);
 
         // --- NewTab page: close it, window stays. ---
@@ -4345,17 +5644,16 @@ mod tests {
             !cx.read(|app| view.read(app).new_tab),
             "CloseTab should close the NewTab page"
         );
-        assert_eq!(
-            cx.cx.windows().len(),
-            1,
-            "window must stay open"
-        );
+        assert_eq!(cx.cx.windows().len(), 1, "window must stay open");
 
         // --- About page: close it, window stays. ---
         view.update_in(cx, |this, window, cx| this.open_about(window, cx));
         cx.run_until_parked();
         render_frame(cx);
-        assert!(cx.read(|app| view.read(app).about), "setup: About should be open");
+        assert!(
+            cx.read(|app| view.read(app).about),
+            "setup: About should be open"
+        );
         cx.dispatch_action(CloseTab);
         cx.run_until_parked();
         assert!(
@@ -4380,14 +5678,17 @@ mod tests {
         // `CloseTab` closes via the global handler: the dialog begins its
         // exit transition (0.25s of test-clock time) instead of vanishing
         // instantly, so advance the clock and render a frame to finish it.
-        cx.cx.background_executor.advance_clock(std::time::Duration::from_millis(300));
+        cx.cx
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(300));
         cx.dispatch_action(CloseTab);
-        cx.cx.background_executor.advance_clock(std::time::Duration::from_millis(300));
+        cx.cx
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(300));
         cx.run_until_parked();
         render_frame(cx);
         assert!(
-            !cx.read(|app| view.read(app).new_tab)
-                && !cx.read(|app| view.read(app).about),
+            !cx.read(|app| view.read(app).new_tab) && !cx.read(|app| view.read(app).about),
             "dialog close must not touch tabs"
         );
         let has_dialog = cx.update(|window, app| window.has_active_dialog(app));
@@ -4405,9 +5706,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn close_window_action_removes_active_window_even_with_open_new_tab(
-        cx: &mut TestAppContext,
-    ) {
+    fn close_window_action_removes_active_window_even_with_open_new_tab(cx: &mut TestAppContext) {
         let (view, cx) = workspace(cx);
         view.update_in(cx, |this, window, cx| this.open_new_tab(window, cx));
         cx.run_until_parked();
@@ -4423,9 +5722,7 @@ mod tests {
     /// With a dialog open, dispatch targets the dialog subtree, so
     /// CloseWindow reaches the window only through the global handler.
     #[gpui_kit::test]
-    fn close_window_action_removes_active_window_with_open_dialog(
-        cx: &mut TestAppContext,
-    ) {
+    fn close_window_action_removes_active_window_with_open_dialog(cx: &mut TestAppContext) {
         let (view, cx) = workspace(cx);
         view.update_in(cx, crate::palette::open);
         cx.run_until_parked();
@@ -4438,6 +5735,46 @@ mod tests {
             cx.cx.windows().is_empty(),
             "CloseWindow should remove the window even with a dialog open"
         );
+    }
+
+    /// A see-through window must not show through its dialogs: what is
+    /// behind them would mix with their text.
+    #[gpui_kit::test]
+    fn dialogs_stay_solid_in_a_see_through_window(cx: &mut TestAppContext) {
+        let (view, cx) = workspace(cx);
+        cx.update(|_, app| {
+            hexa_theme::WindowLook {
+                backdrop: hexa_theme::Backdrop::Transparent,
+                opacity: 0.6,
+            }
+            .set(app);
+            let background = gpui_kit::component::Theme::global(app).background;
+            assert!(background.a < 1.0, "setup: see-through");
+        });
+        view.update_in(cx, crate::palette::open);
+        cx.run_until_parked();
+        render_frame(cx);
+        // Past the fade it opens with.
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        render_frame(cx);
+        let bounds = cx.debug_bounds("dialog-0").expect("the palette's dialog");
+        let alpha = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let near = |a: f32, b: gpui_kit::Pixels| (a - f32::from(b) * scale).abs() < 1.0;
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    near(quad.bounds.origin.x.0, bounds.origin.x)
+                        && near(quad.bounds.size.width.0, bounds.size.width)
+                        && near(quad.bounds.size.height.0, bounds.size.height)
+                })
+                .filter_map(|quad| quad.background.as_solid().map(|color| color.a))
+                .fold(0.0_f32, f32::max)
+        });
+        assert_eq!(alpha, 1.0);
     }
 
     /// The palette runs commands through `run_action` (its dialog sits
@@ -4455,7 +5792,9 @@ mod tests {
             cx.read(|app| view.read(app).new_tab),
             "setup: NewTab page should be open"
         );
-        view.update_in(cx, |this, window, cx| this.run_action(&CloseTab, window, cx));
+        view.update_in(cx, |this, window, cx| {
+            this.run_action(&CloseTab, window, cx)
+        });
         cx.run_until_parked();
         assert!(
             !cx.read(|app| view.read(app).new_tab),
@@ -4464,7 +5803,9 @@ mod tests {
         assert_eq!(cx.cx.windows().len(), 1, "window must stay open");
 
         // CloseWindow via run_action removes the window.
-        view.update_in(cx, |this, window, cx| this.run_action(&CloseWindow, window, cx));
+        view.update_in(cx, |this, window, cx| {
+            this.run_action(&CloseWindow, window, cx)
+        });
         cx.run_until_parked();
         assert!(
             cx.cx.windows().is_empty(),

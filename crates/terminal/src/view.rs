@@ -5,9 +5,9 @@ use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::search::{Match, RegexSearch};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{Match, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::Processor;
@@ -18,6 +18,8 @@ use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::guard::{self, Guard, LineAction, LineText, Piece, Wait};
+use crate::highlight::{Mark, RowText};
 use crate::input;
 
 actions!(terminal, [SendTab, SendBackTab]);
@@ -42,6 +44,27 @@ pub enum TerminalEvent {
     /// Bytes the user typed or pasted here, for broadcasting to other
     /// sessions.
     Input(Vec<u8>),
+    /// The line under the cursor changed as the user typed. Only while
+    /// lines are guarded ([`TerminalView::set_line_guard`]).
+    LineChanged(LineText),
+    /// The user pressed Enter, which waits for
+    /// [`TerminalView::answer_line`].
+    LineEntered {
+        id: u32,
+        line: LineText,
+    },
+    /// The user copied this text.
+    Copied(String),
+}
+
+/// A program to run in a local terminal.
+#[derive(Clone, Debug)]
+pub struct LocalProgram {
+    pub path: std::path::PathBuf,
+    pub args: Vec<String>,
+    /// `None` for the user's home folder.
+    pub folder: Option<std::path::PathBuf>,
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -105,6 +128,9 @@ enum Backend {
     },
 }
 
+/// Receives a remote session's output as [`TerminalView::feed`] gets it.
+pub type OutputTap = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 /// A terminal grid painted with GPUI Kit, fed by a local shell or a remote session.
 pub struct TerminalView {
     term: Arc<FairMutex<Term<Listener>>>,
@@ -129,6 +155,14 @@ pub struct TerminalView {
     /// The left button went down while the program asked for the mouse,
     /// so its release goes to the program too.
     reporting: bool,
+    /// Set while a plugin watches this session's output.
+    output_tap: Option<OutputTap>,
+    /// Set while a plugin looks at the lines typed here.
+    guard: Option<Guard>,
+    /// Ends the wait of the line in `guard`.
+    guard_timer: Option<Task<()>>,
+    /// Notices that the program stopped drawing.
+    settle_timer: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -145,10 +179,33 @@ impl TerminalView {
     pub fn local(cx: &mut App) -> anyhow::Result<Entity<Self>> {
         let options = tty::Options {
             shell: default_shell(),
-            working_directory: std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(Into::into),
+            working_directory: home(),
             ..Default::default()
+        };
+        Self::spawn(options, cx)
+    }
+
+    /// Runs `program` in place of a shell. The terminal ends with it.
+    pub fn program(program: LocalProgram, cx: &mut App) -> anyhow::Result<Entity<Self>> {
+        let path = program
+            .path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("the program's path isn't Unicode"))?;
+        // The PTY takes one command line on Windows, where alacritty quotes
+        // the arguments but not the program.
+        let path = if cfg!(windows) && path.contains(' ') {
+            format!("\"{path}\"")
+        } else {
+            path.to_string()
+        };
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(path, program.args)),
+            working_directory: program.folder.or_else(home),
+            env: program.env.into_iter().collect(),
+            // A program that prints and ends keeps what it printed.
+            drain_on_exit: true,
+            #[cfg(windows)]
+            escape_args: true,
         };
         Self::spawn(options, cx)
     }
@@ -165,7 +222,7 @@ impl TerminalView {
         let term = Arc::new(FairMutex::new(term));
 
         let pty = tty::new(&options, window_size(grid, None), 0)?;
-        let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
+        let event_loop = EventLoop::new(term.clone(), listener, pty, options.drain_on_exit, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
 
@@ -228,6 +285,10 @@ impl TerminalView {
             origin: Point::default(),
             selecting: false,
             reporting: false,
+            output_tap: None,
+            guard: None,
+            guard_timer: None,
+            settle_timer: None,
             _events: events,
         }
     }
@@ -240,7 +301,10 @@ impl TerminalView {
             .chars()
             .flat_map(|c| {
                 let special = "\\.+*?()|[]{}^$#&-~".contains(c);
-                special.then_some('\\').into_iter().chain(std::iter::once(c))
+                special
+                    .then_some('\\')
+                    .into_iter()
+                    .chain(std::iter::once(c))
             })
             .collect();
         let found = match (query.is_empty(), RegexSearch::new(&pattern)) {
@@ -293,10 +357,36 @@ impl TerminalView {
 
     /// Output from a remote session.
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if let Some(tap) = &self.output_tap {
+            tap(bytes);
+        }
         if let Backend::Remote { parser, .. } = &mut self.backend {
             parser.advance(&mut *self.term.lock(), bytes);
+            self.drew(cx);
             cx.notify();
         }
+    }
+
+    /// Sends what [`Self::feed`] gets to `tap` as well, or stops with `None`.
+    pub fn set_output_tap(&mut self, tap: Option<OutputTap>) {
+        self.output_tap = tap;
+    }
+
+    /// Whether output goes to a tap.
+    pub fn has_output_tap(&self) -> bool {
+        self.output_tap.is_some()
+    }
+
+    /// The text of the grid row the cursor is on, trailing blanks kept.
+    pub fn cursor_line(&self) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let row = &grid[grid.cursor.point.line];
+        (0..term.columns())
+            .map(|col| &row[Column(col)])
+            .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+            .map(|cell| cell.c)
+            .collect()
     }
 
     /// Writes a dim status line (connection progress) into the grid.
@@ -339,9 +429,11 @@ impl TerminalView {
 
     fn on_terminal_event(&mut self, event: AlacEvent, cx: &mut Context<Self>) {
         match event {
-            AlacEvent::Wakeup | AlacEvent::CursorBlinkingChange | AlacEvent::MouseCursorDirty => {
-                cx.notify()
+            AlacEvent::Wakeup => {
+                self.drew(cx);
+                cx.notify();
             }
+            AlacEvent::CursorBlinkingChange | AlacEvent::MouseCursorDirty => cx.notify(),
             AlacEvent::Title(title) => {
                 self.title = title.into();
                 cx.emit(TerminalEvent::TitleChanged(self.title.clone()));
@@ -395,13 +487,269 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Writes what the user typed and tells listeners about it.
-    fn typed(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    /// Takes what the user typed: written at once, or through the guard.
+    fn typed(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         if self.exited {
             return;
         }
+        match &mut self.guard {
+            Some(guard) => {
+                guard.push(&bytes);
+                self.pump(cx);
+            }
+            None => self.write_typed(bytes, cx),
+        }
+    }
+
+    /// Writes what the user typed and tells listeners about it.
+    fn write_typed(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         cx.emit(TerminalEvent::Input(bytes.clone()));
         self.write(bytes);
+    }
+
+    /// Reports lines as the user types them, and has Enter wait for
+    /// [`Self::answer_line`]. Turning it off lets waiting input through,
+    /// except a line that was being held.
+    pub fn set_line_guard(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.guard.is_some() {
+            return;
+        }
+        self.guard_timer = None;
+        self.settle_timer = None;
+        if on {
+            self.guard = Some(Guard::default());
+            return;
+        }
+        let Some(guard) = self.guard.take() else {
+            return;
+        };
+        if !matches!(guard.wait, Some(Wait::Held(_))) {
+            if guard.wait.is_some() {
+                self.write_typed(b"\r".to_vec(), cx);
+            }
+            for piece in guard.queue {
+                self.write_typed(piece_bytes(piece), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn has_line_guard(&self) -> bool {
+        self.guard.is_some()
+    }
+
+    /// Decides about the line reported as `id`; too late does nothing.
+    pub fn answer_line(&mut self, id: u32, action: LineAction, cx: &mut Context<Self>) {
+        let Some(guard) = self.guard.as_mut().filter(|g| g.is_waiting_for(id)) else {
+            return;
+        };
+        self.guard_timer = None;
+        match action {
+            LineAction::Hold => {
+                guard.wait = Some(Wait::Held(id));
+                self.guard_timeout(guard::HOLD_WAIT, Wait::Held(id), cx);
+                return;
+            }
+            LineAction::Send => self.enter(cx),
+            LineAction::Replace(text) => {
+                // Windows shells clear the line on Escape; readline-like
+                // ones with End and then "delete to the start".
+                let local = matches!(self.backend, Backend::Local(_));
+                let clear: &[u8] = if cfg!(windows) && local {
+                    b"\x1b"
+                } else {
+                    b"\x05\x15"
+                };
+                let mut bytes = clear.to_vec();
+                bytes.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control())
+                        .collect::<String>()
+                        .bytes(),
+                );
+                self.write_typed(bytes, cx);
+                self.enter(cx);
+            }
+            LineAction::Drop => {
+                guard.queue.clear();
+                guard.wait = None;
+            }
+        }
+        self.pump(cx);
+    }
+
+    /// Shows `text` after the cursor for the user to take with Right or
+    /// End, while lines are guarded.
+    pub fn suggest(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        // While a key is being drawn the suggestion is for an older line.
+        if let Some(guard) = self.guard.as_mut().filter(|g| !g.drawing) {
+            guard.suggestion = guard::clean_suggestion(text);
+            cx.notify();
+        }
+    }
+
+    pub fn suggestion(&self) -> Option<&str> {
+        self.guard.as_ref()?.suggestion.as_deref()
+    }
+
+    /// Lets the waiting Enter through.
+    fn enter(&mut self, cx: &mut Context<Self>) {
+        if let Some(guard) = &mut self.guard {
+            guard.wait = None;
+            guard.new_line();
+        }
+        self.write_typed(b"\r".to_vec(), cx);
+    }
+
+    /// Writes queued input up to an Enter that has to wait.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        // A full-screen program has no command line.
+        let full_screen = self.term.lock().mode().contains(TermMode::ALT_SCREEN);
+        loop {
+            let Some(guard) = self.guard.as_mut().filter(|g| g.wait.is_none()) else {
+                return;
+            };
+            let Some(piece) = guard.queue.pop_front() else {
+                return;
+            };
+            guard.suggestion = None;
+            match piece {
+                Piece::Keys(bytes) => {
+                    if full_screen {
+                        guard.new_line();
+                    } else {
+                        guard.drawing = true;
+                        if guard.prompt.is_none() {
+                            let before = self.line_text(true);
+                            if let Some(guard) = &mut self.guard {
+                                guard.prompt = Some(before);
+                            }
+                        }
+                    }
+                    self.write_typed(bytes, cx);
+                }
+                Piece::Interrupt => {
+                    guard.new_line();
+                    self.write_typed(vec![0x03], cx);
+                }
+                // An Enter on its own has no line to look at.
+                Piece::Enter if full_screen || guard.prompt.is_none() => self.enter(cx),
+                Piece::Enter if guard.drawing => {
+                    guard.wait = Some(Wait::Echo);
+                    self.guard_timeout(guard::ECHO_WAIT, Wait::Echo, cx);
+                }
+                Piece::Enter => self.ask_about_line(cx),
+            }
+        }
+    }
+
+    /// Reports the entered line and waits for the answer.
+    fn ask_about_line(&mut self, cx: &mut Context<Self>) {
+        let text = self.line_text(false);
+        let Some(guard) = &mut self.guard else { return };
+        let line = guard.line(&text);
+        if line.input.as_deref() == Some("") {
+            // Nothing shows, as when typing a password: not for plugins.
+            self.enter(cx);
+            return;
+        }
+        let id = guard.next_id();
+        guard.wait = Some(Wait::Answer(id));
+        cx.emit(TerminalEvent::LineEntered { id, line });
+        self.guard_timeout(guard::ANSWER_WAIT, Wait::Answer(id), cx);
+    }
+
+    /// Goes on by itself if `wait` is still what Enter waits for.
+    fn guard_timeout(&mut self, after: std::time::Duration, wait: Wait, cx: &mut Context<Self>) {
+        self.guard_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.guard.as_ref().and_then(|g| g.wait) != Some(wait) {
+                    return;
+                }
+                match wait {
+                    Wait::Echo => {
+                        this.ask_about_line(cx);
+                        this.pump(cx);
+                    }
+                    Wait::Answer(id) => this.answer_line(id, LineAction::Send, cx),
+                    Wait::Held(id) => this.answer_line(id, LineAction::Drop, cx),
+                }
+            });
+        }));
+    }
+
+    /// The program drew something: once it stops, the line is looked at.
+    fn drew(&mut self, cx: &mut Context<Self>) {
+        if self.guard.as_ref().is_none_or(|g| g.prompt.is_none()) {
+            return;
+        }
+        self.settle_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(guard::SETTLE).await;
+            let _ = this.update(cx, |this, cx| this.settled(cx));
+        }));
+    }
+
+    fn settled(&mut self, cx: &mut Context<Self>) {
+        let text = self.line_text(false);
+        let Some(guard) = self.guard.as_mut().filter(|g| g.prompt.is_some()) else {
+            return;
+        };
+        guard.drawing = false;
+        let line = guard.line(&text);
+        if guard.wait == Some(Wait::Echo) {
+            self.guard_timer = None;
+            self.ask_about_line(cx);
+            self.pump(cx);
+        } else if line != guard.seen {
+            guard.seen = line.clone();
+            guard.suggestion = None;
+            cx.emit(TerminalEvent::LineChanged(line));
+            cx.notify();
+        }
+    }
+
+    /// The line the cursor is on, rows it wraps over joined; with
+    /// `to_cursor` only what is before the cursor.
+    fn line_text(&self, to_cursor: bool) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cursor = grid.cursor.point;
+        let last = term.last_column();
+        let wraps = |line: Line| grid[line][last].flags.contains(Flags::WRAPLINE);
+        let mut first = cursor.line;
+        while first > term.topmost_line() && wraps(first - 1) {
+            first -= 1;
+        }
+        let mut text = String::new();
+        let mut line = first;
+        loop {
+            for column in 0..term.columns() {
+                let after =
+                    line > cursor.line || (line == cursor.line && column >= cursor.column.0);
+                let cell = &grid[line][Column(column)];
+                // A shell's own dimmed completion wasn't typed.
+                if after && (to_cursor || (cell.c != ' ' && is_ghost(cell))) {
+                    return text;
+                }
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                text.push(if cell.flags.contains(Flags::HIDDEN) {
+                    ' '
+                } else {
+                    cell.c
+                });
+                text.extend(cell.zerowidth().into_iter().flatten());
+            }
+            if !wraps(line) || line >= term.bottommost_line() {
+                return text;
+            }
+            line += 1;
+        }
     }
 
     /// Writes input typed in another session (broadcast).
@@ -436,15 +784,22 @@ impl TerminalView {
             return;
         }
 
-        if self.backspace_ctrl_h
-            && keystroke.key == "backspace"
-            && !m.control
-            && !m.alt
-            && !m.shift
+        if self.backspace_ctrl_h && keystroke.key == "backspace" && !m.control && !m.alt && !m.shift
         {
             self.typed(vec![0x08], cx);
             cx.stop_propagation();
             return;
+        }
+
+        let plain = !(m.control || m.alt || m.shift || m.platform);
+        if plain && matches!(keystroke.key.as_str(), "right" | "end") {
+            let taken = self.guard.as_mut().and_then(|g| g.suggestion.take());
+            if let Some(text) = taken {
+                self.typed(text.into_bytes(), cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
         }
 
         let mode = *self.term.lock().mode();
@@ -469,7 +824,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn paste_clipboard(&self, cx: &mut Context<Self>) {
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.paste_text(&text, cx);
         }
@@ -481,7 +836,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn paste_text(&self, text: &str, cx: &mut Context<Self>) {
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         if bracketed {
@@ -537,7 +892,11 @@ impl TerminalView {
         let y = ((position.y - self.origin.y) / cell.height).max(0.);
         let column = (x.floor() as usize).min(self.grid.columns.saturating_sub(1));
         let row = (y.floor() as usize).min(self.grid.lines.saturating_sub(1));
-        let side = if x.fract() > 0.5 { Side::Right } else { Side::Left };
+        let side = if x.fract() > 0.5 {
+            Side::Right
+        } else {
+            Side::Left
+        };
         ((column, row), side)
     }
 
@@ -545,19 +904,31 @@ impl TerminalView {
     fn point_at(&self, position: Point<Pixels>) -> (GridPoint, Side) {
         let ((column, row), side) = self.cell_at(position);
         let offset = self.term.lock().grid().display_offset() as i32;
-        (GridPoint::new(Line(row as i32 - offset), Column(column)), side)
+        (
+            GridPoint::new(Line(row as i32 - offset), Column(column)),
+            side,
+        )
     }
 
     fn has_selection(&self) -> bool {
-        self.term.lock().selection.as_ref().is_some_and(|s| !s.is_empty())
+        self.term
+            .lock()
+            .selection
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
     }
 
     /// Puts the selected text on the clipboard; returns whether there was any.
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
-        let text = self.term.lock().selection_to_string().filter(|t| !t.is_empty());
+        let text = self
+            .term
+            .lock()
+            .selection_to_string()
+            .filter(|t| !t.is_empty());
         match text {
             Some(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                cx.emit(TerminalEvent::Copied(text));
                 true
             }
             None => false,
@@ -570,7 +941,12 @@ impl TerminalView {
         (mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift && !self.exited).then_some(mode)
     }
 
-    fn on_left_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_left_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus_handle.focus(window, cx);
         if let Some(mode) = self.wants_mouse(&event.modifiers) {
             let (column, row) = self.cell_at(event.position).0;
@@ -663,8 +1039,14 @@ impl TerminalView {
         metrics
     }
 
-    fn rows(&self, theme: &Theme, scheme: Option<&'static Scheme>, focused: bool) -> Vec<Vec<Segment>> {
+    fn rows(
+        &self,
+        theme: &Theme,
+        scheme: Option<&'static Scheme>,
+        focused: bool,
+    ) -> Vec<Vec<Segment>> {
         let term = self.term.lock();
+        let marks = self.marks(&term);
         let content = term.renderable_content();
         let palette = Palette::new(theme, content.colors, scheme);
         // A local Windows shell draws in the console's 16 colors.
@@ -677,7 +1059,9 @@ impl TerminalView {
         let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && !self.exited;
         let cursor = content.cursor.point;
         let selection = content.selection;
-        let selected_bg = palette.resolve(Color::Named(NamedColor::Foreground)).opacity(0.3);
+        let selected_bg = palette
+            .resolve(Color::Named(NamedColor::Foreground))
+            .opacity(0.3);
         let offset = content.display_offset as i32;
 
         let mut rows: Vec<Vec<Segment>> = vec![Vec::new(); self.grid.lines];
@@ -708,6 +1092,10 @@ impl TerminalView {
                     runs: Vec::new(),
                 });
             }
+            #[expect(
+                clippy::expect_used,
+                reason = "a segment was pushed above when none fit"
+            )]
             let Segment { text, runs, .. } = segments.last_mut().expect("pushed above");
 
             let mut fg = cell.fg;
@@ -726,11 +1114,24 @@ impl TerminalView {
             let mut background =
                 (bg != Color::Named(NamedColor::Background)).then(|| palette.resolve(bg));
 
+            let mark = marks
+                .get(row)
+                .and_then(|marks| marks.get(column).copied().flatten());
+            // On a background the program chose, another text color could be
+            // unreadable, so it keeps its own.
+            if let Some(mark) = mark.filter(|_| background.is_none()) {
+                color = palette.resolve(Color::Named(mark.color.named()));
+            }
+
             if selection.is_some_and(|r| r.contains(indexed.point)) {
                 background = Some(selected_bg);
             }
 
-            if self.found.as_ref().is_some_and(|m| m.contains(&indexed.point)) {
+            if self
+                .found
+                .as_ref()
+                .is_some_and(|m| m.contains(&indexed.point))
+            {
                 background = Some(palette.resolve(Color::Named(NamedColor::Yellow)));
                 color = palette.background();
             }
@@ -755,14 +1156,13 @@ impl TerminalView {
             }
             let len = text.len() - start;
 
-            let underline = cell
-                .flags
-                .intersects(Flags::ALL_UNDERLINES)
-                .then(|| UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(color),
-                    wavy: cell.flags.contains(Flags::UNDERCURL),
-                });
+            let underline = (cell.flags.intersects(Flags::ALL_UNDERLINES)
+                || mark.is_some_and(|m| m.underline))
+            .then(|| UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color),
+                wavy: cell.flags.contains(Flags::UNDERCURL),
+            });
             let strikethrough = cell
                 .flags
                 .contains(Flags::STRIKEOUT)
@@ -772,7 +1172,7 @@ impl TerminalView {
                 });
             let run = TextRun {
                 len,
-                font: if cell.flags.contains(Flags::BOLD) {
+                font: if cell.flags.contains(Flags::BOLD) || mark.is_some_and(|m| m.bold) {
                     bold.clone()
                 } else {
                     regular.clone()
@@ -796,7 +1196,59 @@ impl TerminalView {
                 _ => runs.push(run),
             }
         }
+        if let Some(text) = self.suggestion()
+            && show_cursor
+            && let Some(row) = rows.get_mut((cursor.line.0 + offset).max(0) as usize)
+        {
+            let room = self.grid.columns.saturating_sub(cursor.column.0);
+            let text: String = text.chars().take(room).collect();
+            row.push(Segment {
+                column: cursor.column.0,
+                pinned: true,
+                runs: vec![TextRun {
+                    len: text.len(),
+                    font: regular,
+                    color: palette
+                        .resolve(Color::Named(NamedColor::Foreground))
+                        .opacity(0.45),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                text,
+            });
+        }
         rows
+    }
+
+    /// What the plugins' highlights mark, per row and column shown; empty
+    /// when there are none.
+    fn marks<T>(&self, term: &Term<T>) -> Vec<Vec<Option<Mark>>> {
+        let highlights = crate::highlight::highlights();
+        if highlights.is_empty() {
+            return Vec::new();
+        }
+        let grid = term.grid();
+        let offset = grid.display_offset() as i32;
+        let mut rows: Vec<RowText> = Vec::new();
+        rows.resize_with(self.grid.lines, RowText::default);
+        for indexed in grid.display_iter() {
+            let flags = indexed.cell.flags;
+            if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            if let Some(row) = rows.get_mut((indexed.point.line.0 + offset) as usize) {
+                let c = if flags.contains(Flags::HIDDEN) {
+                    ' '
+                } else {
+                    indexed.cell.c
+                };
+                row.push(c, indexed.point.column.0);
+            }
+        }
+        rows.iter()
+            .map(|row| row.marks(&highlights, self.grid.columns))
+            .collect()
     }
 }
 
@@ -891,7 +1343,7 @@ impl Drop for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut theme = cx.theme().clone();
-        let mut style = TerminalStyle::get(cx);
+        let mut style = TerminalStyle::shown(cx);
         if self.scheme.is_some() {
             style.scheme = self.scheme;
         }
@@ -926,10 +1378,12 @@ impl Render for TerminalView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &gpui_kit::base::input::Paste, _, cx| {
-                this.paste_clipboard(cx);
-                cx.stop_propagation();
-            }))
+            .on_action(
+                cx.listener(|this, _: &gpui_kit::base::input::Paste, _, cx| {
+                    this.paste_clipboard(cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -997,7 +1451,14 @@ impl Render for TerminalView {
 
 /// A mouse event as the program asked to get it: SGR (`ESC [ <`) when it
 /// turned that on, the classic `ESC [ M` bytes otherwise.
-fn mouse_report(mode: TermMode, button: u8, column: usize, row: usize, pressed: bool, modifiers: &Modifiers) -> Vec<u8> {
+fn mouse_report(
+    mode: TermMode,
+    button: u8,
+    column: usize,
+    row: usize,
+    pressed: bool,
+    modifiers: &Modifiers,
+) -> Vec<u8> {
     let mut code = button;
     if modifiers.shift {
         code += 4;
@@ -1032,6 +1493,31 @@ fn window_size(grid: GridSize, cell: Option<CellMetrics>) -> WindowSize {
     }
 }
 
+/// The bytes a queued piece stands for.
+fn piece_bytes(piece: Piece) -> Vec<u8> {
+    match piece {
+        Piece::Keys(bytes) => bytes,
+        Piece::Enter => vec![b'\r'],
+        Piece::Interrupt => vec![0x03],
+    }
+}
+
+/// Whether a cell is drawn the way shells draw their own suggestions:
+/// dimmed or in a dark gray.
+fn is_ghost(cell: &alacritty_terminal::term::cell::Cell) -> bool {
+    cell.flags.contains(Flags::DIM)
+        || matches!(
+            cell.fg,
+            Color::Named(NamedColor::BrightBlack) | Color::Indexed(8 | 232..=245)
+        )
+}
+
+fn home() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(Into::into)
+}
+
 fn default_shell() -> Option<tty::Shell> {
     if cfg!(windows) {
         Some(tty::Shell::new(
@@ -1049,9 +1535,13 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, ClipboardItem, TestAppContext, VisualContext as _};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, ClipboardItem, TestAppContext, VisualContext as _,
+    };
 
-    use super::{RemoteIo, TerminalView};
+    use super::{LineAction, LineText, LocalProgram, RemoteIo, TerminalEvent, TerminalView};
+    use crate::guard;
+    use alacritty_terminal::grid::Dimensions as _;
 
     struct RecordingIo(Rc<RefCell<Vec<u8>>>);
 
@@ -1063,7 +1553,13 @@ mod tests {
         fn close(&self) {}
     }
 
-    fn terminal(cx: &mut TestAppContext) -> (gpui_kit::Entity<TerminalView>, Rc<RefCell<Vec<u8>>>, AnyWindowHandle) {
+    fn terminal(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<TerminalView>,
+        Rc<RefCell<Vec<u8>>>,
+        AnyWindowHandle,
+    ) {
         cx.update(|app| {
             gpui_kit::init(app);
             crate::init(app);
@@ -1072,7 +1568,8 @@ mod tests {
         let io = RecordingIo(sent.clone());
         let terminal = cx.update(|app| TerminalView::remote(io, "test", app));
         let terminal_view = terminal.clone();
-        let (_root, window) = cx.add_window_view(|window, cx| gpui_kit::base::Root::new(terminal_view, window, cx));
+        let (_root, window) =
+            cx.add_window_view(|window, cx| gpui_kit::base::Root::new(terminal_view, window, cx));
         let handle = window.window_handle();
         window.update(|win, cx| {
             let focus = terminal.read(cx).focus_handle.clone();
@@ -1087,6 +1584,227 @@ mod tests {
             win.press(key, cx);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn output_tap_sees_fed_bytes_and_cursor_line(cx: &mut TestAppContext) {
+        let (terminal, _sent, _window) = terminal(cx);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tap_seen = seen.clone();
+        terminal.update(cx, |view, cx| {
+            view.set_output_tap(Some(std::sync::Arc::new(move |bytes: &[u8]| {
+                tap_seen.lock().unwrap().extend_from_slice(bytes);
+            })));
+            view.feed(b"$ sudo ls\r\n[sudo] password for budi: ", cx);
+        });
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            b"$ sudo ls\r\n[sudo] password for budi: "
+        );
+        let line = terminal.read_with(cx, |view, _| view.cursor_line());
+        assert_eq!(line.trim_end(), "[sudo] password for budi:");
+        terminal.update(cx, |view, cx| {
+            view.set_output_tap(None);
+            view.feed(b"x", cx);
+        });
+        assert_eq!(seen.lock().unwrap().len(), 37);
+    }
+
+    /// Lines the guard reported: `Some(id)` for an entered one.
+    type Lines = Rc<RefCell<Vec<(Option<u32>, LineText)>>>;
+
+    /// A guarded terminal showing the prompt `$ `.
+    fn guarded(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<TerminalView>,
+        Rc<RefCell<Vec<u8>>>,
+        AnyWindowHandle,
+        Lines,
+    ) {
+        let (terminal, sent, window) = terminal(cx);
+        let lines: Lines = Default::default();
+        let seen = lines.clone();
+        cx.update(|cx| {
+            cx.subscribe(&terminal, move |_, event: &TerminalEvent, _| match event {
+                TerminalEvent::LineChanged(line) => seen.borrow_mut().push((None, line.clone())),
+                TerminalEvent::LineEntered { id, line } => {
+                    seen.borrow_mut().push((Some(*id), line.clone()))
+                }
+                _ => {}
+            })
+            .detach();
+        });
+        terminal.update(cx, |view, cx| {
+            view.feed(b"$ ", cx);
+            view.set_line_guard(true, cx);
+        });
+        (terminal, sent, window, lines)
+    }
+
+    /// Types and echoes `text` the way a shell does.
+    fn type_text(cx: &mut TestAppContext, terminal: &gpui_kit::Entity<TerminalView>, text: &str) {
+        terminal.update(cx, |view, cx| {
+            view.typed(text.as_bytes().to_vec(), cx);
+            view.feed(text.as_bytes(), cx);
+        });
+        cx.executor().advance_clock(guard::SETTLE);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn guarded_enter_waits_for_the_answer(cx: &mut TestAppContext) {
+        let (terminal, sent, window, lines) = guarded(cx);
+        type_text(cx, &terminal, "rm -rf /");
+        let line = LineText {
+            text: "$ rm -rf /".into(),
+            input: Some("rm -rf /".into()),
+        };
+        assert_eq!(lines.borrow().as_slice(), [(None, line.clone())]);
+        press(cx, window, "enter");
+        assert_eq!(lines.borrow().last(), Some(&(Some(1), line)));
+        assert_eq!(sent.borrow().as_slice(), b"rm -rf /");
+
+        // Held far past the usual wait, then dropped: no Enter, and the
+        // line can be entered again.
+        terminal.update(cx, |v, cx| v.answer_line(1, LineAction::Hold, cx));
+        cx.executor().advance_clock(guard::ANSWER_WAIT * 10);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().as_slice(), b"rm -rf /");
+        terminal.update(cx, |v, cx| v.answer_line(1, LineAction::Drop, cx));
+        assert_eq!(sent.borrow().as_slice(), b"rm -rf /");
+        sent.borrow_mut().clear();
+        press(cx, window, "enter");
+        terminal.update(cx, |v, cx| {
+            v.answer_line(2, LineAction::Replace("ls".into()), cx)
+        });
+        assert_eq!(sent.borrow().as_slice(), b"\x05\x15ls\r");
+    }
+
+    #[gpui_kit::test]
+    fn guarded_enter_goes_through_without_an_answer(cx: &mut TestAppContext) {
+        let (terminal, sent, window, _) = guarded(cx);
+        type_text(cx, &terminal, "ls");
+        press(cx, window, "enter");
+        // Typing ahead keeps its order.
+        terminal.update(cx, |v, cx| v.typed(b"pwd".to_vec(), cx));
+        assert_eq!(sent.borrow().as_slice(), b"ls");
+        cx.executor().advance_clock(guard::ANSWER_WAIT);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().as_slice(), b"ls\rpwd");
+    }
+
+    #[gpui_kit::test]
+    fn guard_leaves_passwords_and_bare_enters_alone(cx: &mut TestAppContext) {
+        let (terminal, sent, window, lines) = guarded(cx);
+        press(cx, window, "enter");
+        assert_eq!(sent.borrow().as_slice(), b"\r");
+        terminal.update(cx, |v, cx| {
+            v.feed(b"\r\nPassword: ", cx);
+            v.typed(b"secret\r".to_vec(), cx);
+        });
+        cx.executor().advance_clock(guard::ECHO_WAIT);
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().as_slice(), b"\rsecret\r");
+        assert!(lines.borrow().is_empty(), "{:?}", lines.borrow());
+    }
+
+    #[gpui_kit::test]
+    fn guard_joins_wrapped_rows_and_skips_ghost_text(cx: &mut TestAppContext) {
+        let (terminal, _sent, _window, lines) = guarded(cx);
+        let columns = terminal.read_with(cx, |v, _| v.size().0 as usize);
+        let long = "x".repeat(columns + 5);
+        type_text(cx, &terminal, &long);
+        assert_eq!(lines.borrow()[0].1.input.as_deref(), Some(long.as_str()));
+        // Gray text after the cursor is the shell's own suggestion.
+        terminal.update(cx, |v, cx| v.feed(b"\x1b7\x1b[90mghost\x1b[0m\x1b8", cx));
+        cx.executor().advance_clock(guard::SETTLE);
+        cx.run_until_parked();
+        assert_eq!(lines.borrow().len(), 1, "{:?}", lines.borrow());
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_c_frees_a_held_line(cx: &mut TestAppContext) {
+        let (terminal, sent, window, _) = guarded(cx);
+        type_text(cx, &terminal, "ls");
+        press(cx, window, "enter");
+        terminal.update(cx, |v, cx| v.answer_line(1, LineAction::Hold, cx));
+        press(cx, window, "ctrl-c");
+        assert_eq!(sent.borrow().as_slice(), b"ls\x03");
+        terminal.update(cx, |v, cx| v.answer_line(1, LineAction::Send, cx));
+        assert_eq!(sent.borrow().as_slice(), b"ls\x03");
+    }
+
+    #[gpui_kit::test]
+    fn full_screen_programs_are_not_guarded(cx: &mut TestAppContext) {
+        let (terminal, sent, _window, lines) = guarded(cx);
+        terminal.update(cx, |v, cx| {
+            v.feed(b"\x1b[?1049h", cx);
+            v.typed(b":wq\r".to_vec(), cx);
+        });
+        assert_eq!(sent.borrow().as_slice(), b":wq\r");
+        assert!(lines.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_suggestion_is_taken_with_right(cx: &mut TestAppContext) {
+        let (terminal, sent, window, _) = guarded(cx);
+        type_text(cx, &terminal, "git st");
+        terminal.update(cx, |v, cx| v.suggest(Some("atus".into()), cx));
+        assert_eq!(
+            terminal.read_with(cx, |v, _| v.suggestion().map(str::to_string)),
+            Some("atus".into())
+        );
+        press(cx, window, "right");
+        assert_eq!(sent.borrow().as_slice(), b"git status");
+        // Taken: the next Right moves the cursor.
+        press(cx, window, "right");
+        assert_eq!(sent.borrow().as_slice(), b"git status\x1b[C");
+    }
+
+    #[gpui_kit::test]
+    fn turning_the_guard_off_lets_input_through(cx: &mut TestAppContext) {
+        let (terminal, sent, window, _) = guarded(cx);
+        type_text(cx, &terminal, "ls");
+        press(cx, window, "enter");
+        terminal.update(cx, |v, cx| v.set_line_guard(false, cx));
+        assert_eq!(sent.borrow().as_slice(), b"ls\r");
+    }
+
+    #[gpui_kit::test]
+    async fn a_program_runs_in_its_own_terminal(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let (name, args) = if cfg!(windows) {
+            ("cmd.exe", ["/c", "echo %HEXA_TEST% & cd"])
+        } else {
+            ("sh", ["-c", "echo $HEXA_TEST; pwd"])
+        };
+        let path = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(name))
+            .find(|file| file.is_file())
+            .unwrap();
+        let program = LocalProgram {
+            path,
+            args: args.map(str::to_string).to_vec(),
+            folder: Some(std::env::temp_dir()),
+            env: vec![("HEXA_TEST".into(), "from plugin".into())],
+        };
+        let terminal = cx.update(|cx| TerminalView::program(program, cx)).unwrap();
+        let started = std::time::Instant::now();
+        while !terminal.read_with(cx, |v, _| v.has_exited()) {
+            assert!(started.elapsed().as_secs() < 20, "the program didn't end");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+        let shown = terminal.read_with(cx, |v, _| {
+            let term = v.term.lock();
+            term.bounds_to_string(
+                alacritty_terminal::index::Point::new(term.topmost_line(), 0.into()),
+                alacritty_terminal::index::Point::new(term.bottommost_line(), term.last_column()),
+            )
+        });
+        assert!(shown.contains("from plugin"), "{shown}");
     }
 
     #[gpui_kit::test]
@@ -1129,7 +1847,10 @@ mod tests {
             view.term.lock().selection = Some(selection);
         });
         cx.dispatch_action(window, gpui_kit::base::input::Copy);
-        let clipboard = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        let clipboard = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
         assert_eq!(clipboard, "hello");
     }
 
@@ -1140,6 +1861,10 @@ mod tests {
         assert_eq!(sent.borrow().as_slice(), &[0x03]);
         sent.borrow_mut().clear();
         press(cx, window, "cmd-c");
-        assert!(sent.borrow().is_empty(), "cmd-c without selection sent {:?}", sent.borrow());
+        assert!(
+            sent.borrow().is_empty(),
+            "cmd-c without selection sent {:?}",
+            sent.borrow()
+        );
     }
 }

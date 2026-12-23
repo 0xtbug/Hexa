@@ -22,3 +22,6 @@ hexa-session = { path = "../session", features = ["test-server"] }
 futures.workspace = true
 russh.workspace = true
 zeroize.workspace = true
+
+[lints]
+workspace = true

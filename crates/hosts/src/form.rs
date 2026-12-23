@@ -3,15 +3,14 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hexa_store::{Group, Host, Store};
-use hexa_terminal::SCHEMES;
 use hexa_vault::Vault;
 
 use crate::{HOST_COLORS, host_color};
@@ -228,8 +227,18 @@ impl HostForm {
                     .default_value(value)
             })
         };
-        let label = text(&host.label, hexa_i18n::t("e.g. prod-api", "mis. prod-api"), window, cx);
-        let address = text(&host.address, hexa_i18n::t("IP or hostname", "IP atau nama host"), window, cx);
+        let label = text(
+            &host.label,
+            hexa_i18n::t("e.g. prod-api", "mis. prod-api"),
+            window,
+            cx,
+        );
+        let address = text(
+            &host.address,
+            hexa_i18n::t("IP or hostname", "IP atau nama host"),
+            window,
+            cx,
+        );
         let port = text(&host.port.to_string(), "22", window, cx);
         let username = text(
             host.username.as_deref().unwrap_or(""),
@@ -244,8 +253,10 @@ impl HostForm {
         });
         let tags = text("", hexa_i18n::t("Tags", "Tag"), window, cx);
         // Enter or a comma turns the typed text into a chip.
-        let tag_events = cx.subscribe_in(&tags, window, |this: &mut Self, input, event: &InputEvent, window, cx| {
-            match event {
+        let tag_events = cx.subscribe_in(
+            &tags,
+            window,
+            |this: &mut Self, input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
                     let text = input.read(cx).value().to_string();
                     this.add_tags(&text, window, cx);
@@ -256,8 +267,8 @@ impl HostForm {
                 }
                 InputEvent::Change => cx.notify(),
                 _ => {}
-            }
-        });
+            },
+        );
         let mut known_tags: Vec<String> = store
             .hosts()
             .unwrap_or_default()
@@ -279,7 +290,11 @@ impl HostForm {
                 .default_value(env_text)
         });
         let identity = select(
-            identity_choices(vault, hexa_i18n::t("No key or identity", "Tanpa kunci atau identitas"), cx),
+            identity_choices(
+                vault,
+                hexa_i18n::t("No key or identity", "Tanpa kunci atau identitas"),
+                cx,
+            ),
             &host.identity_id,
             window,
             cx,
@@ -306,16 +321,25 @@ impl HostForm {
             title: hexa_i18n::t("None", "Tidak ada").into(),
             value: None,
         })
-        .chain(store.snippets().unwrap_or_default().into_iter().map(|s| Choice {
-            title: s.name.into(),
-            value: Some(s.id),
-        }))
+        .chain(
+            store
+                .snippets()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| Choice {
+                    title: s.name.into(),
+                    value: Some(s.id),
+                }),
+        )
         .collect();
         let snippet = select(snippet_choices, &host.startup_snippet_id, window, cx);
         let text_choices = |items: Vec<(String, String)>| -> Vec<Choice<String>> {
             items
                 .into_iter()
-                .map(|(title, value)| Choice { title: title.into(), value })
+                .map(|(title, value)| Choice {
+                    title: title.into(),
+                    value,
+                })
                 .collect()
         };
         let color = select(
@@ -331,7 +355,10 @@ impl HostForm {
         );
         let backspace = select(
             text_choices(vec![
-                (hexa_i18n::t("Default (DEL)", "Default (DEL)").into(), String::new()),
+                (
+                    hexa_i18n::t("Default (DEL)", "Default (DEL)").into(),
+                    String::new(),
+                ),
                 ("Control-H".into(), "ctrl-h".into()),
             ]),
             &host.backspace,
@@ -340,9 +367,16 @@ impl HostForm {
         );
         let scheme = select(
             text_choices(
-                std::iter::once((hexa_i18n::t("Follow the app", "Ikuti aplikasi").to_string(), String::new()))
-                    .chain(SCHEMES.iter().map(|s| (s.name.to_string(), s.name.to_string())))
-                    .collect(),
+                std::iter::once((
+                    hexa_i18n::t("Follow the app", "Ikuti aplikasi").to_string(),
+                    String::new(),
+                ))
+                .chain(
+                    hexa_terminal::schemes()
+                        .into_iter()
+                        .map(|s| (s.name.to_string(), s.name.to_string())),
+                )
+                .collect(),
             ),
             &host.scheme,
             window,
@@ -361,7 +395,10 @@ impl HostForm {
         let proxy = hexa_session::Proxy::parse(&host.proxy);
         let proxy_kind = select(
             text_choices(vec![
-                (hexa_i18n::t("No proxy", "Tanpa proxy").to_string(), String::new()),
+                (
+                    hexa_i18n::t("No proxy", "Tanpa proxy").to_string(),
+                    String::new(),
+                ),
                 ("SOCKS5".into(), "socks5".into()),
                 ("HTTP CONNECT".into(), "http".into()),
             ]),
@@ -380,7 +417,10 @@ impl HostForm {
             cx,
         );
         let proxy_port = text(
-            &proxy.as_ref().map(|p| p.port.to_string()).unwrap_or_default(),
+            &proxy
+                .as_ref()
+                .map(|p| p.port.to_string())
+                .unwrap_or_default(),
             "1080",
             window,
             cx,
@@ -423,7 +463,8 @@ impl HostForm {
                 self.tag_list.push(tag.to_string());
             }
         }
-        self.tags.update(cx, |input, cx| input.set_value("", window, cx));
+        self.tags
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
@@ -443,7 +484,12 @@ impl HostForm {
         let suggestions: Vec<String> = self
             .known_tags
             .iter()
-            .filter(|t| !self.tag_list.iter().any(|have| have.eq_ignore_ascii_case(t)))
+            .filter(|t| {
+                !self
+                    .tag_list
+                    .iter()
+                    .any(|have| have.eq_ignore_ascii_case(t))
+            })
             .filter(|t| t.to_lowercase().contains(&typed))
             .take(6)
             .cloned()
@@ -452,26 +498,39 @@ impl HostForm {
         v_flex()
             .gap_2()
             .when(!self.tag_list.is_empty(), |this| {
-                this.child(h_flex().flex_wrap().gap_1().children(self.tag_list.iter().enumerate().map(|(ix, tag)| {
-                    h_flex()
-                        .gap_1()
-                        .pl_2()
-                        .rounded(theme.radius)
-                        .bg(theme.secondary)
-                        .text_xs()
-                        .items_center()
-                        .child(tag.clone())
-                        .child(
-                            Button::new(("remove-tag", ix))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .accessibility_label(hexa_i18n::tf!("Remove {tag}", "Hapus {tag}"))
-                                .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(ix, cx))),
-                        )
-                })))
+                this.child(h_flex().flex_wrap().gap_1().children(
+                    self.tag_list.iter().enumerate().map(|(ix, tag)| {
+                        h_flex()
+                            .gap_1()
+                            .pl_2()
+                            .rounded(theme.radius)
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .items_center()
+                            .child(tag.clone())
+                            .child(
+                                Button::new(("remove-tag", ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .accessibility_label(hexa_i18n::tf!(
+                                        "Remove {tag}",
+                                        "Hapus {tag}"
+                                    ))
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.remove_tag(ix, cx)),
+                                    ),
+                            )
+                    }),
+                ))
             })
-            .child(Input::new(&self.tags).prefix(Icon::new(IconName::Tags).small().text_color(theme.muted_foreground)))
+            .child(
+                Input::new(&self.tags).prefix(
+                    Icon::new(IconName::Tags)
+                        .small()
+                        .text_color(theme.muted_foreground),
+                ),
+            )
             .when(open, |this| {
                 this.child(
                     v_flex()
@@ -490,12 +549,18 @@ impl HostForm {
                                 .text_sm()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.accent))
-                                .child(Icon::new(IconName::Tags).xsmall().text_color(theme.muted_foreground))
+                                .child(
+                                    Icon::new(IconName::Tags)
+                                        .xsmall()
+                                        .text_color(theme.muted_foreground),
+                                )
                                 .child(tag.clone())
                                 // On press, before the box loses focus and the list goes.
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| this.add_tags(&tag, window, cx)),
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.add_tags(&tag, window, cx)
+                                    }),
                                 )
                         })),
                 )
@@ -517,7 +582,8 @@ impl HostForm {
             _ => None,
         };
         if let Some(port) = swap {
-            self.port.update(cx, |state, cx| state.set_value(port, window, cx));
+            self.port
+                .update(cx, |state, cx| state.set_value(port, window, cx));
         }
         self.protocol = protocol.to_string();
         cx.notify();
@@ -542,7 +608,11 @@ impl HostForm {
         host.username = (!username.is_empty()).then_some(username);
         // Chips, plus anything still in the box.
         host.tags = self.tag_list.clone();
-        for tag in value(&self.tags, cx).split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        for tag in value(&self.tags, cx)
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
             if !host.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
                 host.tags.push(tag.to_string());
             }
@@ -561,7 +631,11 @@ impl HostForm {
         host.jump_host_id = self.jump.read(cx).selected_value().cloned().flatten();
         host.startup_snippet_id = self.snippet.read(cx).selected_value().cloned().flatten();
         let text = |select: &TextSelect, cx: &App| {
-            select.read(cx).selected_value().cloned().unwrap_or_default()
+            select
+                .read(cx)
+                .selected_value()
+                .cloned()
+                .unwrap_or_default()
         };
         host.color = text(&self.color, cx);
         host.backspace = text(&self.backspace, cx);
@@ -582,14 +656,20 @@ impl HostForm {
         let error = if host.address.is_empty() {
             Some(hexa_i18n::t("Address is required", "Alamat wajib diisi"))
         } else if host.address.contains(char::is_whitespace) {
-            Some(hexa_i18n::t("Address cannot contain spaces", "Alamat tidak boleh berisi spasi"))
+            Some(hexa_i18n::t(
+                "Address cannot contain spaces",
+                "Alamat tidak boleh berisi spasi",
+            ))
         } else if !host.proxy.is_empty() && hexa_session::Proxy::parse(&host.proxy).is_none() {
             Some(hexa_i18n::t(
                 "The proxy needs a host and a port (1–65535)",
                 "Proxy perlu host dan port (1–65535)",
             ))
         } else if host.id != 0 && host.jump_host_id == Some(host.id) {
-            Some(hexa_i18n::t("A host cannot chain through itself", "Host tidak bisa melompat lewat dirinya sendiri"))
+            Some(hexa_i18n::t(
+                "A host cannot chain through itself",
+                "Host tidak bisa melompat lewat dirinya sendiri",
+            ))
         } else if !password.is_empty() && !self.vault.read(cx).is_unlocked() {
             Some(hexa_i18n::t(
                 "Unlock the vault to save a password",
@@ -601,7 +681,10 @@ impl HostForm {
                     host.port = p;
                     None
                 }
-                _ => Some(hexa_i18n::t("Port must be 1–65535", "Port harus angka 1–65535")),
+                _ => Some(hexa_i18n::t(
+                    "Port must be 1–65535",
+                    "Port harus angka 1–65535",
+                )),
             }
         };
         if let Some(error) = error {
@@ -626,7 +709,8 @@ impl HostForm {
             }
         }
         if let Err(err) = self.store.save_host(&mut host) {
-            self.error = Some(hexa_i18n::tf!("Could not save: {err}", "Gagal menyimpan: {err}").into());
+            self.error =
+                Some(hexa_i18n::tf!("Could not save: {err}", "Gagal menyimpan: {err}").into());
             cx.notify();
             return None;
         }
@@ -885,7 +969,11 @@ impl GroupForm {
                     .default_value(user_value)
             }),
             identity: select(
-                identity_choices(vault, hexa_i18n::t("No default identity", "Tanpa identitas default"), cx),
+                identity_choices(
+                    vault,
+                    hexa_i18n::t("No default identity", "Tanpa identitas default"),
+                    cx,
+                ),
                 &group.default_identity_id,
                 window,
                 cx,
@@ -908,12 +996,14 @@ impl GroupForm {
         group.parent_id = self.parent.read(cx).selected_value().cloned().flatten();
         group.default_identity_id = self.identity.read(cx).selected_value().cloned().flatten();
         if group.name.is_empty() {
-            self.error = Some(hexa_i18n::t("Group name is required", "Nama grup wajib diisi").into());
+            self.error =
+                Some(hexa_i18n::t("Group name is required", "Nama grup wajib diisi").into());
             cx.notify();
             return false;
         }
         if let Err(err) = self.store.save_group(&mut group) {
-            self.error = Some(hexa_i18n::tf!("Could not save: {err}", "Gagal menyimpan: {err}").into());
+            self.error =
+                Some(hexa_i18n::tf!("Could not save: {err}", "Gagal menyimpan: {err}").into());
             cx.notify();
             return false;
         }
@@ -925,16 +1015,35 @@ impl Render for GroupForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_3()
-            .child(field(hexa_i18n::t("Name", "Nama"), Input::new(&self.name), cx))
-            .child(field(hexa_i18n::t("Parent group", "Di dalam grup"), Select::new(&self.parent), cx))
+            .child(field(
+                hexa_i18n::t("Name", "Nama"),
+                Input::new(&self.name),
+                cx,
+            ))
+            .child(field(
+                hexa_i18n::t("Parent group", "Di dalam grup"),
+                Select::new(&self.parent),
+                cx,
+            ))
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(hexa_i18n::t("Hosts in this group use this login unless they set their own.", "Host di grup ini memakai login berikut kalau tidak mengisi sendiri.")),
+                    .child(hexa_i18n::t(
+                        "Hosts in this group use this login unless they set their own.",
+                        "Host di grup ini memakai login berikut kalau tidak mengisi sendiri.",
+                    )),
             )
-            .child(field(hexa_i18n::t("Default username", "Username default"), Input::new(&self.username), cx))
-            .child(field(hexa_i18n::t("Default identity", "Identitas default"), Select::new(&self.identity), cx))
+            .child(field(
+                hexa_i18n::t("Default username", "Username default"),
+                Input::new(&self.username),
+                cx,
+            ))
+            .child(field(
+                hexa_i18n::t("Default identity", "Identitas default"),
+                Select::new(&self.identity),
+                cx,
+            ))
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_sm().text_color(cx.theme().danger).child(error))
             })

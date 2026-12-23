@@ -5,8 +5,8 @@ use gpui_kit::*;
 use hexa_terminal::{TerminalEvent, TerminalView};
 
 use crate::section::Section;
-use hexa_theme::ui;
 use crate::workspace::Workspace;
+use hexa_theme::ui;
 
 /// A sidebar destination: the section's view, or, until its milestone lands,
 /// a note on what it will hold.
@@ -86,6 +86,7 @@ impl SectionPanel {
     /// motion distance. Reduced motion lands on the end state at once.
     fn entrance(&self, window: &mut Window, cx: &mut App) -> (Pixels, f32) {
         let motion = cx.theme().motion_tokens().clone();
+        #[expect(clippy::expect_used, reason = "the keyframes are constant and ordered")]
         let frames = Keyframes::try_new([Keyframe::new(0.0, 0.0_f32), Keyframe::new(1.0, 1.0_f32)])
             .expect("two ordered keyframes");
         let id = SharedString::from(format!("enter-{}-{}", self.section.label(), self.shown));
@@ -123,9 +124,18 @@ impl Render for SectionPanel {
         let (title, description) = match self.section {
             Section::History => (
                 hexa_i18n::t("No logs yet", "Belum ada log"),
-                hexa_i18n::t("Session history and connection results will show up here.", "Riwayat sesi dan hasil koneksi akan muncul di sini."),
+                hexa_i18n::t(
+                    "Session history and connection results will show up here.",
+                    "Riwayat sesi dan hasil koneksi akan muncul di sini.",
+                ),
             ),
-            _ => (self.section.label(), hexa_i18n::t("This page is not available yet.", "Halaman ini belum tersedia.")),
+            _ => (
+                self.section.label(),
+                hexa_i18n::t(
+                    "This page is not available yet.",
+                    "Halaman ini belum tersedia.",
+                ),
+            ),
         };
         let _ = &self.workspace;
         div()
@@ -236,11 +246,10 @@ impl Render for TerminalPanel {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(hexa_i18n::t("The terminal could not be opened", "Terminal tidak bisa dibuka")),
-                )
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(hexa_i18n::t(
+                    "The terminal could not be opened",
+                    "Terminal tidak bisa dibuka",
+                )))
                 .child(
                     div()
                         .text_sm()

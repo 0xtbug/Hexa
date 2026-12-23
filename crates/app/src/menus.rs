@@ -29,7 +29,9 @@ gpui_kit::actions!(hexa, [Quit, Hide, HideOthers, Minimize]);
 /// subtree of `Workspace` mounted on `Root` — owns focus.
 pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &crate::workspace::CloseWindow, cx| {
-        let Some(handle) = cx.active_window() else { return };
+        let Some(handle) = cx.active_window() else {
+            return;
+        };
         // Deferred: dispatch already holds the window out of the map, so a
         // nested `handle.update` would miss it ("window not found").
         cx.defer(move |cx| {
@@ -37,7 +39,9 @@ pub(crate) fn init(cx: &mut App) {
         });
     });
     cx.on_action(|_: &crate::workspace::CloseTab, cx| {
-        let Some(handle) = cx.active_window() else { return };
+        let Some(handle) = cx.active_window() else {
+            return;
+        };
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 if window.has_active_dialog(cx) {

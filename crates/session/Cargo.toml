@@ -37,3 +37,6 @@ tokio = { workspace = true, features = ["macros"] }
 [[example]]
 name = "test_server"
 required-features = ["test-server"]
+
+[lints]
+workspace = true

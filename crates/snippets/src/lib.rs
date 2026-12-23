@@ -82,7 +82,10 @@ mod tests {
             "tail -n 50 /var/log/syslog {{other}}"
         );
         // A value containing braces is not expanded again.
-        let values = vec![("a".to_string(), "{{b}}".to_string()), ("b".to_string(), "x".to_string())];
+        let values = vec![
+            ("a".to_string(), "{{b}}".to_string()),
+            ("b".to_string(), "x".to_string()),
+        ];
         assert_eq!(fill("{{a}}-{{b}}", &values), "{{b}}-x");
     }
 }

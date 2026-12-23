@@ -158,7 +158,12 @@ impl Negotiator {
             return;
         }
         reply.extend([IAC, SB, NAWS]);
-        for byte in self.cols.to_be_bytes().into_iter().chain(self.rows.to_be_bytes()) {
+        for byte in self
+            .cols
+            .to_be_bytes()
+            .into_iter()
+            .chain(self.rows.to_be_bytes())
+        {
             reply.push(byte);
             if byte == IAC {
                 reply.push(IAC);
@@ -197,8 +202,18 @@ async fn run(
         dial(&params.host, params.port, params.proxy.as_ref()),
     )
     .await
-    .map_err(|_| anyhow!(hexa_i18n::tf!("Timed out connecting to {target}", "Waktu habis saat menyambung ke {target}")))?
-    .map_err(|e| anyhow!(hexa_i18n::tf!("Could not connect to {target}: {e:#}", "Tidak bisa tersambung ke {target}: {e:#}")))?;
+    .map_err(|_| {
+        anyhow!(hexa_i18n::tf!(
+            "Timed out connecting to {target}",
+            "Waktu habis saat menyambung ke {target}"
+        ))
+    })?
+    .map_err(|e| {
+        anyhow!(hexa_i18n::tf!(
+            "Could not connect to {target}: {e:#}",
+            "Tidak bisa tersambung ke {target}: {e:#}"
+        ))
+    })?;
     stream.set_nodelay(true)?;
     let (mut reader, mut writer) = stream.into_split();
     let _ = events.unbounded_send(SessionEvent::Opened);
@@ -250,10 +265,16 @@ mod tests {
 
     #[test]
     fn negotiates_the_options_a_terminal_needs() {
-        let mut n = Negotiator { cols: 80, rows: 24, ..Default::default() };
+        let mut n = Negotiator {
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        };
         let (mut data, mut reply) = (Vec::new(), Vec::new());
         n.feed(
-            &[b'h', IAC, WILL, ECHO, IAC, DO, NAWS, IAC, DO, 99, b'i', IAC, IAC],
+            &[
+                b'h', IAC, WILL, ECHO, IAC, DO, NAWS, IAC, DO, 99, b'i', IAC, IAC,
+            ],
             &mut data,
             &mut reply,
         );
@@ -261,8 +282,7 @@ mod tests {
         assert_eq!(
             reply,
             vec![
-                IAC, DO, ECHO, IAC, WILL, NAWS, IAC, SB, NAWS, 0, 80, 0, 24, IAC, SE, IAC, WONT,
-                99
+                IAC, DO, ECHO, IAC, WILL, NAWS, IAC, SB, NAWS, 0, 80, 0, 24, IAC, SE, IAC, WONT, 99
             ]
         );
 
@@ -272,7 +292,11 @@ mod tests {
         assert!(reply.is_empty());
 
         reply.clear();
-        n.feed(&[IAC, SB, TTYPE, TTYPE_SEND, IAC, SE], &mut data, &mut reply);
+        n.feed(
+            &[IAC, SB, TTYPE, TTYPE_SEND, IAC, SE],
+            &mut data,
+            &mut reply,
+        );
         assert!(reply.starts_with(&[IAC, SB, TTYPE, TTYPE_IS]));
         assert!(reply.ends_with(&[IAC, SE]));
     }

@@ -1,7 +1,10 @@
 //! Shared page pieces, so every page has the same frame: a toolbar band on
 //! top, headed grids of cards below, and a centered note when empty.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, Theme, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -48,6 +51,21 @@ pub fn section(title: impl Into<SharedString>, content: impl IntoElement) -> Div
                 .child(title.into()),
         )
         .child(content)
+}
+
+/// Markdown that Hexa didn't write. Images never load, since a remote one
+/// would tell its server that the page was opened, and only https links
+/// open.
+pub fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .text_sm()
+        .child(
+            TextView::markdown(id, text)
+                .selectable(true)
+                .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+                .link(|link, _| link.url.starts_with("https://").then(|| link.clone())),
+        )
+        .into_any_element()
 }
 
 /// How many card columns fit in `width`.

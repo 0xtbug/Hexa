@@ -11,8 +11,14 @@ pub(crate) fn protect(data: &[u8]) -> Result<Vec<u8>> {
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
     };
-    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     // SAFETY: `input` points at `data` for the call; `output` is filled by
     // the system and freed below with LocalFree, as the API asks.
     let ok = unsafe {
@@ -38,8 +44,14 @@ pub(crate) fn unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
     };
-    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     // SAFETY: as in `protect`.
     let ok = unsafe {
         CryptUnprotectData(
@@ -60,7 +72,9 @@ pub(crate) fn unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 
 /// Copies a system-allocated blob out, wipes it and frees it.
 #[cfg(windows)]
-fn take_blob(blob: windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
+fn take_blob(
+    blob: windows_sys::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB,
+) -> Zeroizing<Vec<u8>> {
     use windows_sys::Win32::Foundation::LocalFree;
     if blob.pbData.is_null() {
         return Zeroizing::new(Vec::new());
@@ -92,6 +106,8 @@ pub(crate) fn unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 
 #[cfg(not(windows))]
 mod keychain {
+    use std::sync::{Mutex, PoisonError};
+
     use anyhow::{Result, anyhow, bail};
 
     use crate::crypto::{VaultKey, random_key};
@@ -101,9 +117,15 @@ mod keychain {
     #[cfg(not(target_os = "macos"))]
     const STORE: &str = "the Secret Service (GNOME Keyring or KWallet)";
 
+    /// Held while the keychain is used. macOS can deadlock when several
+    /// threads use the same entry at once, and two threads that both find no
+    /// key would each save their own, leaving one with a key that is gone.
+    static IN_USE: Mutex<()> = Mutex::new(());
+
     /// The key that seals the vault key. With `create`, a missing one is
     /// made and saved; without it, a missing one is an error.
     pub(super) fn wrapping_key(create: bool) -> Result<VaultKey> {
+        let _in_use = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
         match store::load()? {
             Some(bytes) => {
                 let bytes = zeroize::Zeroizing::new(bytes);
@@ -119,7 +141,9 @@ mod keychain {
                 Ok(key)
             }
             None => {
-                bail!("{STORE} no longer has Hexa's vault key, so the vault cannot be opened on this device")
+                bail!(
+                    "{STORE} no longer has Hexa's vault key, so the vault cannot be opened on this device"
+                )
             }
         }
     }
@@ -202,5 +226,25 @@ mod tests {
         assert_eq!(back.as_slice(), &key);
         assert!(from_hex("abc").is_none());
         assert!(from_hex("zz").is_none());
+    }
+
+    #[test]
+    fn threads_sealing_at_once_share_one_key() {
+        let start = std::sync::Barrier::new(8);
+        let sealed: Vec<Vec<u8>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8u8)
+                .map(|n| {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        protect(&[n; 32]).unwrap()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        for (n, sealed) in (0..8u8).zip(&sealed) {
+            assert_eq!(unprotect(sealed).unwrap().as_slice(), &[n; 32]);
+        }
     }
 }

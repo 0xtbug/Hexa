@@ -203,7 +203,13 @@ pub struct HistoryEntry {
 }
 
 impl HistoryEntry {
-    pub fn now(kind: &str, host_id: Option<i64>, label: &str, target: &str, error: Option<String>) -> Self {
+    pub fn now(
+        kind: &str,
+        host_id: Option<i64>,
+        label: &str,
+        target: &str,
+        error: Option<String>,
+    ) -> Self {
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -218,4 +224,52 @@ impl HistoryEntry {
             error,
         }
     }
+}
+
+/// A server the user allowed a plugin to reach (`network-ask`), with the
+/// public key it must keep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetGrant {
+    pub id: i64,
+    /// `host:port`; [`crate::LOCKED`] while the vault is locked.
+    pub origin: String,
+    /// curl's `sha256//<base64>` pin of the server's public key.
+    pub pin: String,
+}
+
+/// An installed plugin as Hexa remembers it; its files live in the
+/// plugins folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginRecord {
+    /// The manifest id, also the plugin's folder name.
+    pub id: String,
+    pub version: String,
+    pub enabled: bool,
+    /// Permission names the user approved.
+    pub granted: Vec<String>,
+    /// SHA-256 of `plugin.wasm`, hex.
+    pub wasm_hash: String,
+    /// The public key (base64) that signed the installed package, once
+    /// one did; updates must then be signed with it.
+    pub author_key: Option<String>,
+}
+
+/// A host a plugin keeps with `hosts.sync`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncedHost {
+    /// Stable within the plugin's group; matches entries between syncs.
+    pub key: String,
+    pub label: String,
+    pub address: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// What a sync changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncCounts {
+    pub added: u32,
+    pub updated: u32,
+    pub removed: u32,
 }

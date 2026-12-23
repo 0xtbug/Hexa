@@ -1,0 +1,1172 @@
+package hexa:plugin@0.9.0;
+
+/// Shapes shared by the host and plugins.
+interface types {
+  /// What a plugin sees of the window on each tick.
+  record world-state {
+    width: f32,
+    height: f32,
+    /// Mouse position in the window, or none when it is outside.
+    mouse: option<tuple<f32, f32>>,
+    /// Milliseconds since the mouse last moved or a key was pressed.
+    idle-ms: u32,
+  }
+
+  /// How a notification or log line is shown.
+  enum level { info, success, warning, error }
+
+  /// Host-simulated particles, such as snow. No plugin call per frame.
+  record particles {
+    count: u32,
+    /// Fall speed range in pixels per second.
+    min-speed: f32,
+    max-speed: f32,
+    /// Sideways sway in pixels.
+    drift: f32,
+    /// Square size range in pixels.
+    min-size: f32,
+    max-size: f32,
+    /// 0xRRGGBBAA.
+    color: u32,
+  }
+
+  /// Pixel art: frames of palette indices, row by row. Index 0 is clear.
+  record sprite {
+    width: u32,
+    height: u32,
+    /// 0xRRGGBBAA for indices 1.. (index 0 is transparent).
+    palette: list<u32>,
+    frames: list<list<u8>>,
+    /// Integer scale keeps the pixels sharp.
+    scale: u32,
+  }
+}
+
+/// Always available, no permission needed.
+interface host {
+  use types.{level};
+
+  /// A line in the plugin's own log file.
+  log: func(level: level, text: string);
+  /// A notification in Hexa's window.
+  notify: func(level: level, text: string);
+}
+
+/// Permission `commands`: entries in the command palette.
+interface commands {
+  record command {
+    /// Unique within the plugin; passed back to `run-command`.
+    id: string,
+    title: string,
+    /// Extra words the palette search matches.
+    keywords: list<string>,
+    /// A suggested shortcut, such as "ctrl-alt-m": at least two of `ctrl`,
+    /// `alt`, `shift` and `secondary` (Cmd on macOS, Ctrl elsewhere), not
+    /// only `shift`, then a letter, a digit or `f1` to `f12`. It is left
+    /// unset while something else uses the keys; the user can change it in
+    /// Settings.
+    shortcut: option<string>,
+  }
+
+  /// Adds a command, or replaces the one with its id. Fails for a shortcut
+  /// that isn't in the form `command.shortcut` describes.
+  register: func(cmd: command) -> result<_, string>;
+}
+
+/// Permission `storage`: a small key/value store, sealed with the vault
+/// key. While the vault is locked, `get` returns none and `set` fails.
+interface storage {
+  get: func(key: string) -> option<list<u8>>;
+  set: func(key: string, value: list<u8>) -> result<_, string>;
+  remove: func(key: string);
+}
+
+/// Permission `decorations`: particles and sprites drawn by the host.
+interface decorations {
+  use types.{particles, sprite};
+
+  start-particles: func(p: particles);
+  /// Returns a handle for the other calls.
+  spawn-sprite: func(s: sprite, x: f32, y: f32) -> u32;
+  /// Loop these frames at `fps`.
+  play: func(sprite: u32, frames: list<u32>, fps: u32);
+  /// Walk to a point at `speed` pixels per second; the host flips the
+  /// sprite to face the way it moves.
+  move-to: func(sprite: u32, x: f32, y: f32, speed: f32);
+  /// Where the sprite is now.
+  position: func(sprite: u32) -> tuple<f32, f32>;
+  remove: func(sprite: u32);
+  /// Removes all of this plugin's particles and sprites.
+  clear: func();
+}
+
+/// No permission: timers fire `event.timer(id)` through `on-event`.
+interface timers {
+  /// Every `ms` milliseconds (raised to 250 if lower). Returns the timer id.
+  set-interval: func(ms: u32) -> u32;
+  /// Once, after `ms` milliseconds. Returns the timer id.
+  set-timeout: func(ms: u32) -> u32;
+  clear: func(id: u32);
+}
+
+/// Permission `sessions` (granted by default): the open terminal sessions.
+interface sessions {
+  /// `plugin` is a terminal a plugin opened (`terminals.open`).
+  enum kind { ssh, telnet, serial, local, plugin }
+
+  record session {
+    /// Stable for as long as the session is open.
+    id: u64,
+    kind: kind,
+    /// The saved host, or none for a quick connection or a local shell.
+    host-id: option<s64>,
+    label: string,
+    connected: bool,
+  }
+
+  /// The active window's active tab; in a split tab, the focused pane.
+  active: func() -> option<session>;
+  /// Every open session.
+  all: func() -> list<session>;
+
+  /// Permission `sessions.control`: opens a terminal on a saved host, as if
+  /// the user had picked it. Asks per host. Answered with
+  /// `event.session-open-done` and the session's id; whether it connects
+  /// comes later (`session-activated`, `session-failed`).
+  open: func(host: u64) -> result<u32, string>;
+  /// Permission `sessions.control`: closes a session. One the plugin opened
+  /// closes at once; for any other the user is asked, per host. Answered with
+  /// `event.session-close-done`.
+  close: func(session: u64) -> result<u32, string>;
+}
+
+/// Permission `local.stats`: this PC's system use.
+interface local {
+  record disk {
+    mount: string,
+    used: u64,
+    total: u64,
+  }
+
+  record usage {
+    /// Over the last second.
+    cpu-percent: f32,
+    cores: u32,
+    mem-used: u64,
+    mem-total: u64,
+    swap-used: u64,
+    swap-total: u64,
+    /// Bytes since boot over every interface but loopback; rates are the
+    /// plugin's to work out.
+    net-rx-total: u64,
+    net-tx-total: u64,
+    disks: list<disk>,
+    uptime-secs: u64,
+  }
+
+  stats: func() -> result<usage, string>;
+}
+
+/// Permission `remote.exec`: run commands on servers the user approves.
+interface remote {
+  record output {
+    exit-code: option<u32>,
+    /// Each stream is cut at 1 MB.
+    stdout: list<u8>,
+    stderr: list<u8>,
+  }
+
+  /// Starts `command` on the session's server and returns a request id; the
+  /// result arrives as `event.exec-done`. The first command on a host waits
+  /// for the user's approval. Fails right away only when the session
+  /// doesn't exist or isn't SSH.
+  exec: func(session: u64, command: string, timeout-ms: u32) -> result<u32, string>;
+}
+
+/// Permission `terminal.read`: what a session's terminal shows, on hosts
+/// the user approves. SSH and Telnet sessions only.
+interface terminal {
+  /// Starts sending the session's output as `event.terminal-output`,
+  /// batched at most every 100 ms with escape sequences removed. The first
+  /// watch on a host waits for the user's approval; the answer arrives as
+  /// `event.watch-done`. Works on every kind of session; a local shell or
+  /// serial port has no saved host, so each session asks. Fails right away
+  /// when the session doesn't exist.
+  watch: func(session: u64) -> result<u32, string>;
+  /// Stops the events for that session.
+  unwatch: func(session: u64);
+  /// Permission `terminal.password`: asks Hexa to type the password of the
+  /// session's login, then Enter, if the line under the cursor is a
+  /// password prompt. The plugin never sees the password. The answer
+  /// arrives as `event.password-sent`.
+  send-password: func(session: u64) -> result<u32, string>;
+  /// Permission `terminal.write`: types `text` into the session as if the
+  /// user had (add "\r" for Enter), at most 64 KB. The first input on a
+  /// host waits for the user's approval; the answer arrives as
+  /// `event.input-sent`. Works on every kind of session; a local shell or
+  /// serial port asks per session. Fails right away when the session
+  /// doesn't exist.
+  send-input: func(session: u64, text: string) -> result<u32, string>;
+
+  /// Colors from the terminal's own scheme, so marked text stays readable.
+  enum highlight-color { red, yellow, green, blue, magenta, cyan }
+
+  record highlight {
+    /// A regular expression matched within one line, at most 200
+    /// characters.
+    pattern: string,
+    color: highlight-color,
+    bold: bool,
+    underline: bool,
+  }
+
+  /// Permission `terminal.highlight`: marks matching text in every
+  /// terminal. Hexa does the matching and the plugin sees none of the text.
+  /// Replaces the plugin's earlier list (at most 32; empty removes it).
+  set-highlights: func(rules: list<highlight>) -> result<_, string>;
+
+  /// The line a session's cursor is on, as the screen shows it. What a
+  /// program doesn't show, such as a password being typed, isn't here.
+  record line {
+    session: u64,
+    /// The whole line, prompt included, wrapped rows joined.
+    text: string,
+    /// The part after what was there when the user began to type; none
+    /// when that can't be told, such as after the screen was cleared.
+    input: option<string>,
+  }
+
+  /// What happens to a line the user entered.
+  variant line-answer {
+    /// Enter goes through.
+    send,
+    /// The typed line is cleared and this is entered in its place: one
+    /// line without control characters. The clearing keys work in shells
+    /// with the usual line editing.
+    replace(string),
+    /// Enter isn't sent. The line stays, for the user to change.
+    drop,
+    /// The plugin needs longer, such as for `ui.confirm`: the terminal
+    /// waits up to 2 minutes for another answer, then drops the line.
+    /// Ctrl+C ends the wait.
+    hold,
+  }
+
+  /// Permission `terminal.intercept`: lines typed or pasted into the
+  /// session wait for the plugin before Enter is sent. The first call on a
+  /// host waits for the user's approval; the answer arrives as
+  /// `event.intercept-done`. Then `event.line-changed` follows the line and
+  /// `event.line-entered` asks about it. A plugin that doesn't answer
+  /// within 250 ms lets the line through, so this helps the user but is no
+  /// security barrier. Full-screen programs are left alone.
+  intercept: func(session: u64) -> result<u32, string>;
+  stop-intercept: func(session: u64);
+  /// Answers `event.line-entered`. If several plugins intercept, one
+  /// `drop` wins, then the first `replace`.
+  answer-line: func(id: u32, answer: line-answer) -> result<_, string>;
+  /// Shows `text` dimmed after the cursor of an intercepted session, as a
+  /// completion the user takes with Right or End. It goes away at the next
+  /// key; none removes it. One line of at most 1000 characters.
+  suggest: func(session: u64, text: option<string>) -> result<_, string>;
+}
+
+/// Permission `programs`: programs on this PC, from the `programs` list in
+/// `plugin.toml`. The user approves each one the first time it runs, for
+/// the file it was found at.
+interface programs {
+  use remote.{output};
+
+  record command {
+    /// A name from the manifest's list, such as "git"; found on PATH.
+    program: string,
+    /// Passed as they are, without a shell.
+    args: list<string>,
+    /// An existing folder, as a full path; none for the user's home folder.
+    cwd: option<string>,
+    /// Set on top of the user's environment.
+    env: list<tuple<string, string>>,
+  }
+
+  enum output-stream { stdout, stderr }
+
+  /// Runs a program to its end with `input` as its standard input. At most
+  /// 10 minutes; each stream is cut at 1 MB. Answered with
+  /// `event.program-done`.
+  run: func(command: command, input: list<u8>, timeout-ms: u32) -> result<u32, string>;
+  /// Starts a program that keeps running and returns its id. What it writes
+  /// arrives as `event.program-output`; `event.program-exited` says it
+  /// ended or couldn't start. It stops with the plugin. At most 8 programs
+  /// at a time, `run` included.
+  start: func(command: command) -> result<u32, string>;
+  /// To a started program's standard input, at most 1 MB.
+  write: func(id: u32, data: list<u8>) -> result<_, string>;
+  /// Closes its standard input, which ends many programs.
+  close-input: func(id: u32);
+  /// Ends it at once.
+  stop: func(id: u32);
+}
+
+/// Permission `terminals`: terminal tabs of the plugin's own, such as a
+/// shell in a container. Hexa draws them like any other, with the plugin's
+/// name.
+interface terminals {
+  use programs.{command};
+
+  variant source {
+    /// The plugin is the other end: `event.terminal-input` brings what the
+    /// user types and `write` shows output, escape sequences included.
+    plugin,
+    /// Permission `programs`: a program on this PC, approved like any
+    /// other, such as `docker exec -it web sh` or `mosh`.
+    program(command),
+    /// Permission `remote.exec`: a command with a terminal on an SSH
+    /// session's server, on a host the user approves, over the session's
+    /// connection. The session's id and the command.
+    remote(tuple<u64, string>),
+  }
+
+  /// Opens a tab in front. `title` is one line of at most 80 characters.
+  /// Answered with `event.terminal-opened` and the session's id, which the
+  /// `sessions` and `terminal` calls take too. At most 8 at a time.
+  open: func(title: string, source: source) -> result<u32, string>;
+  /// Shows output in a terminal with the source `plugin`, at most 1 MB.
+  write: func(session: u64, data: list<u8>) -> result<_, string>;
+  /// Ends a terminal with the source `plugin`. The tab stays and shows the
+  /// message; `sessions.close` closes it.
+  finish: func(session: u64, message: option<string>) -> result<_, string>;
+}
+
+/// The system clipboard, text only.
+interface clipboard {
+  /// Permission `clipboard.write`: replaces what is on it, at most 1 MB.
+  write: func(text: string) -> result<_, string>;
+  /// Permission `clipboard.read`: what is on it now, wherever it was
+  /// copied, only while a Hexa window is in front. Answered with
+  /// `event.clipboard-read`. With this permission the plugin also gets
+  /// `event.copied` for text copied from a terminal.
+  read: func() -> result<u32, string>;
+}
+
+/// Files on the session's server over SFTP, on hosts the user approves.
+/// Permission `sftp.read` for `list`, `stat` and `read`; `sftp.write` for
+/// the rest, asked separately. SSH sessions only. Each call returns a
+/// request id and its answer arrives as an event; the first call on a host
+/// waits for the user's approval. At most 32 requests at a time. Paths use
+/// "/"; one that doesn't start with it is relative to the login folder.
+interface sftp {
+  record entry {
+    /// Without its folder.
+    name: string,
+    /// For a link, whether it points at a folder.
+    is-folder: bool,
+    is-link: bool,
+    /// 0 for a folder.
+    size: u64,
+    /// Seconds since 1970.
+    modified: option<s64>,
+    /// Unix mode bits, such as 0o644.
+    permissions: option<u32>,
+  }
+
+  /// What a folder holds ("" for the login folder), folders first; fails
+  /// over 5000 entries. Answered with `event.sftp-listed`.
+  %list: func(session: u64, path: string) -> result<u32, string>;
+  /// Answered with `event.sftp-stat-done`.
+  stat: func(session: u64, path: string) -> result<u32, string>;
+  /// A file of at most 8 MB. Answered with `event.sftp-read-done`.
+  read: func(session: u64, path: string) -> result<u32, string>;
+  /// Creates or replaces a file with `data`, at most 8 MB. This and every
+  /// call below is answered with `event.sftp-done`.
+  write: func(session: u64, path: string, data: list<u8>) -> result<u32, string>;
+  create-folder: func(session: u64, path: string) -> result<u32, string>;
+  rename: func(session: u64, old-path: string, new-path: string) -> result<u32, string>;
+  /// Removes a file, a link, or an empty folder.
+  remove: func(session: u64, path: string) -> result<u32, string>;
+  /// `mode` is Unix mode bits, 0 to 0o7777.
+  set-permissions: func(session: u64, path: string, mode: u32) -> result<u32, string>;
+}
+
+/// Permission `forwards`: the saved port forwarding rules.
+interface forwards {
+  /// Local listens on this PC, remote on the server, dynamic is a SOCKS5
+  /// proxy on this PC.
+  enum kind { local, remote, dynamic }
+
+  variant state {
+    stopped,
+    starting,
+    /// The address it listens on.
+    listening(string),
+    failed(string),
+  }
+
+  record rule {
+    id: u64,
+    /// The saved host it goes through, as in `hosts.saved-host`.
+    host-id: u64,
+    label: string,
+    kind: kind,
+    bind-address: string,
+    bind-port: u16,
+    /// Empty and 0 for dynamic.
+    target-host: string,
+    target-port: u16,
+    /// Starts when a session to the host connects.
+    autostart: bool,
+    state: state,
+    /// Bytes since it started.
+    bytes-in: u64,
+    bytes-out: u64,
+  }
+
+  record new-rule {
+    host-id: u64,
+    label: string,
+    kind: kind,
+    bind-address: string,
+    bind-port: u16,
+    target-host: string,
+    target-port: u16,
+  }
+
+  /// Every rule and how it is doing. Answered with `event.forwards-listed`;
+  /// fails while the vault is locked.
+  %list: func() -> result<u32, string>;
+  /// Starts a rule over an open SSH session to its host. Answered with
+  /// `event.forward-done` once it listens or failed. The user is asked
+  /// first unless they always allow the plugin on that host.
+  start: func(rule: u64) -> result<u32, string>;
+  /// Stops a running rule; asks like `start`.
+  stop: func(rule: u64) -> result<u32, string>;
+  /// Saves a new rule, not started, after the user confirms it. Every rule
+  /// asks. Answered with `event.forward-created` and the rule's id.
+  create: func(rule: new-rule) -> result<u32, string>;
+}
+
+/// Saved snippets: permission `snippets.read` for `list`, `snippets.write`
+/// for the rest.
+interface snippets {
+  record snippet {
+    id: u64,
+    name: string,
+    /// May hold `{{name}}` placeholders.
+    body: string,
+    tags: list<string>,
+    /// The package (folder) it is in.
+    folder: option<string>,
+    /// This plugin made it, so it may change and remove it.
+    mine: bool,
+  }
+
+  /// Answered with `event.snippets-listed`.
+  %list: func() -> result<u32, string>;
+  /// Adds a snippet to the plugin's own folder, or with `id` changes one it
+  /// made. At most 200 per plugin and 64 KB each. Answered with
+  /// `event.snippet-saved` and the snippet's id.
+  save: func(id: option<u64>, name: string, body: string, tags: list<string>) -> result<u32, string>;
+  /// Removes a snippet the plugin made. Answered with
+  /// `event.snippet-removed`.
+  remove: func(id: u64) -> result<u32, string>;
+}
+
+/// Permission `hosts.write`: groups of hosts the plugin keeps up to date.
+interface hosts {
+  record entry {
+    /// Stable within the group, such as "pve1/qemu/101"; matches entries
+    /// between syncs.
+    key: string,
+    label: string,
+    address: string,
+    port: u16,
+    username: option<string>,
+    tags: list<string>,
+  }
+
+  record summary {
+    added: u32,
+    updated: u32,
+    removed: u32,
+  }
+
+  /// Makes the plugin's group `group` hold exactly `entries`: hosts it made
+  /// before and no longer lists are removed, and hosts the user made are
+  /// never touched. With `via`, new hosts use that session's saved host as
+  /// their jump host. The answer arrives as `event.synced`. Fails right away
+  /// for an entry without a key, or over 2000 entries; fields longer than
+  /// the host form allows are cut.
+  sync: func(group: string, via: option<u64>, entries: list<entry>) -> result<u32, string>;
+
+  /// A saved host as `list` gives it: never its identity, password, key,
+  /// jump host or environment.
+  record saved-host {
+    id: u64,
+    label: string,
+    address: string,
+    port: u16,
+    username: option<string>,
+    group: option<string>,
+    tags: list<string>,
+  }
+
+  /// Permission `hosts.read`: every saved host. The answer arrives as
+  /// `event.hosts-listed`; it fails while the vault is locked.
+  %list: func() -> result<u32, string>;
+
+  /// What `create` and `update` set. In `update`, none keeps what is there;
+  /// `create` needs an address. An empty username or group clears it.
+  record host-change {
+    label: option<string>,
+    address: option<string>,
+    port: option<u16>,
+    username: option<string>,
+    /// By name; made if there is no such group.
+    group: option<string>,
+    tags: option<list<string>>,
+  }
+
+  /// Permission `hosts.edit`: adds, changes or deletes any saved host. Each
+  /// call shows the user exactly what would change and waits for a yes.
+  /// Passwords, keys and jump hosts can't be seen or set. Answered with
+  /// `event.host-edited` and the host's id.
+  create: func(host: host-change) -> result<u32, string>;
+  update: func(id: u64, change: host-change) -> result<u32, string>;
+  remove: func(id: u64) -> result<u32, string>;
+}
+
+/// Permission `network`: HTTPS requests to the hosts listed under
+/// `network` in `plugin.toml`.
+interface http {
+  record request {
+    /// GET, POST, PUT, PATCH, DELETE or HEAD.
+    method: string,
+    /// `https://` only; the host must be on the manifest's list, or (with
+    /// `network-ask`) a server the user approves.
+    url: string,
+    headers: list<tuple<string, string>>,
+    /// At most 1 MB.
+    body: list<u8>,
+  }
+
+  record response {
+    status: u16,
+    headers: list<tuple<string, string>>,
+    /// Cut at 1 MB.
+    body: list<u8>,
+  }
+
+  /// Sends the request; the answer arrives as `event.http-done`. Redirects
+  /// are not followed. Times out after 30 s; at most 4 at a time. Fails
+  /// right away for a URL that isn't https or whose host isn't listed.
+  fetch: func(request: request) -> result<u32, string>;
+}
+
+/// Permission `files`: a private folder, and files the user picks.
+interface files {
+  /// Paths are relative to the plugin's folder, separated by "/", without
+  /// "..". At most 8 MB a file and 64 MB in all.
+  read: func(path: string) -> result<list<u8>, string>;
+  write: func(path: string, data: list<u8>) -> result<_, string>;
+  remove: func(path: string) -> result<_, string>;
+  /// The names in a folder ("" for the top); folders end in "/".
+  %list: func(dir: string) -> result<list<string>, string>;
+
+  record picked {
+    /// The file's name, without its folder.
+    name: string,
+    data: list<u8>,
+  }
+
+  /// Shows the system's open dialog; the file (8 MB at most) arrives as
+  /// `event.file-picked`, or an error when the user cancels.
+  pick-open: func(title: string) -> result<u32, string>;
+  /// Shows the save dialog for `data`, suggesting `name`; the chosen file
+  /// name arrives as `event.file-saved`.
+  pick-save: func(name: string, data: list<u8>) -> result<u32, string>;
+
+  /// The private folder's full path, for handing its files to a program
+  /// (see `programs`).
+  folder: func() -> result<string, string>;
+}
+
+/// Permission `secrets.request`: one saved password, each time the user
+/// allows it in a dialog that names the plugin, the host and the reason.
+interface secrets {
+  record credential {
+    username: string,
+    password: string,
+  }
+
+  /// Asks for the password of saved host `host`; the answer arrives as
+  /// `event.credential`. Hosts that log in with a key give an error.
+  request-password: func(host: u64, reason: string) -> result<u32, string>;
+}
+
+/// Permission `appearance`: how Hexa looks. Color schemes for terminals
+/// come from the `themes` list in `plugin.toml`, not from a call.
+interface appearance {
+  enum backdrop { opaque, transparent, blurred, mica, mica-alt }
+
+  /// Sets the backdrop of every Hexa window, saved as the user's own
+  /// Settings choice. `opacity` (0.0 to 1.0) is how solid the window's
+  /// surfaces stay, raised to 0.5 so text stays readable; Opaque ignores it.
+  /// Mica and Mica Alt need Windows 11 and look blurred or transparent
+  /// elsewhere. Fails for an opacity outside 0.0 to 1.0.
+  set-backdrop: func(backdrop: backdrop, opacity: f32) -> result<_, string>;
+
+  /// The window's colors as 0xRRGGBB; none keeps Hexa's. Lighter and darker
+  /// shades for hovering and borders follow from these.
+  record ui-colors {
+    background: option<u32>,
+    text: option<u32>,
+    /// Labels and hints.
+    muted-text: option<u32>,
+    /// The page list at the left.
+    sidebar: option<u32>,
+    /// The tabs at the top.
+    title-bar: option<u32>,
+    /// Fields, cards and plain buttons.
+    surface: option<u32>,
+    /// Menus and dropdowns.
+    menu: option<u32>,
+    border: option<u32>,
+    /// Main buttons, links and what is picked.
+    accent: option<u32>,
+    /// Text on the accent.
+    accent-text: option<u32>,
+  }
+
+  record look {
+    /// With the dark and with the light theme; each may be left out.
+    dark: option<ui-colors>,
+    light: option<ui-colors>,
+    /// An installed font, for everything but terminals.
+    font: option<string>,
+    /// 10 to 24 pixels.
+    font-size: option<f32>,
+    /// How round corners are, 0 to 24 pixels.
+    radius: option<f32>,
+    terminal-font: option<string>,
+    /// 9 to 28.
+    terminal-font-size: option<f32>,
+    /// A color scheme's name, for terminals without one of their own.
+    terminal-scheme: option<string>,
+  }
+
+  /// Restyles every window while the plugin runs; the user's own settings
+  /// stay as they are and come back when it stops. The last plugin to call
+  /// it wins. Fails when text would be hard to read (contrast under 3 to 1)
+  /// or a value is out of range. A font that isn't installed is skipped.
+  set-look: func(look: look) -> result<_, string>;
+  clear-look: func();
+
+  /// Replaces icons everywhere while the plugin runs. Each is a Lucide name
+  /// such as "server" and an SVG from `assets/`, at most 64 KB, drawn in
+  /// the color of its place. At most 200; replaces the earlier list.
+  set-icons: func(icons: list<tuple<string, string>>) -> result<_, string>;
+}
+
+/// Permission `pages`: the list of pages at the left. It lasts while the
+/// plugin runs.
+interface pages {
+  enum page { hosts, keychain, port-forwarding, snippets, known-hosts, logs }
+
+  record page-change {
+    page: page,
+    /// Takes it off the list; Hosts can't be hidden. The command palette
+    /// still opens it.
+    hidden: bool,
+    /// 1 to 40 characters.
+    title: option<string>,
+    /// A Lucide name such as "server".
+    icon: option<string>,
+    /// Shows the plugin's tab with this id in the page's place, with a
+    /// button that goes to Hexa's own page.
+    replaced-by: option<string>,
+  }
+
+  /// A page of the plugin's own, after Hexa's.
+  record new-page {
+    /// The id of a tab set with `ui.set-tab`, whose widgets it shows.
+    tab: string,
+    title: string,
+    icon: string,
+  }
+
+  /// Replaces what the plugin changed before; two empty lists undo it. At
+  /// most 4 new pages. Plugins and Settings always stay as they are.
+  customize: func(changes: list<page-change>, new-pages: list<new-page>) -> result<_, string>;
+}
+
+/// Sent as `event.theme-changed`; no permission.
+interface theme {
+  /// The window's colors now, as 0xRRGGBB. They follow the terminal color
+  /// scheme in front.
+  record colors {
+    dark: bool,
+    background: u32,
+    foreground: u32,
+    accent: u32,
+  }
+}
+
+/// Permission `ui` (granted by default): status bar items, a panel, and
+/// dialogs, drawn by Hexa in its own style.
+interface ui {
+  record bar {
+    label: string,
+    value: string,
+    /// From 0 to 1.
+    fraction: f32,
+  }
+
+  record chart {
+    label: string,
+    /// Oldest first, at most 120; drawn scaled to their maximum.
+    points: list<f32>,
+  }
+
+  record button {
+    id: string,
+    label: string,
+  }
+
+  record input {
+    id: string,
+    label: string,
+    value: string,
+  }
+
+  record toggle {
+    id: string,
+    label: string,
+    on: bool,
+  }
+
+  /// One line of a `rows` widget; clicking it sends `event.click(id)`.
+  record row {
+    id: string,
+    title: string,
+    /// A second, dimmer line.
+    detail: option<string>,
+    /// Text on the right, such as a size or a state.
+    trailing: option<string>,
+  }
+
+  /// A file from the plugin's `assets/` folder: PNG, JPEG, GIF, WebP or
+  /// SVG, at most 1 MB, drawn at 1 to 512 pixels each way.
+  record image {
+    /// Such as "assets/logo.png".
+    path: string,
+    width: u16,
+    height: u16,
+  }
+
+  /// A heading row and rows of cells.
+  record table {
+    columns: list<string>,
+    /// At most 500.
+    rows: list<table-row>,
+  }
+
+  record table-row {
+    /// Sent as `event.click(id)` when the row is clicked; empty for a row
+    /// that isn't clickable.
+    id: string,
+    cells: list<string>,
+  }
+
+  record choice {
+    id: string,
+    label: string,
+  }
+
+  /// A dropdown; a pick arrives as `event.input-changed(id, choice id)`.
+  record select {
+    id: string,
+    label: string,
+    /// At most 200.
+    options: list<choice>,
+    /// The id of the choice shown.
+    selected: option<string>,
+  }
+
+  /// A color that follows the theme, or a fixed one.
+  variant color {
+    text,
+    muted,
+    accent,
+    success,
+    warning,
+    danger,
+    info,
+    /// 0xRRGGBB.
+    rgb(u32),
+  }
+
+  enum text-size { small, normal, large, title }
+
+  /// Text with a style.
+  record label {
+    text: string,
+    color: color,
+    size: text-size,
+    bold: bool,
+    /// In the terminal's font.
+    mono: bool,
+  }
+
+  /// A `bar` in a color.
+  record meter {
+    label: string,
+    value: string,
+    fraction: f32,
+    color: color,
+  }
+
+  enum button-style { normal, primary, danger, quiet }
+
+  record styled-button {
+    id: string,
+    label: string,
+    style: button-style,
+    /// A Lucide name such as "play".
+    icon: option<string>,
+  }
+
+  variant layout {
+    /// Below each other.
+    column,
+    /// Beside each other, sharing the width evenly.
+    row,
+    /// Beside each other, each as wide as it needs, wrapping.
+    flow,
+    /// This many columns, 1 to 6, filled row by row.
+    grid(u8),
+  }
+
+  /// Lays out the widgets up to its `group-end`. Groups nest 6 deep.
+  record group {
+    layout: layout,
+    /// Pixels between the widgets, at most 48.
+    gap: u8,
+    /// Pixels around them, at most 48.
+    padding: u8,
+    background: option<color>,
+    border: option<color>,
+  }
+
+  variant widget {
+    heading(string),
+    text(string),
+    /// Label and value.
+    stat(tuple<string, string>),
+    bar(bar),
+    chart(chart),
+    button(button),
+    input(input),
+    toggle(toggle),
+    separator,
+    /// At most 100 rows.
+    rows(list<row>),
+    image(image),
+    /// Markdown: headings, lists, emphasis, code and https links. At most
+    /// 20000 characters; images and HTML aren't shown.
+    markdown(string),
+    table(table),
+    select(select),
+    /// A field that hides what is typed; changes arrive as
+    /// `event.input-changed`. Its value is never put back by Hexa.
+    password(button),
+    /// A field of several lines.
+    text-area(input),
+    label(label),
+    meter(meter),
+    styled-button(styled-button),
+    /// Every start needs its `group-end`; both count as widgets.
+    group-start(group),
+    group-end,
+  }
+
+  record status-item {
+    /// One line, at most 80 characters.
+    text: string,
+    tooltip: option<string>,
+    /// Clicking opens the plugin's panel with this id (an event is sent
+    /// either way).
+    opens-panel: option<string>,
+  }
+
+  /// Slots 0 to 2; none removes the item.
+  set-status: func(slot: u8, item: option<status-item>) -> result<_, string>;
+  /// Adds or replaces the panel `id` (1 to 32 lowercase letters, digits
+  /// and dashes); at most 4 panels per plugin and 200 widgets each.
+  set-panel: func(id: string, title: string, widgets: list<widget>) -> result<_, string>;
+  clear-panel: func(id: string);
+
+  /// Adds or replaces a tab in the title bar, with the same ids and widgets
+  /// as a panel; at most 8 per plugin. It shows once `open-tab` is called
+  /// and stays until the user or `clear-tab` closes it.
+  set-tab: func(id: string, title: string, widgets: list<widget>) -> result<_, string>;
+  /// Brings the tab to the front of the active window.
+  open-tab: func(id: string) -> result<_, string>;
+  clear-tab: func(id: string);
+
+  /// Where a menu item shows.
+  enum menu-place {
+    /// Right-click on a saved host.
+    host,
+    /// Right-click in a terminal.
+    terminal,
+    /// Right-click on a session's tab.
+    tab,
+    /// A button in the title bar.
+    toolbar,
+    /// Right-click on files in the SFTP tab.
+    sftp,
+  }
+
+  record menu-item {
+    /// 1 to 64 characters.
+    id: string,
+    /// At most 40 characters; shown with the plugin's name.
+    label: string,
+    place: menu-place,
+  }
+
+  /// A file or folder in the SFTP tab.
+  record file-pick {
+    /// Its full path.
+    path: string,
+    is-folder: bool,
+    /// On this PC, not on the server.
+    on-this-pc: bool,
+  }
+
+  /// Which item was picked, and on what.
+  record menu-pick {
+    id: string,
+    place: menu-place,
+    /// The host right-clicked, or the session's saved host; for `sftp`, the
+    /// host the tab is connected to.
+    host: option<u64>,
+    /// The session right-clicked, or for `toolbar` the one in front; for
+    /// `sftp`, an open session on the same host.
+    session: option<u64>,
+    /// For `sftp`, what the item was picked on; otherwise empty.
+    files: list<file-pick>,
+  }
+
+  /// Replaces the plugin's menu items: at most 5 per place, 2 in the
+  /// toolbar. Picks arrive as `event.menu-picked`.
+  set-menu: func(items: list<menu-item>) -> result<_, string>;
+  /// Shows the SFTP tab's folders again, after changing files in them.
+  reload-files: func();
+  /// Yes/no; the answer arrives as `event.confirmed`.
+  confirm: func(title: string, text: string) -> u32;
+  /// A line of text; the answer arrives as `event.prompted`.
+  prompt: func(title: string, label: string, default: string) -> u32;
+}
+
+/// Permission `network`: long-lived connections to the plugin's servers.
+interface sockets {
+  variant data {
+    /// A WebSocket text message.
+    text(string),
+    /// A WebSocket binary message, or bytes of a TCP or TLS stream.
+    binary(list<u8>),
+  }
+
+  /// Connects to `wss://host/path`, `ws://host/path`, `tls://host:port` or
+  /// `tcp://host:port`. `wss` and `tls` follow the rules of `http.fetch`:
+  /// the host is on the manifest's list, or with `network-ask` the user
+  /// approves its certificate. `ws` and `tcp` aren't encrypted, so they
+  /// need `network-ask` and the user approves every such server. Returns
+  /// the socket's id; `event.socket-opened` says how it went. At most 4 at
+  /// a time.
+  connect: func(url: string) -> result<u32, string>;
+  /// At most 1 MB. Fails for a socket that isn't open.
+  send: func(socket: u32, data: data) -> result<_, string>;
+  close: func(socket: u32);
+}
+
+/// Permission `messages`: talking to other plugins. Hexa fills in the
+/// sender, and only plugins that have this permission receive any.
+interface messages {
+  record message {
+    /// The id of the plugin that sent it.
+    sender: string,
+    topic: string,
+    data: list<u8>,
+  }
+
+  /// To the plugin with this id, if it is running. At most 64 KB.
+  send: func(plugin: string, topic: string, data: list<u8>) -> result<_, string>;
+  /// To every other running plugin with the permission.
+  publish: func(topic: string, data: list<u8>) -> result<_, string>;
+}
+
+/// What Hexa tells a plugin through `on-event`.
+interface events {
+  use sessions.{session};
+  use remote.{output};
+  use terminal.{line};
+  use programs.{output-stream};
+  use hosts.{summary, saved-host};
+  use http.{response};
+  use files.{picked};
+  use secrets.{credential};
+  use sftp.{entry};
+  use forwards.{rule};
+  use snippets.{snippet};
+  use theme.{colors};
+  use ui.{menu-pick};
+  use sockets.{data};
+  use messages.{message};
+
+  variant event {
+    timer(u32),
+    session-activated(option<session>),
+    session-opened(session),
+    session-closed(u64),
+    /// Request id and result.
+    exec-done(tuple<u32, result<output, string>>),
+    /// A button's id.
+    click(string),
+    input-changed(tuple<string, string>),
+    toggled(tuple<string, bool>),
+    status-clicked(u8),
+    confirmed(tuple<u32, bool>),
+    /// None when the prompt was cancelled.
+    prompted(tuple<u32, option<string>>),
+    /// The answer to `terminal.watch`: request id and result.
+    watch-done(tuple<u32, result<_, string>>),
+    /// Session id and text from a watched terminal.
+    terminal-output(tuple<u64, string>),
+    /// The answer to `terminal.send-password`.
+    password-sent(tuple<u32, result<_, string>>),
+    /// The answer to `hosts.sync`.
+    synced(tuple<u32, result<summary, string>>),
+    /// The answer to `terminal.send-input`.
+    input-sent(tuple<u32, result<_, string>>),
+    /// The answer to `hosts.list`.
+    hosts-listed(tuple<u32, result<list<saved-host>, string>>),
+    /// The answer to `http.fetch`.
+    http-done(tuple<u32, result<response, string>>),
+    /// The answer to `files.pick-open`.
+    file-picked(tuple<u32, result<picked, string>>),
+    /// The answer to `files.pick-save`: the chosen file's name.
+    file-saved(tuple<u32, result<string, string>>),
+    /// The answer to `secrets.request-password`.
+    credential(tuple<u32, result<credential, string>>),
+    /// A session couldn't connect or lost its connection: its id and why.
+    /// Goes with the `sessions` permission.
+    session-failed(tuple<u64, string>),
+    /// The saved host picked on the Hosts page, or none. Goes with
+    /// `hosts.read`.
+    host-selected(option<u64>),
+    /// Sent once after the plugin starts, then on every change.
+    theme-changed(colors),
+    /// The answer to `sftp.list`.
+    sftp-listed(tuple<u32, result<list<entry>, string>>),
+    /// The answer to `sftp.stat`.
+    sftp-stat-done(tuple<u32, result<entry, string>>),
+    /// The answer to `sftp.read`.
+    sftp-read-done(tuple<u32, result<list<u8>, string>>),
+    /// The answer to the `sftp` calls that change something.
+    sftp-done(tuple<u32, result<_, string>>),
+    /// The answer to `forwards.list`.
+    forwards-listed(tuple<u32, result<list<rule>, string>>),
+    /// The answer to `forwards.start` and `forwards.stop`.
+    forward-done(tuple<u32, result<_, string>>),
+    /// The answer to `forwards.create`: the new rule's id.
+    forward-created(tuple<u32, result<u64, string>>),
+    /// The answer to `snippets.list`.
+    snippets-listed(tuple<u32, result<list<snippet>, string>>),
+    /// The answer to `snippets.save`: the snippet's id.
+    snippet-saved(tuple<u32, result<u64, string>>),
+    /// The answer to `snippets.remove`.
+    snippet-removed(tuple<u32, result<_, string>>),
+    /// A menu item or toolbar button of the plugin was picked.
+    menu-picked(menu-pick),
+    /// The user closed the plugin's tab with this id.
+    tab-closed(string),
+    /// The answer to `sessions.open`: the new session's id.
+    session-open-done(tuple<u32, result<u64, string>>),
+    /// The answer to `sessions.close`.
+    session-close-done(tuple<u32, result<_, string>>),
+    /// The answer to `hosts.create`, `update` and `remove`: the host's id.
+    host-edited(tuple<u32, result<u64, string>>),
+    /// The socket is open, or why it couldn't be opened.
+    socket-opened(tuple<u32, result<_, string>>),
+    socket-data(tuple<u32, data>),
+    /// The socket closed, with the reason when it wasn't a normal close.
+    socket-closed(tuple<u32, option<string>>),
+    /// Another plugin sent a message.
+    message-received(message),
+    /// The answer to `terminal.intercept`.
+    intercept-done(tuple<u32, result<_, string>>),
+    /// The line changed as the user typed, at most every 30 ms.
+    line-changed(line),
+    /// The user pressed Enter: answer with `terminal.answer-line` and this
+    /// id, within 250 ms.
+    line-entered(tuple<u32, line>),
+    /// The answer to `programs.run`.
+    program-done(tuple<u32, result<output, string>>),
+    program-output(tuple<u32, output-stream, list<u8>>),
+    /// A started program ended, with its exit code if it has one, or
+    /// couldn't start.
+    program-exited(tuple<u32, result<option<s32>, string>>),
+    /// The answer to `terminals.open`: the session's id.
+    terminal-opened(tuple<u32, result<u64, string>>),
+    /// What the user typed into a terminal with the source `plugin`.
+    terminal-input(tuple<u64, list<u8>>),
+    /// Its size in columns and rows: once it shows, then on every change.
+    terminal-resized(tuple<u64, u16, u16>),
+    /// A terminal the plugin opened was closed.
+    terminal-closed(u64),
+    /// The answer to `clipboard.read`; empty when there is no text.
+    clipboard-read(tuple<u32, result<string, string>>),
+    /// Text was copied from a terminal. Goes with `clipboard.read`.
+    copied(string),
+  }
+}
+
+world plugin {
+  use types.{world-state};
+  use events.{event};
+  import host;
+  import commands;
+  import storage;
+  import decorations;
+  import timers;
+  import sessions;
+  import local;
+  import remote;
+  import terminal;
+  import sftp;
+  import forwards;
+  import snippets;
+  import theme;
+  import hosts;
+  import appearance;
+  import http;
+  import files;
+  import secrets;
+  import sockets;
+  import messages;
+  import programs;
+  import terminals;
+  import clipboard;
+  import pages;
+  import ui;
+
+  /// Called once after loading.
+  export init: func() -> result<_, string>;
+  /// A command this plugin registered was picked in the palette.
+  export run-command: func(id: string) -> result<_, string>;
+  /// About 10 times a second, only while the plugin has decorations.
+  export tick: func(state: world-state);
+  /// Something happened: a timer, a session change, a command result, a
+  /// click, or a dialog answer.
+  export on-event: func(event: event);
+}

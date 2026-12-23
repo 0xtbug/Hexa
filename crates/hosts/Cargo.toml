@@ -15,3 +15,6 @@ hexa-store.workspace = true
 hexa-vault.workspace = true
 hexa-terminal.workspace = true
 hexa-session.workspace = true
+
+[lints]
+workspace = true

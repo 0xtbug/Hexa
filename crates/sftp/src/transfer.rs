@@ -110,7 +110,11 @@ pub struct TransferInfo {
 impl TransferInfo {
     pub fn fraction(&self) -> f32 {
         if self.total == 0 {
-            if self.state == TransferState::Done { 1.0 } else { 0.0 }
+            if self.state == TransferState::Done {
+                1.0
+            } else {
+                0.0
+            }
         } else {
             (self.done as f64 / self.total as f64).min(1.0) as f32
         }
@@ -141,7 +145,12 @@ impl TransferQueue {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let is_dir = local.is_dir();
-        self.push(Direction::Upload, local, remote_join(remote_dir, &name), is_dir)
+        self.push(
+            Direction::Upload,
+            local,
+            remote_join(remote_dir, &name),
+            is_dir,
+        )
     }
 
     /// Downloads `remote` (file or folder) into the local folder `local_dir`.
@@ -244,9 +253,12 @@ impl TransferQueue {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.transfers
-            .iter()
-            .any(|t| matches!(t.progress.state(), TransferState::Queued | TransferState::Running))
+        self.transfers.iter().any(|t| {
+            matches!(
+                t.progress.state(),
+                TransferState::Queued | TransferState::Running
+            )
+        })
     }
 
     pub fn items(&self) -> Vec<TransferInfo> {
@@ -291,7 +303,13 @@ impl Job {
         for (local, remote) in dirs {
             match self.direction {
                 Direction::Upload => {
-                    if !self.remote.session().try_exists(&remote).await.unwrap_or(false) {
+                    if !self
+                        .remote
+                        .session()
+                        .try_exists(&remote)
+                        .await
+                        .unwrap_or(false)
+                    {
                         self.remote.mkdir(&remote).await?;
                     }
                 }

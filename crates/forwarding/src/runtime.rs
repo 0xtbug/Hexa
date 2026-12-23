@@ -147,7 +147,12 @@ async fn run(spec: &ForwardSpec, connection: Connection, stats: Arc<Stats>) -> R
             let listener = TcpListener::bind((spec.bind_address.as_str(), spec.bind_port))
                 .await
                 .with_context(|| {
-                    hexa_i18n::tf!("cannot open {}:{}", "tidak bisa membuka {}:{}", spec.bind_address, spec.bind_port)
+                    hexa_i18n::tf!(
+                        "cannot open {}:{}",
+                        "tidak bisa membuka {}:{}",
+                        spec.bind_address,
+                        spec.bind_port
+                    )
                 })?;
             set_bound(&stats, listener.local_addr()?.to_string());
             loop {
@@ -265,7 +270,10 @@ async fn socks5_request(stream: &mut TcpStream) -> Result<(String, u16)> {
     stream.read_exact(&mut methods).await?;
     if !methods.contains(&0) {
         stream.write_all(&[5, 0xff]).await?;
-        bail!(hexa_i18n::t("the SOCKS5 client asked for authentication", "klien SOCKS5 meminta autentikasi"));
+        bail!(hexa_i18n::t(
+            "the SOCKS5 client asked for authentication",
+            "klien SOCKS5 meminta autentikasi"
+        ));
     }
     stream.write_all(&[5, 0]).await?;
 
@@ -274,7 +282,10 @@ async fn socks5_request(stream: &mut TcpStream) -> Result<(String, u16)> {
     if request[1] != 1 {
         // 7 = command not supported.
         stream.write_all(&socks5_reply(7)).await?;
-        bail!(hexa_i18n::t("only CONNECT is supported", "hanya CONNECT yang didukung"));
+        bail!(hexa_i18n::t(
+            "only CONNECT is supported",
+            "hanya CONNECT yang didukung"
+        ));
     }
     let host = match request[3] {
         1 => {
@@ -286,14 +297,18 @@ async fn socks5_request(stream: &mut TcpStream) -> Result<(String, u16)> {
             let len = stream.read_u8().await? as usize;
             let mut name = vec![0u8; len];
             stream.read_exact(&mut name).await?;
-            String::from_utf8(name).map_err(|_| anyhow!(hexa_i18n::t("invalid host name", "nama host tidak valid")))?
+            String::from_utf8(name)
+                .map_err(|_| anyhow!(hexa_i18n::t("invalid host name", "nama host tidak valid")))?
         }
         4 => {
             let mut ip = [0u8; 16];
             stream.read_exact(&mut ip).await?;
             std::net::Ipv6Addr::from(ip).to_string()
         }
-        _ => bail!(hexa_i18n::t("unknown SOCKS5 address type", "jenis alamat SOCKS5 tidak dikenal")),
+        _ => bail!(hexa_i18n::t(
+            "unknown SOCKS5 address type",
+            "jenis alamat SOCKS5 tidak dikenal"
+        )),
     };
     let port = stream.read_u16().await?;
     Ok((host, port))

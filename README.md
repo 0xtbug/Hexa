@@ -10,7 +10,7 @@ Hosts, terminals, SFTP, port forwarding, and an encrypted vault in one app, writ
 
 [![CI](https://github.com/0xtbug/Hexa/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/0xtbug/Hexa/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/0xtbug/Hexa?label=release&color=2b80e3)](https://github.com/0xtbug/Hexa/releases/latest)
-[![License](https://img.shields.io/badge/license-Apache--2.0-2b80e3)](#license)
+[![License](https://img.shields.io/badge/license-Apache--2.0-2b80e3)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)
 ![Rust](https://img.shields.io/badge/rust-1.100-dea584?logo=rust&logoColor=white)
 
@@ -32,11 +32,12 @@ Hosts, terminals, SFTP, port forwarding, and an encrypted vault in one app, writ
 | **Port forwarding** | Local, Remote, and Dynamic (SOCKS5) rules that can start with the host. |
 | **Snippets** | Saved commands with `{{variables}}`, sent to one session or many. |
 | **Vault** | Passwords and keys sealed with XChaCha20-Poly1305. Host details are encrypted too. |
+| **Plugins** | WebAssembly plugins add palette commands, status bar items, side panels, tabs, menu items, window decorations, a new look for the whole app, other kinds of terminals (such as a shell in a container), terminal automation (such as filling sudo prompts or asking before `rm -rf`) and imported host groups (such as a Proxmox cluster's guests), color themes and a see-through window, web requests to the services they name, programs on your PC you approve, and files you pick, each sandboxed and limited to the permissions you allow. Find them in [Hexa-plugins](https://github.com/0xtbug/Hexa-plugins), or [make one](docs/plugins.md) with `cargo hexa`. |
 | **Speed** | Native GPU rendering through GPUI, a `Ctrl+K` / `⌘K` command palette, and shortcuts you can change. |
 
 ## Themes
 
-Pick light, dark, or system in **Settings → Appearance**. Terminal colors are set per session from the side panel's palette tab, and **Add theme** opens the folder where your own `.json` themes go:
+Pick light, dark, or system in **Settings → Appearance**, where **Window background** also makes the window see-through, blurred or Mica. Terminal colors are set per session from the side panel's palette tab, and **Add theme** opens the folder where your own `.json` themes go:
 
 ```json
 {
@@ -60,9 +61,9 @@ Get the latest build from [Releases](https://github.com/0xtbug/Hexa/releases/lat
 
 | System | Architecture | Installer | Portable |
 |---|---|---|---|
-| Windows | x64, arm64, x86 | `-setup.exe` | `-portable.exe` |
-| macOS | Apple Silicon and Intel (universal) | `.dmg` | `.zip` |
-| Linux | x64, arm64 | `.deb`, `.AppImage` | `.tar.gz` |
+| Windows | x64, arm64 | `-setup.exe` | `-portable.exe` (x64) |
+| macOS | Apple Silicon and Intel (universal) | `.dmg` | |
+| Linux | x64, arm64 | `.deb` | `.AppImage` |
 
 The macOS app isn't notarized yet: on first launch, right-click **Hexa.app** and choose **Open**.
 
@@ -125,6 +126,7 @@ cargo run -p hexa
 |---|---|
 | Release build | `cargo build -p hexa --release` |
 | Tests | `cargo test --workspace --exclude hexa-story` |
+| Format | `cargo fmt --all` |
 | Lint | `cargo clippy --workspace --all-targets --exclude hexa-story -- -D warnings` |
 | Component gallery | `cargo run -p hexa-story` |
 | Test SSH server | see [Getting started](docs/getting-started.md#test-ssh-server) |
@@ -137,7 +139,9 @@ Set `HEXA_DATA_DIR` to a scratch folder to try things without touching your own 
 - [Features](docs/features.md): everything Hexa does, terminal themes, and shortcuts.
 - [Security](docs/security.md): what is encrypted and how.
 - [Architecture](docs/architecture.md): how the crates fit together.
+- [Changelog](CHANGELOG.md): what changed in each version.
 - [Releases](docs/release.md): branches, CI, and packages.
+- [Plugins](docs/plugins.md): what plugins can do and how to make one.
 
 ## Contributing
 
@@ -145,7 +149,7 @@ Contributions are welcome: bug reports, fixes, and features alike.
 
 1. **Open an issue first** for anything bigger than a small fix, so we can agree on the approach.
 2. **Fork and branch from `dev`**. `main` only holds released versions.
-3. **Keep the checks green.** Run the tests and clippy (see above) before you push. CI runs them on Windows, macOS, and Linux when `dev` goes into `main`.
+3. **Keep the checks green.** Run `cargo fmt --all`, the tests, and clippy (see above) before you push. CI runs them on Windows, macOS, and Linux for every pull request. Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org) (`feat(terminal): ...`, `fix(app): ...`).
 4. **Open a pull request into `dev`** that says what changed and why. Add screenshots for UI changes.
 
 House rules:

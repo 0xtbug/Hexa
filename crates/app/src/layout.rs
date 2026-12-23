@@ -31,8 +31,14 @@ pub enum Layout {
     Leaf(EntityId),
     /// `row`: children side by side; otherwise stacked top to bottom.
     /// `sizes`: each child's share of the split, adding up to 1.
-    Split { row: bool, children: Vec<Layout>, sizes: Vec<f32> },
+    Split {
+        row: bool,
+        children: Vec<Layout>,
+        sizes: Vec<f32>,
+    },
 }
+
+type PaneSpans = [(f32, f32); 2];
 
 impl Layout {
     /// Every session, left to right and top to bottom.
@@ -50,6 +56,56 @@ impl Layout {
         }
     }
 
+    /// Finds the pane sharing the most of the requested edge of `current`.
+    pub fn adjacent_pane(&self, current: EntityId, direction: Dir) -> Option<EntityId> {
+        let mut panes = Vec::new();
+        self.collect_pane_spans([(0., 1.); 2], &mut panes);
+        let source = panes.iter().find(|(id, _)| *id == current)?.1;
+        let axis = usize::from(!direction.row());
+        let across = 1 - axis;
+        let before = direction.before();
+        let edge = if before {
+            source[axis].0
+        } else {
+            source[axis].1
+        };
+        let tolerance = f32::EPSILON * 4.;
+
+        panes
+            .into_iter()
+            .filter_map(|(id, spans)| {
+                let facing = if before { spans[axis].1 } else { spans[axis].0 };
+                let overlap =
+                    source[across].1.min(spans[across].1) - source[across].0.max(spans[across].0);
+                (id != current && (facing - edge).abs() <= tolerance && overlap > tolerance)
+                    .then_some((id, overlap))
+            })
+            .min_by(|(_, first), (_, second)| second.total_cmp(first))
+            .map(|(id, _)| id)
+    }
+
+    fn collect_pane_spans(&self, spans: PaneSpans, panes: &mut Vec<(EntityId, PaneSpans)>) {
+        match self {
+            Self::Leaf(id) => panes.push((*id, spans)),
+            Self::Split {
+                row,
+                children,
+                sizes,
+            } => {
+                let axis = usize::from(!*row);
+                let (start, end) = spans[axis];
+                let mut edge = start;
+                for (child, share) in children.iter().zip(sizes) {
+                    let next = edge + (end - start) * share;
+                    let mut child_spans = spans;
+                    child_spans[axis] = (edge, next);
+                    child.collect_pane_spans(child_spans, panes);
+                    edge = next;
+                }
+            }
+        }
+    }
+
     /// Puts `new` beside `target`, sharing `target`'s space in half. A split
     /// in the same direction gains a sibling, so panes split right stay in
     /// one row.
@@ -58,12 +114,24 @@ impl Layout {
             Layout::Leaf(id) if *id == target => {
                 let old = Layout::Leaf(target);
                 let added = Layout::Leaf(new);
-                let children = if dir.before() { vec![added, old] } else { vec![old, added] };
-                *self = Layout::Split { row: dir.row(), children, sizes: vec![0.5, 0.5] };
+                let children = if dir.before() {
+                    vec![added, old]
+                } else {
+                    vec![old, added]
+                };
+                *self = Layout::Split {
+                    row: dir.row(),
+                    children,
+                    sizes: vec![0.5, 0.5],
+                };
                 true
             }
             Layout::Leaf(_) => false,
-            Layout::Split { row, children, sizes } => {
+            Layout::Split {
+                row,
+                children,
+                sizes,
+            } => {
                 if *row == dir.row()
                     && let Some(ix) = children.iter().position(|c| *c == Layout::Leaf(target))
                 {
@@ -86,7 +154,11 @@ impl Layout {
         match self {
             Layout::Leaf(leaf) if leaf == id => None,
             Layout::Leaf(_) => Some(self),
-            Layout::Split { row, children, sizes } => {
+            Layout::Split {
+                row,
+                children,
+                sizes,
+            } => {
                 let (mut children, sizes): (Vec<Layout>, Vec<f32>) = children
                     .into_iter()
                     .zip(sizes)
@@ -98,7 +170,11 @@ impl Layout {
                     _ => {
                         let total: f32 = sizes.iter().sum();
                         let sizes = sizes.into_iter().map(|s| s / total).collect();
-                        Some(Layout::Split { row, children, sizes })
+                        Some(Layout::Split {
+                            row,
+                            children,
+                            sizes,
+                        })
                     }
                 }
             }
@@ -182,7 +258,11 @@ impl Group {
         if self.layout.contains(self.owner) {
             self.owner
         } else {
-            self.layout.leaves().first().copied().unwrap_or(self.focused)
+            self.layout
+                .leaves()
+                .first()
+                .copied()
+                .unwrap_or(self.focused)
         }
     }
 

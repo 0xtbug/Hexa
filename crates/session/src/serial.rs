@@ -8,7 +8,9 @@ use tokio::sync::mpsc as tmpsc;
 use crate::{Command, SessionEvent, SessionHandle};
 
 /// The speeds offered in the UI; 9600 and 115200 cover most devices.
-pub const BAUD_RATES: [u32; 10] = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 921600];
+pub const BAUD_RATES: [u32; 10] = [
+    1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 921600,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Parity {
@@ -62,7 +64,9 @@ pub fn connect_serial(
     let (event_tx, event_rx) = mpsc::unbounded();
     let (cmd_tx, cmd_rx) = tmpsc::unbounded_channel();
     std::thread::spawn(move || {
-        let error = run(params, &event_tx, cmd_rx).err().map(|e| format!("{e:#}"));
+        let error = run(params, &event_tx, cmd_rx)
+            .err()
+            .map(|e| format!("{e:#}"));
         let _ = event_tx.unbounded_send(SessionEvent::Closed { error });
     });
     (SessionHandle { tx: cmd_tx }, event_rx)
@@ -107,7 +111,11 @@ fn run(
         }
         // Waits at most a few tens of milliseconds, so typing stays snappy.
         let n = port.read(&mut buf)?;
-        if n > 0 && events.unbounded_send(SessionEvent::Data(buf[..n].to_vec())).is_err() {
+        if n > 0
+            && events
+                .unbounded_send(SessionEvent::Data(buf[..n].to_vec()))
+                .is_err()
+        {
             return Ok(());
         }
     }
@@ -127,7 +135,9 @@ mod platform {
     use windows_sys::Win32::Foundation::{
         CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
     };
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING, ReadFile, WriteFile};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, OPEN_EXISTING, ReadFile, WriteFile,
+    };
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
     };
@@ -220,16 +230,16 @@ mod platform {
                 )
             };
             if handle == INVALID_HANDLE_VALUE {
-                return Err(anyhow!(std::io::Error::last_os_error())).with_context(|| {
-                    hexa_i18n::tf!("opening {name}", "membuka {name}")
-                });
+                return Err(anyhow!(std::io::Error::last_os_error()))
+                    .with_context(|| hexa_i18n::tf!("opening {name}", "membuka {name}"));
             }
             let port = Self(handle);
             // SAFETY: zeroed DCB is a valid start; GetCommState fills it.
             let mut dcb: DCB = unsafe { std::mem::zeroed() };
             dcb.DCBlength = size_of::<DCB>() as u32;
             if unsafe { GetCommState(handle, &mut dcb) } == 0 {
-                return Err(anyhow!(std::io::Error::last_os_error())).context("reading the port settings");
+                return Err(anyhow!(std::io::Error::last_os_error()))
+                    .context("reading the port settings");
             }
             dcb.BaudRate = baud;
             dcb.ByteSize = params.data_bits.clamp(5, 8);
@@ -238,7 +248,11 @@ mod platform {
                 Parity::Odd => ODDPARITY,
                 Parity::Even => EVENPARITY,
             };
-            dcb.StopBits = if params.stop_bits == 2 { TWOSTOPBITS } else { ONESTOPBIT };
+            dcb.StopBits = if params.stop_bits == 2 {
+                TWOSTOPBITS
+            } else {
+                ONESTOPBIT
+            };
             dcb._bitfield = bitfield(params.parity, params.flow);
             if params.flow == FlowControl::XonXoff {
                 dcb.XonChar = 0x11;
@@ -272,9 +286,18 @@ mod platform {
         pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
             let mut read = 0u32;
             // SAFETY: the buffer outlives the call; no overlapped I/O.
-            let ok = unsafe { ReadFile(self.0, buf.as_mut_ptr(), buf.len() as u32, &mut read, null_mut()) };
+            let ok = unsafe {
+                ReadFile(
+                    self.0,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut read,
+                    null_mut(),
+                )
+            };
             if ok == 0 {
-                return Err(anyhow!(std::io::Error::last_os_error())).context("reading from the port");
+                return Err(anyhow!(std::io::Error::last_os_error()))
+                    .context("reading from the port");
             }
             Ok(read as usize)
         }
@@ -284,10 +307,17 @@ mod platform {
                 let mut written = 0u32;
                 // SAFETY: as for `read`.
                 let ok = unsafe {
-                    WriteFile(self.0, bytes.as_ptr(), bytes.len() as u32, &mut written, null_mut())
+                    WriteFile(
+                        self.0,
+                        bytes.as_ptr(),
+                        bytes.len() as u32,
+                        &mut written,
+                        null_mut(),
+                    )
                 };
                 if ok == 0 || written == 0 {
-                    return Err(anyhow!(std::io::Error::last_os_error())).context("writing to the port");
+                    return Err(anyhow!(std::io::Error::last_os_error()))
+                        .context("writing to the port");
                 }
                 bytes = &bytes[written as usize..];
             }
@@ -318,7 +348,11 @@ mod platform {
             .flatten()
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| ["ttyUSB", "ttyACM", "cu.usb", "tty.usb"].iter().any(|p| n.starts_with(p)))
+            .filter(|n| {
+                ["ttyUSB", "ttyACM", "cu.usb", "tty.usb"]
+                    .iter()
+                    .any(|p| n.starts_with(p))
+            })
             .map(|n| format!("/dev/{n}"))
             .collect()
     }
@@ -375,8 +409,17 @@ mod tests {
     #[test]
     fn dcb_flags_match_the_settings() {
         use platform::bitfield;
-        assert_eq!(bitfield(Parity::None, FlowControl::None), 1 | (1 << 4) | (1 << 12));
-        assert_eq!(bitfield(Parity::Even, FlowControl::RtsCts), 1 | 2 | 4 | (1 << 4) | (2 << 12));
-        assert_eq!(bitfield(Parity::None, FlowControl::XonXoff) & (3 << 8), 3 << 8);
+        assert_eq!(
+            bitfield(Parity::None, FlowControl::None),
+            1 | (1 << 4) | (1 << 12)
+        );
+        assert_eq!(
+            bitfield(Parity::Even, FlowControl::RtsCts),
+            1 | 2 | 4 | (1 << 4) | (2 << 12)
+        );
+        assert_eq!(
+            bitfield(Parity::None, FlowControl::XonXoff) & (3 << 8),
+            3 << 8
+        );
     }
 }

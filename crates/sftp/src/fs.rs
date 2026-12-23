@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use hexa_session::Connection;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::FileType;
+use russh_sftp::protocol::{FileType, OpenFlags};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -59,11 +60,15 @@ pub fn list_local(dir: &Path) -> Result<Vec<Entry>> {
             .collect());
     }
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(dir).with_context(|| hexa_i18n::tf!("reading {}", "membaca {}", dir.display()))? {
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| hexa_i18n::tf!("reading {}", "membaca {}", dir.display()))?
+    {
         let entry = entry?;
         let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
         // Follows a link, so a linked folder opens like a folder.
-        let Ok(meta) = std::fs::metadata(entry.path()).or_else(|_| entry.metadata()) else { continue };
+        let Ok(meta) = std::fs::metadata(entry.path()).or_else(|_| entry.metadata()) else {
+            continue;
+        };
         entries.push(Entry {
             name: entry.file_name().to_string_lossy().into_owned(),
             is_dir: meta.is_dir(),
@@ -104,9 +109,9 @@ fn local_mode(meta: &std::fs::Metadata) -> u32 {
 /// The parent of a local folder. Above a Windows drive root is "This PC"
 /// (an empty path); above that, nothing.
 pub fn local_parent(dir: &Path) -> Option<PathBuf> {
-    dir.parent().map(Path::to_path_buf).or_else(|| {
-        (cfg!(windows) && !dir.as_os_str().is_empty()).then(PathBuf::new)
-    })
+    dir.parent()
+        .map(Path::to_path_buf)
+        .or_else(|| (cfg!(windows) && !dir.as_os_str().is_empty()).then(PathBuf::new))
 }
 
 /// Joins remote POSIX paths.
@@ -153,10 +158,16 @@ impl Remote {
         channel
             .request_subsystem(true, "sftp")
             .await
-            .context(hexa_i18n::t("opening the SFTP subsystem", "membuka subsistem SFTP"))?;
+            .context(hexa_i18n::t(
+                "opening the SFTP subsystem",
+                "membuka subsistem SFTP",
+            ))?;
         let sftp = SftpSession::new(channel.into_stream())
             .await
-            .context(hexa_i18n::t("the server does not support SFTP", "server tidak mendukung SFTP"))?;
+            .context(hexa_i18n::t(
+                "the server does not support SFTP",
+                "server tidak mendukung SFTP",
+            ))?;
         Ok(Self {
             sftp: Arc::new(sftp),
             _connection: connection,
@@ -247,6 +258,58 @@ impl Remote {
             }
         }
         Ok(())
+    }
+
+    /// One file or folder; a link gives what it points at, marked as a link.
+    pub async fn stat(&self, path: &str) -> Result<Entry> {
+        let own = self.sftp.symlink_metadata(path).await?;
+        let is_link = own.is_symlink();
+        let meta = if is_link {
+            // A dangling link still has an entry of its own.
+            self.sftp.metadata(path).await.unwrap_or(own)
+        } else {
+            own
+        };
+        let is_dir = meta.is_dir();
+        Ok(Entry {
+            name: file_name(path).to_string(),
+            is_dir,
+            size: if is_dir { 0 } else { meta.size.unwrap_or(0) },
+            modified: meta.mtime.map(i64::from),
+            permissions: meta.permissions.map(|p| p & 0o7777),
+            is_link,
+        })
+    }
+
+    /// A whole file, refused when it holds more than `max` bytes.
+    pub async fn read_file(&self, path: &str, max: usize) -> Result<Vec<u8>> {
+        let file = self.sftp.open(path).await?;
+        let mut data = Vec::new();
+        // Read past the limit by one: files in /proc say they are empty.
+        file.take(max as u64 + 1).read_to_end(&mut data).await?;
+        if data.len() > max {
+            bail!("the file is over {} MB", max / (1024 * 1024));
+        }
+        Ok(data)
+    }
+
+    /// Creates the file or replaces what it holds.
+    pub async fn write_file(&self, path: &str, data: &[u8]) -> Result<()> {
+        let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE;
+        let mut file = self.sftp.open_with_flags(path, flags).await?;
+        file.write_all(data).await?;
+        // Closing waits for the server to take every write.
+        file.shutdown().await?;
+        Ok(())
+    }
+
+    /// Removes one file, link or empty folder; never what a folder holds.
+    pub async fn remove_one(&self, path: &str) -> Result<()> {
+        if self.sftp.symlink_metadata(path).await?.is_dir() {
+            Ok(self.sftp.remove_dir(path).await?)
+        } else {
+            Ok(self.sftp.remove_file(path).await?)
+        }
     }
 
     pub async fn size_of(&self, path: &str) -> Option<u64> {

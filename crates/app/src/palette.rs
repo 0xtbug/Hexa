@@ -16,12 +16,24 @@ use hexa_hosts::ImportSource;
 use crate::workspace::{Purpose, Workspace};
 
 /// How the palette's shortcut reads on this platform.
-pub(crate) const OPEN_HINT: &str = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
-const JUMP_HINT: &str = if cfg!(target_os = "macos") { "⌘J" } else { "Ctrl+J" };
+pub(crate) const OPEN_HINT: &str = if cfg!(target_os = "macos") {
+    "⌘K"
+} else {
+    "Ctrl+K"
+};
+const JUMP_HINT: &str = if cfg!(target_os = "macos") {
+    "⌘J"
+} else {
+    "Ctrl+J"
+};
 
 /// The platform's main modifier: Cmd on macOS, Ctrl elsewhere.
 fn primary_held(modifiers: &Modifiers) -> bool {
-    if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control }
+    if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    }
 }
 
 type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -50,8 +62,20 @@ struct Item {
 }
 
 impl Item {
-    fn new(section: &'static str, label: impl Into<SharedString>, leading: Leading, run: Run) -> Self {
-        Self { section, label: label.into(), keywords: Vec::new(), leading, action: None, run }
+    fn new(
+        section: &'static str,
+        label: impl Into<SharedString>,
+        leading: Leading,
+        run: Run,
+    ) -> Self {
+        Self {
+            section,
+            label: label.into(),
+            keywords: Vec::new(),
+            leading,
+            action: None,
+            run,
+        }
     }
 
     fn keywords(mut self, keywords: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
@@ -62,7 +86,10 @@ impl Item {
     fn matches(&self, query: &str) -> bool {
         query.is_empty()
             || self.label.to_lowercase().contains(query)
-            || self.keywords.iter().any(|k| k.to_lowercase().contains(query))
+            || self
+                .keywords
+                .iter()
+                .any(|k| k.to_lowercase().contains(query))
     }
 }
 
@@ -100,13 +127,19 @@ impl Palette {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.selected = 0;
-                this.scroll.scroll_to_item(0);
-                cx.notify();
-            }
-        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.selected = 0;
+                    this.scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.confirm(None, window, cx),
+                _ => {}
+            },
+        );
         Self {
             input,
             items,
@@ -184,9 +217,14 @@ impl Palette {
     fn confirm(&mut self, item: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let ix = match item {
             Some(ix) => Some(ix),
-            None => Self::rows(&self.lines(cx)).get(self.selected).map(|(_, ix)| *ix),
+            None => Self::rows(&self.lines(cx))
+                .get(self.selected)
+                .map(|(_, ix)| *ix),
         };
-        let Some(run) = ix.and_then(|ix| self.source().get(ix)).map(|item| item.run.clone()) else {
+        let Some(run) = ix
+            .and_then(|ix| self.source().get(ix))
+            .map(|item| item.run.clone())
+        else {
             return;
         };
         window.close_dialog(cx);
@@ -196,13 +234,12 @@ impl Palette {
         });
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
         match keys.key.as_str() {
             "up" => self.step(-1, cx),
             "down" => self.step(1, cx),
             "tab" if !self.tabs.is_empty() => self.toggle_jump(cx),
-            "enter" => self.confirm(None, window, cx),
             "j" if primary_held(&keys.modifiers) && !self.tabs.is_empty() => self.toggle_jump(cx),
             _ => return,
         }
@@ -214,7 +251,9 @@ fn leading(leading: &Leading, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let size = rems(1.25);
     match leading {
-        Leading::Os(os) if !os.is_empty() => hexa_theme::os::host_tile(os, size, cx).rounded(theme.radius).into_any_element(),
+        Leading::Os(os) if !os.is_empty() => hexa_theme::os::host_tile(os, size, cx)
+            .rounded(theme.radius)
+            .into_any_element(),
         Leading::Os(_) => div()
             .size(size)
             .flex()
@@ -259,9 +298,23 @@ impl Render for Palette {
             .items_center()
             .rounded(theme.radius_lg)
             .bg(theme.secondary_hover)
-            .child(Icon::new(IconName::Search).small().text_color(theme.primary))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false)))
-            .child(div().text_sm().text_color(theme.muted_foreground).child(OPEN_HINT));
+            .child(
+                Icon::new(IconName::Search)
+                    .small()
+                    .text_color(theme.primary),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.input).appearance(false)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(OPEN_HINT),
+            );
 
         let chip = h_flex()
             .id("palette-jump")
@@ -272,8 +325,16 @@ impl Render for Palette {
             .rounded_full()
             .cursor_pointer()
             .text_xs()
-            .bg(if self.jump { theme.primary } else { theme.secondary_hover })
-            .text_color(if self.jump { theme.primary_foreground } else { theme.muted_foreground })
+            .bg(if self.jump {
+                theme.primary
+            } else {
+                theme.secondary_hover
+            })
+            .text_color(if self.jump {
+                theme.primary_foreground
+            } else {
+                theme.muted_foreground
+            })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_jump(cx)))
             .child(hexa_i18n::t("Jump To", "Lompat ke"))
             .child(div().opacity(0.7).child(JUMP_HINT));
@@ -300,13 +361,25 @@ impl Render for Palette {
                     .rounded(theme.radius_lg)
                     .cursor_pointer()
                     .text_sm()
-                    .when(on, |this| this.bg(theme.secondary_hover).text_color(theme.foreground))
+                    .when(on, |this| {
+                        this.bg(theme.secondary_hover).text_color(theme.foreground)
+                    })
                     .when(!on, |this| this.hover(|s| s.bg(theme.secondary)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.confirm(Some(ix), window, cx)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.confirm(Some(ix), window, cx)),
+                    )
                     .child(leading(&item.leading, cx))
-                    .child(div().flex_1().min_w_0().truncate().child(item.label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(item.label.clone()),
+                    )
                     .when_some(
-                        item.action.as_ref().and_then(|a| Kbd::binding_for_action(a.as_ref(), None, window)),
+                        item.action
+                            .as_ref()
+                            .and_then(|a| Kbd::binding_for_action(a.as_ref(), None, window)),
                         |this, kbd| this.child(kbd),
                     )
                     .into_any_element()
@@ -319,7 +392,9 @@ impl Render for Palette {
             .gap_2()
             .capture_key_down(cx.listener(Self::on_key))
             .child(search)
-            .when(!self.tabs.is_empty(), |this| this.child(h_flex().child(chip)))
+            .when(!self.tabs.is_empty(), |this| {
+                this.child(h_flex().child(chip))
+            })
             .child(
                 v_flex()
                     .id("palette-list")
@@ -355,7 +430,12 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
                 Some(os) => Leading::Os(os),
                 None => Leading::Icon(IconName::LayoutGrid),
             };
-            Item::new(hexa_i18n::t("Tabs", "Tab"), name, leading, run(move |ws, window, cx| ws.jump_to(pane, window, cx)))
+            Item::new(
+                hexa_i18n::t("Tabs", "Tab"),
+                name,
+                leading,
+                run(move |ws, window, cx| ws.jump_to(pane, window, cx)),
+            )
         })
         .collect();
 
@@ -368,9 +448,12 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
     for host in &hosts {
         let id = host.id;
         items.push(
-            Item::new(hosts_label, host.label.clone(), Leading::Os(host.os.clone()), run(move |ws, window, cx| {
-                ws.connect_host(id, Purpose::Shell, window, cx)
-            }))
+            Item::new(
+                hosts_label,
+                host.label.clone(),
+                Leading::Os(host.os.clone()),
+                run(move |ws, window, cx| ws.connect_host(id, Purpose::Shell, window, cx)),
+            )
             .keywords(keywords(host)),
         );
     }
@@ -383,10 +466,18 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
                 Leading::Icon(IconName::Code),
                 run(move |ws, window, cx| ws.run_snippet(id, window, cx)),
             )
-            .keywords(std::iter::once(SharedString::from(snippet.body.clone())).chain(snippet.tags.iter().cloned().map(Into::into))),
+            .keywords(
+                std::iter::once(SharedString::from(snippet.body.clone()))
+                    .chain(snippet.tags.iter().cloned().map(Into::into)),
+            ),
         );
     }
-    for command in workspace.key_commands().iter().filter(|c| c.action.name() != "hexa::OpenPalette") {
+    for command in workspace
+        .key_commands()
+        .iter()
+        // Plugins' commands have their own group below.
+        .filter(|c| c.action.name() != "hexa::OpenPalette" && !c.is_plugin())
+    {
         let action = command.action.boxed_clone();
         let mut item = Item::new(
             hexa_i18n::t("Commands", "Perintah"),
@@ -414,11 +505,57 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
         items.push(
             Item::new(
                 hexa_i18n::t("Import", "Impor"),
-                hexa_i18n::tf!("Import hosts {}", "Impor host {}", source.label().to_lowercase()),
+                hexa_i18n::tf!(
+                    "Import hosts {}",
+                    "Impor host {}",
+                    source.label().to_lowercase()
+                ),
                 Leading::Icon(IconName::Upload),
                 run(move |ws, window, cx| ws.import_hosts(source, window, cx)),
             )
             .keywords(["impor", "import"]),
+        );
+    }
+    for command in workspace.plugins().read(cx).commands() {
+        let (plugin_id, id) = (command.plugin_id.clone(), command.id.clone());
+        let action = hexa_settings::RunPluginCommand {
+            plugin: plugin_id.clone().into(),
+            command: id.clone().into(),
+        };
+        let mut item = Item::new(
+            hexa_i18n::t("Plugins", "Plugin"),
+            format!("{}: {}", command.plugin_name, command.title),
+            Leading::Icon(IconName::Puzzle),
+            run(move |ws, _, cx| ws.plugins().read(cx).run_command(&plugin_id, &id)),
+        )
+        .keywords(command.keywords.into_iter().map(SharedString::from));
+        item.action = Some(Rc::new(action));
+        items.push(item);
+    }
+    let (allowed, any) = workspace.plugins().read(cx).customizing();
+    if any {
+        let label = if allowed {
+            hexa_i18n::t(
+                "Use Hexa's own look and pages",
+                "Pakai tampilan dan halaman asli Hexa",
+            )
+        } else {
+            hexa_i18n::t(
+                "Use the plugins' look and pages",
+                "Pakai tampilan dan halaman dari plugin",
+            )
+        };
+        items.push(
+            Item::new(
+                hexa_i18n::t("Plugins", "Plugin"),
+                label,
+                Leading::Icon(IconName::Palette),
+                run(move |ws, _, cx| {
+                    ws.plugins()
+                        .update(cx, |host, cx| host.set_customizing(!allowed, cx))
+                }),
+            )
+            .keywords(["theme", "tema", "reset", "icon", "ikon"]),
         );
     }
     items.push(
@@ -445,11 +582,22 @@ fn items(workspace: &Workspace, cx: &App) -> (Vec<Item>, Vec<Item>) {
 /// Opens the palette over the workspace.
 pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let (items, tabs) = items(workspace, cx);
-    show(items, tabs, Some("Hosts"), hexa_i18n::t("Search hosts or tabs", "Cari host atau tab"), window, cx);
+    show(
+        items,
+        tabs,
+        Some("Hosts"),
+        hexa_i18n::t("Search hosts or tabs", "Cari host atau tab"),
+        window,
+        cx,
+    );
 }
 
 /// Picks a saved host for the SFTP tab's remote side.
-pub fn open_sftp_hosts(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+pub fn open_sftp_hosts(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let items = workspace
         .store()
         .hosts()
@@ -457,13 +605,23 @@ pub fn open_sftp_hosts(workspace: &mut Workspace, window: &mut Window, cx: &mut 
         .into_iter()
         .map(|host| {
             let id = host.id;
-            Item::new("Hosts", host.label.clone(), Leading::Os(host.os.clone()), run(move |ws, window, cx| {
-                ws.connect_host(id, Purpose::Sftp, window, cx)
-            }))
+            Item::new(
+                "Hosts",
+                host.label.clone(),
+                Leading::Os(host.os.clone()),
+                run(move |ws, window, cx| ws.connect_host(id, Purpose::Sftp, window, cx)),
+            )
             .keywords([SharedString::from(host.address.clone())])
         })
         .collect();
-    show(items, Vec::new(), None, hexa_i18n::t("Search hosts…", "Cari host…"), window, cx);
+    show(
+        items,
+        Vec::new(),
+        None,
+        hexa_i18n::t("Search hosts…", "Cari host…"),
+        window,
+        cx,
+    );
 }
 
 fn show(
@@ -478,12 +636,14 @@ fn show(
         return;
     }
     let workspace = cx.entity().downgrade();
-    let palette = cx.new(|cx| Palette::new(items, tabs, resting, placeholder, workspace, window, cx));
+    let palette =
+        cx.new(|cx| Palette::new(items, tabs, resting, placeholder, workspace, window, cx));
     let width = rems(46.).to_pixels(window.rem_size());
     let top = rems(8.).to_pixels(window.rem_size());
     let view = palette.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         dialog
+            .bg(hexa_theme::solid_background(cx))
             .w(width)
             .p_3()
             .margin_top(top)

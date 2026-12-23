@@ -1,10 +1,11 @@
 name: CI
 
-# Checks a pull request into main before it is merged. Pushes to dev don't
-# run anything; merging into main runs the Release workflow.
+# Checks formatting, clippy and tests, and builds the plugin SDK and
+# examples, on pull requests into dev and main.
+# Pushes don't run anything; merging into main runs the Release workflow.
 on:
   pull_request:
-    branches: [main]
+    branches: [dev, main]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -34,17 +35,55 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --exclude hexa-story -- -D warnings
       - name: Test
         run: cargo test --workspace --exclude hexa-story
 
+  # The plugin SDK, the test plugins and the template build
+  # for WebAssembly. (The committed fixture .wasm files embed build paths,
+  # so they are rebuilt here to prove they compile, not compared.)
+  plugins:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+      - name: Build cargo hexa
+        run: |
+          cargo build --release -p cargo-hexa
+          echo "$PWD/target/release" >> "$GITHUB_PATH"
+      - name: Rebuild the test plugins
+        run: sh scripts/build-plugin-fixtures.sh
+      - name: Build the sample code in the plugin docs
+        run: cargo check --release --target wasm32-wasip2 --manifest-path docs/plugins/samples/Cargo.toml --target-dir target/plugin-fixtures
+      - name: A new plugin from the template builds and passes its tests
+        run: |
+          root="$PWD"
+          cd "$RUNNER_TEMP"
+          cargo hexa new demo
+          cd demo
+          # Build against this checkout, not the published branch.
+          mkdir -p .cargo
+          printf '[patch."https://github.com/0xtbug/Hexa"]\nhexa-plugin-sdk = { path = "%s/crates/plugin/sdk" }\nhexa-plugin-test = { path = "%s/crates/plugin/test" }\n' "$root" "$root" > .cargo/config.toml
+          cargo hexa check
+          cargo hexa build
+          CARGO_TARGET_DIR="$root/target" cargo test
+
   # One required status for branch protection, whatever the matrix holds.
   ci:
-    needs: check
+    needs: [check, plugins]
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - run: test "${{ needs.check.result }}" = success
+      - run: test "${{ needs.check.result }}" = success && test "${{ needs.plugins.result }}" = success

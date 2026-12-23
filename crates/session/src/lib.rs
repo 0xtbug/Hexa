@@ -20,13 +20,14 @@ mod telnet;
 pub mod test_server;
 
 pub use connection::{
-    Auth, Connection, HostKey, Login, VerifyHostKey, WeakConnection, host_key_of, open, LoginRejected,
+    Auth, Connection, EXEC_OUTPUT_MAX, ExecOutput, HostKey, Login, LoginRejected, VerifyHostKey,
+    WeakConnection, host_key_of, open,
 };
 pub use net::{Proxy, ProxyKind};
 pub use russh::Channel;
+pub use russh::client::Msg as ClientMsg;
 pub use serial::{BAUD_RATES, FlowControl, Parity, SerialParams, connect_serial, serial_ports};
 pub use telnet::{TelnetParams, connect_telnet};
-pub use russh::client::Msg as ClientMsg;
 
 #[derive(Clone)]
 pub struct ConnectParams {
@@ -85,6 +86,10 @@ impl SessionHandle {
 }
 
 /// The runtime all SSH work runs on.
+#[expect(
+    clippy::expect_used,
+    reason = "without a runtime no connection can work at all"
+)]
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
@@ -140,7 +145,10 @@ pub fn connect(params: ConnectParams) -> (SessionHandle, mpsc::UnboundedReceiver
     let (cmd_tx, cmd_rx) = tmpsc::unbounded_channel();
     runtime().spawn(async move {
         let error = run_shell(params, event_tx.clone(), cmd_rx).await.err();
-        if error.as_ref().is_some_and(|e| e.downcast_ref::<LoginRejected>().is_some()) {
+        if error
+            .as_ref()
+            .is_some_and(|e| e.downcast_ref::<LoginRejected>().is_some())
+        {
             let _ = event_tx.unbounded_send(SessionEvent::LoginRejected);
         }
         let error = error.map(|e| format!("{e:#}"));
@@ -149,13 +157,39 @@ pub fn connect(params: ConnectParams) -> (SessionHandle, mpsc::UnboundedReceiver
     (SessionHandle { tx: cmd_tx }, event_rx)
 }
 
+/// Runs `command` with a terminal on a connection that is already open,
+/// such as a shell in a container. Ends with `Closed`.
+pub fn connect_command(
+    connection: Connection,
+    command: String,
+    cols: u32,
+    rows: u32,
+) -> (SessionHandle, mpsc::UnboundedReceiver<SessionEvent>) {
+    let (event_tx, event_rx) = mpsc::unbounded();
+    let (cmd_tx, cmd_rx) = tmpsc::unbounded_channel();
+    runtime().spawn(async move {
+        let run = async {
+            let channel = connection.open_session_channel().await?;
+            channel
+                .request_pty(false, "xterm-256color", cols, rows, 0, 0, &[])
+                .await?;
+            channel.exec(false, command).await?;
+            let _ = event_tx.unbounded_send(SessionEvent::Opened);
+            pump(channel, connection, &event_tx, cmd_rx).await
+        };
+        let error = run.await.err().map(|e| format!("{e:#}"));
+        let _ = event_tx.unbounded_send(SessionEvent::Closed { error });
+    });
+    (SessionHandle { tx: cmd_tx }, event_rx)
+}
+
 async fn run_shell(
     params: ConnectParams,
     events: mpsc::UnboundedSender<SessionEvent>,
-    mut commands: tmpsc::UnboundedReceiver<Command>,
+    commands: tmpsc::UnboundedReceiver<Command>,
 ) -> Result<()> {
     let connection = open_with_events(&params.login, &events).await?;
-    let mut channel = connection.open_session_channel().await?;
+    let channel = connection.open_session_channel().await?;
     channel
         .request_pty(false, "xterm-256color", params.cols, params.rows, 0, 0, &[])
         .await?;
@@ -171,7 +205,16 @@ async fn run_shell(
     // The shell keeps its own clone: the connection lives while either the
     // shell runs or the UI holds it for SFTP and forwards.
     let _ = events.unbounded_send(SessionEvent::Connected(connection.clone()));
+    pump(channel, connection, &events, commands).await
+}
 
+/// Carries input and output of a running program until either side ends.
+async fn pump(
+    mut channel: Channel<ClientMsg>,
+    connection: Connection,
+    events: &mpsc::UnboundedSender<SessionEvent>,
+    mut commands: tmpsc::UnboundedReceiver<Command>,
+) -> Result<()> {
     // A shell that ends on its own reports an exit status first; a channel
     // that goes quiet without one lost its connection.
     let mut exited = false;
@@ -214,7 +257,10 @@ pub struct ConnectionLost;
 
 impl std::fmt::Display for ConnectionLost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(hexa_i18n::t("The connection was lost.", "Koneksi terputus."))
+        f.write_str(hexa_i18n::t(
+            "The connection was lost.",
+            "Koneksi terputus.",
+        ))
     }
 }
 

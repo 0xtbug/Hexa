@@ -27,8 +27,12 @@ pub(crate) fn seal(key: &FieldKey, text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref()).expect("32-byte key");
+    let cipher = XChaCha20Poly1305::new((&**key).into());
     let nonce_bytes: [u8; NONCE_LEN] = rand::rng().random();
+    #[expect(
+        clippy::expect_used,
+        reason = "XChaCha20-Poly1305 encryption only fails past 256 GiB"
+    )]
     let ciphertext = cipher
         .encrypt(&XNonce::from(nonce_bytes), text.as_bytes())
         .expect("sealing a string cannot fail");
@@ -50,7 +54,10 @@ pub(crate) fn open(key: Option<&FieldKey>, text: String) -> String {
     };
     let bytes: Option<Vec<u8>> = (0..hex.len())
         .step_by(2)
-        .map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|b| u8::from_str_radix(b, 16).ok())
+        })
         .collect();
     let Some(bytes) = bytes.filter(|b| b.len() > NONCE_LEN) else {
         return LOCKED.to_string();
@@ -59,7 +66,7 @@ pub(crate) fn open(key: Option<&FieldKey>, text: String) -> String {
     let Ok(nonce) = XNonce::try_from(nonce) else {
         return LOCKED.to_string();
     };
-    let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref()).expect("32-byte key");
+    let cipher = XChaCha20Poly1305::new((&**key).into());
     cipher
         .decrypt(&nonce, ciphertext)
         .ok()

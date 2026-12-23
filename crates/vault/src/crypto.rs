@@ -44,7 +44,7 @@ pub(crate) fn derive_key(password: &str, salt: &[u8]) -> Result<VaultKey> {
 
 /// `nonce || ciphertext+tag`.
 pub(crate) fn seal(key: &VaultKey, plaintext: &[u8]) -> Result<Vec<u8>> {
-    let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref()).expect("32-byte key");
+    let cipher = XChaCha20Poly1305::new((&**key).into());
     let nonce_bytes: [u8; NONCE_LEN] = rand::rng().random();
     let nonce = XNonce::from(nonce_bytes);
     let ciphertext = cipher
@@ -63,7 +63,7 @@ pub(crate) fn open(key: &VaultKey, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> 
     }
     let (nonce, ciphertext) = sealed.split_at(NONCE_LEN);
     let nonce = XNonce::try_from(nonce).map_err(|_| anyhow!("bad nonce"))?;
-    let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref()).expect("32-byte key");
+    let cipher = XChaCha20Poly1305::new((&**key).into());
     cipher
         .decrypt(&nonce, ciphertext)
         .map(Zeroizing::new)

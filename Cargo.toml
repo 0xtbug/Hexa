@@ -8,6 +8,10 @@ members = [
     "crates/snippets",
     "crates/settings",
     "crates/i18n",
+    "crates/plugin/cli",
+    "crates/plugin/host",
+    "crates/plugin/runtime",
+    "crates/plugin/test",
     "crates/forwarding",
     "crates/store",
     "crates/story",
@@ -15,10 +19,11 @@ members = [
     "crates/theme",
     "crates/vault",
 ]
+exclude = ["crates/plugin/sdk", "crates/plugin/runtime/tests/fixtures"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["0xtbug"]
@@ -37,7 +42,11 @@ hexa-sftp = { path = "crates/sftp" }
 hexa-forwarding = { path = "crates/forwarding" }
 hexa-snippets = { path = "crates/snippets" }
 hexa-settings = { path = "crates/settings" }
+hexa-plugin-runtime = { path = "crates/plugin/runtime" }
+hexa-plugin-host = { path = "crates/plugin/host" }
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 # `ring` instead of the default aws-lc-rs: no CMake/NASM toolchain on Windows.
 russh = { version = "0.66.1", default-features = false, features = [
@@ -53,9 +62,18 @@ russh = { version = "0.66.1", default-features = false, features = [
     "key-encryption",
     "hash-sha1",
 ] }
-tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs", "process"] }
 russh-sftp = "4.0"
 zeroize = { version = "1.9", features = ["derive"] }
+
+[workspace.lints.clippy]
+# Panics and debugging leftovers have no place in shipped code; tests may
+# unwrap (see clippy.toml).
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
 
 [profile.dev]
 # GPUI renders poorly unoptimized; keep our code debuggable, dependencies fast.
