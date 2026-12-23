@@ -82,18 +82,19 @@ pub fn parse_response(raw: &[u8]) -> Result<FetchResponse, String> {
     }
 }
 
-/// Runs `fetch` with curl and waits for it.
 /// curl, with no console window on Windows.
 fn curl() -> Command {
-    let mut command = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         // Keeps a console from flashing up for each request.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = Command::new("curl.exe");
         command.creation_flags(CREATE_NO_WINDOW);
+        command
     }
-    command
+    #[cfg(not(windows))]
+    Command::new("curl")
 }
 
 /// What a failed request tells the plugin, from curl's stderr.
@@ -150,6 +151,7 @@ pub fn curl_probe(origin: &str) -> Result<Probe, String> {
     probe_from_certs(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// Runs `fetch` with curl and waits for it.
 pub fn curl_fetch(fetch: &Fetch) -> Result<FetchResponse, String> {
     let mut command = curl();
     command
